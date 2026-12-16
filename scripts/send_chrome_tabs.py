@@ -6,7 +6,7 @@
 
 用法：
     python3 scripts/send_chrome_tabs.py            # 默认 POST 到 http://localhost:3000
-    BASE=http://192.168.x.x:3000 python3 scripts/send_chrome_tabs.py
+    BASE=http://<server-ip>:3000 python3 scripts/send_chrome_tabs.py
 
 首次运行如提示 osascript 权限超时（-1712）：
     打开「系统设置 → 隐私与安全性 → 自动化」，允许当前终端应用控制 Google Chrome，

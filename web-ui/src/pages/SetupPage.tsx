@@ -145,7 +145,7 @@ export function SetupPage() {
 
           {needsSetup && (
             <div className="mt-4 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-4 py-3 text-sm">
-              数据库目前没有影片数据。可以导入之前导出的备份 zip，也可以先跳过——之后在「驱动器」添加视频目录并运行爬虫或同步即可。
+              数据库目前没有影片数据。可以导入之前导出的备份 zip，也可以先跳过——之后在「配置中心 → 驱动器与文件夹」添加驱动器并运行爬虫或同步即可。
             </div>
           )}
 

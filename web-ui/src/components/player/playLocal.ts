@@ -37,7 +37,7 @@ export function setMountPrefix(prefix: string | null) {
   }
 }
 
-// 服务器报告的挂载根目录（ManagementSetting.MountRoot，如 <HOME>/mnt），
+// 服务器报告的挂载根目录（ManagementSetting.MountRoot，如 /Users/example/mnt），
 // 用于把服务器本地路径反解回 Windows 盘符路径（Windows 浏览器 + PotPlayer 场景）。
 let cachedMountRoot: string | null = null
 

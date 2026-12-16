@@ -1,10 +1,23 @@
 namespace JavLibraryCrawler;
 
-/// <summary>抓取反爬后端：FlareSolverr（默认，保持现行为）或 Scrapling（常驻 Python 抓取服务）。</summary>
+/// <summary>
+/// 抓取方式：仅保留自建 Builtin（先直连 HttpClient，遇到反爬/挑战时自动拉起本机 Chrome/Edge 无头浏览器经 CDP 抓取）。
+/// 枚举保留用于兼容读取旧 fetcher-config.json；当前抓取按来源（JavLibrary/JavBus）独立配置 3 级优先级（直连 / FlareSolverr / 失败）。
+/// </summary>
 public enum CrawlerFetchMode
 {
-    FlareSolverr,
-    Scrapling
+    Builtin = 0
+}
+
+/// <summary>
+/// 单个来源（JavLibrary / JavBus）抓取优先级中的一个步骤：
+/// Direct=直连抓取；FlareSolverr=使用 FlareSolverr 组件；Fail=直接失败（停止后续优先级）。
+/// </summary>
+public enum SourceFetchStep
+{
+    Direct = 0,
+    FlareSolverr = 1,
+    Fail = 2
 }
 
 /// <summary>
@@ -15,47 +28,38 @@ public enum CrawlerFetchMode
 public static class CrawlerSetting
 {
     // 抓取反爬后端
-    /// <summary>当前抓取方式；由 fetcher-config.json（运行时配置）覆盖 appsettings 默认值。</summary>
-    public static CrawlerFetchMode FetchMode = CrawlerFetchMode.FlareSolverr;
+    /// <summary>抓取方式（固定自建 Builtin；兼容旧配置保留）。</summary>
+    public static CrawlerFetchMode FetchMode = CrawlerFetchMode.Builtin;
 
-    /// <summary>FlareSolverr 服务地址（§3.4 常量收敛；原硬编码于 FlareSolverrClient / MagnetSearchService）。</summary>
-    public static string FlareSolverrUrl = "http://127.0.0.1:9099/v1";
+    /// <summary>FlareSolverr 组件地址（如 http://127.0.0.1:9099/v1，可在配置中心按 Windows/Mac 客户端分别填写）；为空表示未配置组件。</summary>
+    public static string FlareSolverrUrl = "";
 
-    /// <summary>Scrapling 常驻抓取服务地址（fetcher_server.py，headless）。worker 端口从该端口起。</summary>
-    public static string ScraplingUrl = "http://127.0.0.1:9098";
+    /// <summary>JavLibrary 抓取优先级（最多 3 步，默认：直连 → 失败 → 失败）。</summary>
+    public static SourceFetchStep[] JavLibrarySteps = { SourceFetchStep.Direct, SourceFetchStep.Fail, SourceFetchStep.Fail };
 
-    /// <summary>Scrapling fetcher 并发 worker 数（每个 = 一个独立 headless 会话进程）。</summary>
-    public static int ScraplingWorkers = 4;
+    /// <summary>JavBus 抓取优先级（最多 3 步，默认：直连 → 失败 → 失败）。</summary>
+    public static SourceFetchStep[] JavBusSteps = { SourceFetchStep.Direct, SourceFetchStep.Fail, SourceFetchStep.Fail };
+
+    // ── 自建抓取（无头浏览器，经 CDP 驱动本机 Chrome/Edge）──
+    /// <summary>浏览器可执行文件路径；留空自动探测系统 Chrome/Edge/Chromium（环境变量 HOMEAV_CRAWLER_BROWSER 可覆盖）。</summary>
+    public static string BuiltinBrowserPath = "";
+    /// <summary>是否无头运行（默认 true；仅调试时才关闭，关闭后可能弹出浏览器窗口）。</summary>
+    public static bool BuiltinBrowserHeadless = true;
+    /// <summary>单次浏览器抓取超时（秒），含首次 Cloudflare 挑战等待。</summary>
+    public static int BuiltinBrowserTimeoutSeconds = 90;
+    /// <summary>浏览器并发抓取上限（标签页数）。</summary>
+    public static int BuiltinBrowserConcurrency = 2;
+    /// <summary>浏览器持久化 profile 目录；留空使用数据目录下的 browser-profile（保存挑战通过的 cookie）。</summary>
+    public static string BuiltinBrowserProfileDir = "";
 
     /// <summary>
     /// 磁力搜索并发上限（每个任务内）。sukebei 反爬对并发敏感：4 路并行曾触发整个出口 IP 被限流
-    /// （所有 sukebei IP 连接被重置/超时）。独立于页面抓取并发，页面抓取仍用 ScraplingWorkers。
+    /// （所有 sukebei IP 连接被重置/超时）。独立于页面抓取并发，页面抓取仍用 BuiltinBrowserConcurrency。
     /// </summary>
     public static int MagnetSearchConcurrency = 2;
 
     /// <summary>每次磁力搜索之间的最小间隔（毫秒），进一步压低对 sukebei 的请求速率。</summary>
     public static int MagnetSearchDelayMs = 2000;
-
-    /// <summary>
-    /// 各 worker 的实际端口：从 ScraplingUrl 端口起连续取，跳过 FlareSolverr 端口（9099）。
-    /// 客户端（ScraplingFetcherClient）与服务端（ScraplingService）共用此单一来源，避免端口漂移。
-    /// </summary>
-    public static int[] ScraplingWorkerPorts
-    {
-        get
-        {
-            var basePort = new Uri(ScraplingUrl).Port;
-            var flarePort = new Uri(FlareSolverrUrl).Port;
-            var workers = Math.Max(1, ScraplingWorkers);
-            var ports = new List<int>(workers);
-            for (int p = basePort; ports.Count < workers; p++)
-            {
-                if (p == flarePort) continue;
-                ports.Add(p);
-            }
-            return ports.ToArray();
-        }
-    }
 
     // PostgreSQL
     public static string DbHost = "";
@@ -93,8 +97,12 @@ public static class CrawlerSetting
 
     // Everything 文件搜索（网络盘）。AV 文件索引在爬虫启动时 + 每 2 小时扫描这些盘/文件夹（递归）。
     public static string EverythingBaseUrl = "";
+    /// <summary>搜索模式：builtin（服务端文件系统扫描，跨平台）/ everything（Everything HTTP，Windows 可选）；空=自动（BaseUrl 非空用 everything，否则 builtin）。</summary>
+    public static string EverythingMode = "";
     public static List<string> EverythingTargetDrives = new();
     public static List<string> EverythingTargetFolders = new();
+    /// <summary>内置文件搜索/索引的本地扫描目录（由宿主 DriveConfigStore 派生：每个驱动器 × 全部约定俗成文件夹）。</summary>
+    public static List<string> LocalScanFolders = new();
 
     // OpenClash 代理切换
     public static string ProxyBaseUrl = "";

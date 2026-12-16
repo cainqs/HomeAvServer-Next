@@ -5,6 +5,7 @@ import { Cover } from '../components/Cover'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
+import { confirmDialog } from '../lib/confirm'
 
 interface KeepFile {
   fullName: string
@@ -33,6 +34,7 @@ export function ChooseKeepPage() {
   const [cards, setCards] = useState<KeepCard[]>([])
   const [loadingPage, setLoadingPage] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [keepSelected, setKeepSelected] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [msg, setMsg] = useState('')
 
@@ -55,6 +57,10 @@ export function ChooseKeepPage() {
 
   const totalPages = Math.max(1, Math.ceil(files.length / PAGE_SIZE))
   const pageFiles = files.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+
+  useEffect(() => {
+    setSelected(new Set())
+  }, [page])
 
   useEffect(() => {
     let cancelled = false
@@ -88,18 +94,32 @@ export function ChooseKeepPage() {
     })
   }
 
+  // 删除模式：删除本页勾选的；保留模式：保留本页勾选的、删除其余（对齐非 Next 版「保留所选」语义）
+  const pageCardNames = cards.map((c) => c.fullName)
+  const toDeleteNames = keepSelected
+    ? pageCardNames.filter((n) => !selected.has(n))
+    : pageCardNames.filter((n) => selected.has(n))
+
   async function onDelete() {
-    if (selected.size === 0) return
+    if (toDeleteNames.length === 0) return
+    const confirmText = keepSelected
+      ? `将保留选中的 ${pageCardNames.length - toDeleteNames.length} 个，删除本页其余 ${toDeleteNames.length} 个影片（不可恢复）。确认删除？`
+      : `将删除选中的 ${toDeleteNames.length} 个影片（不可恢复）。确认删除？`
+    if (!await confirmDialog(confirmText)) return
     setDeleting(true)
     setMsg('')
     try {
       const res = await post<{ deletedCount: number; deletedSizeFormatted: string; failed: string[] }>(
         '/api/choosekeep/delete',
-        { files: Array.from(selected) },
+        { files: toDeleteNames },
       )
       setMsg(`已删除 ${res.deletedCount} 个文件（${res.deletedSizeFormatted}）${res.failed?.length ? `，失败 ${res.failed.length} 个` : ''}`)
-      // remove deleted files from the list
-      setFiles((prev) => prev.filter((f) => !selected.has(f.fullName)))
+      const deletedSet = new Set(toDeleteNames)
+      setFiles((prev) => {
+        const next = prev.filter((f) => !deletedSet.has(f.fullName))
+        setPage((p) => Math.min(p, Math.max(0, Math.ceil(next.length / PAGE_SIZE) - 1)))
+        return next
+      })
       setSelected(new Set())
     } catch (e) {
       setMsg(`删除失败：${(e as Error).message}`)
@@ -111,7 +131,7 @@ export function ChooseKeepPage() {
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">选择保留</h1>
-      <p className="mt-1 text-sm text-[var(--text-muted)]">浏览文件夹，按封面/标题勾选要删除的文件</p>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">浏览文件夹，勾选卡片；默认删除所选，勾选「保留所选（删除其余）」时删除未选中的</p>
 
       <Card className="mt-6">
         <CardContent className="flex gap-3 pt-5">
@@ -119,8 +139,17 @@ export function ChooseKeepPage() {
           <Button onClick={onLoad} disabled={loading || !path}>
             {loading ? '加载中...' : '加载'}
           </Button>
-          <Button variant="danger" onClick={onDelete} disabled={deleting || selected.size === 0}>
-            {deleting ? '删除中...' : `删除选中（${selected.size}）`}
+          <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              className="accent-[var(--accent)]"
+              checked={keepSelected}
+              onChange={(e) => setKeepSelected(e.target.checked)}
+            />
+            保留所选（删除其余）
+          </label>
+          <Button variant="danger" onClick={onDelete} disabled={deleting || toDeleteNames.length === 0}>
+            {deleting ? '删除中...' : keepSelected ? `删除其余（${toDeleteNames.length}）` : `删除所选（${toDeleteNames.length}）`}
           </Button>
         </CardContent>
       </Card>
@@ -160,7 +189,11 @@ export function ChooseKeepPage() {
             <label
               key={c.fullName}
               className={`cursor-pointer overflow-hidden rounded-xl border bg-[var(--bg-card)] transition-colors ${
-                selected.has(c.fullName) ? 'border-[var(--danger)]' : 'border-[var(--border)] hover:border-[var(--text-muted)]'
+                selected.has(c.fullName)
+                  ? keepSelected
+                    ? 'border-[var(--success)] ring-2 ring-[var(--success)]/30'
+                    : 'border-[var(--danger)] ring-2 ring-[var(--danger)]/30'
+                  : 'border-[var(--border)] hover:border-[var(--text-muted)]'
               }`}
             >
               <div className="relative">
@@ -169,7 +202,8 @@ export function ChooseKeepPage() {
                   type="checkbox"
                   checked={selected.has(c.fullName)}
                   onChange={() => toggle(c.fullName)}
-                  className="absolute right-2 top-2 h-4 w-4 accent-[var(--danger)]"
+                  title={keepSelected ? '勾选=保留；未勾选=删除' : '勾选=删除'}
+                  className={`absolute right-2 top-2 h-4 w-4 ${keepSelected ? 'accent-[var(--success)]' : 'accent-[var(--danger)]'}`}
                 />
               </div>
               <div className="p-2">

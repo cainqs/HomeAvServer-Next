@@ -1,29 +1,14 @@
 #!/bin/bash
-# 一键启动所有 home server 项目（幂等，可反复执行）
-#   1) 挂载视频盘 G–P              → Server/mount-video-drives.sh
-#   2) Headless app (3100/3200)    → Server/HomeAvServerHeadless
-#   flaresolverr 由 Docker 管理（--restart unless-stopped，随 Docker Desktop 自启，9099:8191）
-#   javlibrary 已并入 headless（3200）：全部 /api/* + 网页 /crawler + 定时任务，不再单独以 9091 进程启动
+# 兼容旧部署的一键启动入口：优先使用 HomeAvServerLauncher（推荐），否则尝试直接运行 Headless。
 set -uo pipefail
-
 DEPLOY="${HOMESERVER_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-log() { echo "[$(date '+%H:%M:%S')] $*"; }
+cd "$DEPLOY" || exit 1
 
-# 1) 挂载视频盘
-log "1/3 挂载视频盘 G–P"
-if [ -x "$DEPLOY/mount-video-drives.sh" ]; then
-  "$DEPLOY/mount-video-drives.sh"
-else
-  log "  跳过：未找到 $DEPLOY/mount-video-drives.sh"
+if [ -x ./HomeAvServerLauncher ]; then
+  exec ./HomeAvServerLauncher --mode server "$@"
 fi
-
-# 2) Headless app
-log "2/3 启动 Headless app (3100/3200)"
-if pgrep -f "HomeAvServerHeadless" >/dev/null 2>&1; then
-  log "  HomeAvServerHeadless 已在运行，跳过"
-else
-  (cd "$DEPLOY" && nohup ./HomeAvServerHeadless >> "$DEPLOY/app.log" 2>&1 &)
-  log "  HomeAvServerHeadless 已启动"
+if [ -x ./HomeAvServerHeadless ]; then
+  exec ./HomeAvServerHeadless "$@"
 fi
-
-log "完成。端口：9099(flaresolverr, Docker) 3100/3200(headless，含 javlibrary API 与网页 /crawler)"
+echo "未找到 HomeAvServerLauncher 或 HomeAvServerHeadless，请先构建/发布（见 docs/USAGE.md）。" >&2
+exit 1

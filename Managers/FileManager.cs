@@ -1547,14 +1547,18 @@ namespace Managers
             }
         }
 
-        public static async Task<List<VideoResult>> SearchJavLibraryByCodeAsync(string code)
+        public static async Task<List<VideoResult>> SearchJavLibraryByCodeAsync(string code, CancellationToken ct = default)
         {
             try
             {
                 var jav = JavLibraryServices.JavLibrary;
                 if (jav == null) return new List<VideoResult>();
 
-                return (await jav.SearchByCode(code)).Select(ToVideoResult).ToList();
+                return (await jav.SearchByCode(code, ct)).Select(ToVideoResult).ToList();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -1564,14 +1568,18 @@ namespace Managers
             return new List<VideoResult>();
         }
 
-        public static async Task<List<VideoResult>> SearchJavBusByCodeAsync(string code)
+        public static async Task<List<VideoResult>> SearchJavBusByCodeAsync(string code, CancellationToken ct = default)
         {
             try
             {
                 var javBus = JavLibraryServices.JavBus;
                 if (javBus == null) return new List<VideoResult>();
 
-                return (await javBus.SearchByCode(code)).Select(ToVideoResult).ToList();
+                return (await javBus.SearchByCode(code, ct)).Select(ToVideoResult).ToList();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {

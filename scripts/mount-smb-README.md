@@ -1,32 +1,32 @@
 # macOS NAS 挂载根治方案（重挂载不变盘符）
 
-`mount-smb.sh` + `setup-mount-smb.sh` 把 NAS 共享从 Finder 的 `/Volumes/<MEDIA_HOST>-{N}`
+`mount-smb.sh` + `setup-mount-smb.sh` 把 NAS 共享从 Finder 的 `/Volumes/<SMB_SERVER>-{N}`
 （编号随挂载顺序漂移）换成**固定真实挂载点** `~/mnt/{盘符}`，彻底解决「重新挂载后 server 不认盘」。
 
-> 部署机：Mac mini（`<engine-user>`，uid 501）。以下 `<MEDIA_HOST>`、`<HOME>` 均为该机值，换机器需调整。
+> 部署机：部署机 Mac（`<user>`）。以下 `<SMB_SERVER>`、`$HOME` 均为该机值，换机器需调整。
 
 ## 0. 新 Mac 部署 Runbook（从零挂载，2026-12 版）
 
-> 目标：新 Mac 上把 NAS 共享挂到固定路径 `~/mnt/{盘符}` 并常年自愈。**改 `<MEDIA_HOST>` / `user` / `<HOME>` 为本机值。**
+> 目标：新 Mac 上把 NAS 共享挂到固定路径 `~/mnt/{盘符}` 并常年自愈。**改 `<SMB_SERVER>` / `<user>` / `$HOME` 为本机值。**
 
 ### 0.1 唯一前置：账号要「域 + 裸名」，密码在钥匙串（事故重灾区）
 
-> **2026-12-05 最终结论**：这个 NAS 是**微软账号**，SMB 鉴权必须带**域 `example.com`**。
+> **2026-12-05 最终结论**：这个 NAS 是**域账号**，SMB 鉴权必须带**域 `<domain>`**。
 > 无域裸账号 `//user@host` 一律 `Authentication error (rc77)`——这正是之前反复「挂不上」的真凶，
 > 而不是密码错。Finder 能连是因为它自动带域；命令行 `mount_smbfs` 不会，必须手动写域。
 
 正确的挂载 URL 形式是：`//<domain>;<user>:密码@<NAS>/<盘>`（`域名;裸账号:密码`）。
 
 关键规则：
-- **域 + 裸账号**：域 `example.com`，用户名裸 `user`（**不是** `<user>@<domain>` 整个塞进 URL——`mount_smbfs` 会把 `@` 当 `user@host` 分隔，报 rc68）。
+- **域 + 裸账号**：域 `<domain>`，用户名裸 `<user>`（**不是** `<user>@<domain>` 整个塞进 URL——`mount_smbfs` 会把 `@` 当 `user@host` 分隔，报 rc68）。
 - **密码从钥匙串读取、脚本自动拼入 URL**（`mount-smb.sh` 已实现）：域账号下 `mount_smbfs` 无法自动匹配钥匙串，所以脚本用 `security find-internet-password -w` 读出密码、拼进 `域名;裸账号:密码` 形式。密码只短暂出现在 mount 进程参数里（单用户机器可接受），不落文件、不进日志。
-- **钥匙串里要有一条密码正确的裸账号条目**。改过 NAS/微软账号密码后，最省事是跑 `scripts/fix-smb-creds.sh`（把 Finder 那条 UPN 的正确密码同步给裸账号），再 `kickstart` 重挂。
+- **钥匙串里要有一条密码正确的裸账号条目**。改过 NAS/域账号密码后，最省事是跑 `scripts/fix-smb-creds.sh`（把 Finder 那条 UPN 的正确密码同步给裸账号），再 `kickstart` 重挂。
 - 确认/修密码条目（不打印明文）：
   ```bash
-  security find-internet-password -s <MEDIA_HOST> -a user          # 有 "acct" 即有
+  security find-internet-password -s <SMB_SERVER> -a user          # 有 "acct" 即有
   bash scripts/fix-smb-creds.sh                                           # 一键从 UPN 同步密码到裸账号
   ```
-- 覆盖变量（脚本内）：`SMB_DOMAIN`（默认 `example.com`）、`SMB_USER`（裸名）、`SMB_UPN`（查密码回退）。
+- 覆盖变量（脚本内）：`SMB_DOMAIN`（默认 `<domain>`）、`SMB_USER`（裸名）、`SMB_UPN`（查密码回退）。
 
 ### 0.2 一键安装
 
@@ -58,15 +58,15 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.homeavserver.mount-smb
 ## 1. 问题与根因
 
 - **现象**：NAS 重挂载后，`drives-config.json` 里的 `mountPath`（`~/mnt/{G..P}`）失效，播放/搜索不认盘。
-- **根因**：旧方案 `~/mnt/{盘符}` 是指向 `/Volumes/<MEDIA_HOST>-{N}` 的**符号链接**。
-  macOS 把所有 SMB 共享都挂成同名卷 `<MEDIA_HOST>`，重名就按**挂载顺序**加 `-N`（-1…-13）。
+- **根因**：旧方案 `~/mnt/{盘符}` 是指向 `/Volumes/<SMB_SERVER>-{N}` 的**符号链接**。
+  macOS 把所有 SMB 共享都挂成同名卷 `<SMB_SERVER>`，重名就按**挂载顺序**加 `-N`（-1…-13）。
   **`-N` 与盘符无关**，重挂载后编号漂移 → 符号链接失效。
-- **共享名就是 Windows 盘符单字母**：`//<domain>;<user>@<MEDIA_HOST>/{G,H,I,J,K,L,M,N,O,P}`，
-  挂到固定路径天然稳定（带域 `example.com`，见 §0.1）。
+- **共享名就是 Windows 盘符单字母**：`//<domain>;<user>@<SMB_SERVER>/{G,H,I,J,K,L,M,N,O,P}`，
+  挂到固定路径天然稳定（带域 `<domain>`，见 §0.1）。
 
 ## 2. 方案要点
 
-- **挂载机制**：系统 `mount -t smbfs //user@<MEDIA_HOST>/{盘符} ~/mnt/{盘符}`，
+- **挂载机制**：系统 `mount -t smbfs //user@<SMB_SERVER>/{盘符} ~/mnt/{盘符}`，
   自动从**登录用户钥匙串**取 SMB 凭据（和 Finder 同一套），**不需要任何密码文件**。
 - **必须用登录用户身份跑**（gui 域 LaunchAgent），**不能放 root LaunchDaemon**：
   root 的钥匙串里没有该凭据，会 `Authentication error`（已实测）。
@@ -84,9 +84,9 @@ sudo -E bash scripts/setup-mount-smb.sh
 
 | 步骤 | 做什么 |
 |---|---|
-| ① | 卸载 `/Volumes/<MEDIA_HOST>-*` 与 `~/mnt/*` 旧挂载 |
+| ① | 卸载 `/Volumes/<SMB_SERVER>-*` 与 `~/mnt/*` 旧挂载 |
 | ② | `~/mnt/{盘符}` 从符号链接换成用户属主的真实目录 |
-| ③ | 装 `mount-smb.sh` 到 `<HOME>/Scripts/` + 写 LaunchAgent plist，清掉旧 root 日志 |
+| ③ | 装 `mount-smb.sh` 到 `$HOME/Scripts/` + 写 LaunchAgent plist，清掉旧 root 日志 |
 | ④ | 加载 LaunchAgent 并轮询等待挂载（最多 90s） |
 | ⑤ | 验证；**未挂上的盘不回滚**，已挂好的保持，Agent 继续自愈 |
 
@@ -97,7 +97,7 @@ sudo -E bash scripts/setup-mount-smb.sh
 
 ```bash
 # 手动触发挂载（幂等，已挂的跳过）——排查时用
-bash <HOME>/Scripts/mount-smb.sh
+bash $HOME/Scripts/mount-smb.sh
 
 # 查看挂载
 mount | grep smbfs
@@ -135,7 +135,7 @@ server 换盘后：驱动器页点「保存」一次即可刷新 `mountPathExist
 
 ## 6. 恢复旧符号链接方案（回退）
 
-1. Finder 侧栏打开 NAS `<MEDIA_HOST>` → 重新挂载全部共享（`/Volumes` 重新出现）。
+1. Finder 侧栏打开 NAS `<SMB_SERVER>` → 重新挂载全部共享（`/Volumes` 重新出现）。
 2. `scripts/check-mounts.sh` 按顶层目录内容匹配每个 `-N`，重指 `~/mnt/{盘符}`。
 3. 驱动器页「保存」刷新。
 
@@ -205,6 +205,6 @@ mc_on=yes
 
 ```bash
 for L in G H I J K L M N O P; do umount -f ~/mnt/$L 2>/dev/null; done
-bash <HOME>/Scripts/mount-smb.sh   # 用新配置/新选项全部重挂
+bash $HOME/Scripts/mount-smb.sh   # 用新配置/新选项全部重挂
 mount | grep smbfs                            # 应看到每盘带 nobrowse
 ```

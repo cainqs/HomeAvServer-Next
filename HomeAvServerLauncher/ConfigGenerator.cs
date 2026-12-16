@@ -72,12 +72,12 @@ public static class ConfigGenerator
         redis["ConnectionString"] = redisAddr;
 
         var management = Obj(root, "Management");
-        management["Port"] = config.ManagementPort;
+        management["Port"] = config.PortalPort;
         management["Host"] = "127.0.0.1";
         management["ManagedDrives"] = new JsonArray();
 
         var avPlayer = Obj(root, "AvPlayer");
-        avPlayer["Port"] = config.AvPlayerPort;
+        avPlayer["Port"] = config.PortalPort;
         avPlayer["Host"] = "127.0.0.1";
         avPlayer["AuthToken"] = "";
         avPlayer["VideoDirectories"] = new JsonArray();
@@ -102,17 +102,21 @@ public static class ConfigGenerator
         crawler["DbPassword"] = config.Postgres.Password ?? "";
         crawler["DbDatabase"] = string.IsNullOrWhiteSpace(config.Postgres.Database) ? "javlibrary" : config.Postgres.Database;
         crawler["RedisConnection"] = redisAddr;
-        crawler["BarkUrl"] = "";
+        crawler["BarkUrl"] = ResolveBarkUrl(config);
         crawler["BarkKey"] = "";
         crawler["BarkDefaultKey"] = "device1";
         crawler["BarkKeys"] = new JsonObject();
+        crawler["EverythingMode"] = "builtin";
         crawler["EverythingBaseUrl"] = "";
-        crawler["ProxyBaseUrl"] = "";
-        crawler["ProxyToken"] = "";
-        crawler["ProxyGroupName"] = "";
-        crawler["WolBroadcast"] = "";
-        crawler["FlareSolverrUrl"] = "http://127.0.0.1:9099/v1";
-        crawler["ScraplingUrl"] = "http://127.0.0.1:9098";
+        crawler["FetchMode"] = "Builtin";
+        crawler["FlareSolverrUrl"] = "";
+        crawler["JavLibrarySteps"] = new JsonArray("direct", "fail", "fail");
+        crawler["JavBusSteps"] = new JsonArray("direct", "fail", "fail");
+        crawler["BuiltinBrowserPath"] = "";
+        crawler["BuiltinBrowserHeadless"] = true;
+        crawler["BuiltinBrowserTimeoutSeconds"] = 90;
+        crawler["BuiltinBrowserConcurrency"] = 2;
+        crawler["BuiltinBrowserProfileDir"] = "";
         crawler["CrawlEnabled"] = true;
         crawler["CrawlHours"] = new JsonArray(6, 18);
 
@@ -136,6 +140,18 @@ public static class ConfigGenerator
         File.WriteAllText(outputPath, json + "\n", new UTF8Encoding(false));
     }
 
+
+    private static string ResolveBarkUrl(LauncherConfig config)
+    {
+        var bark = config.Bark ?? new BarkServiceConfig();
+        if (string.Equals(bark.Mode, "managed", StringComparison.OrdinalIgnoreCase))
+            return $"http://127.0.0.1:{(bark.Port > 0 ? bark.Port : 9096)}";
+        if (string.Equals(bark.Mode, "public", StringComparison.OrdinalIgnoreCase))
+            return "https://api.day.app";
+        if (string.Equals(bark.Mode, "external", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(bark.Url))
+            return bark.Url.Trim();
+        return "";
+    }
     private static JsonObject Obj(JsonObject parent, string key)
     {
         if (parent[key] is JsonObject existing) return existing;

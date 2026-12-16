@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Check, Copy, Plus } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Trash2 } from 'lucide-react'
 import { get, post } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { Spinner } from '../../components/ui/spinner'
@@ -8,6 +8,7 @@ import { Pill } from '../../components/ui/pill'
 import { javCoverUrl } from '../../lib/javCover'
 import { cn, formatSize } from '../../lib/utils'
 import { copyText } from '../../lib/clipboard'
+import { confirmDialog } from '../../lib/confirm'
 
 interface MagnetInfo {
   id: number
@@ -45,6 +46,7 @@ export function TaskDetailsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState<number | null>(null)
+  const [deleting, setDeleting] = useState(false)
   // 每个 AV 当前选中的 magnetId；缺失 = 未选
   const [selected, setSelected] = useState<Record<number, number>>({})
   // 跨 AV 批量复制成功的反馈
@@ -54,10 +56,6 @@ export function TaskDetailsPage() {
   const [hideIn115, setHideIn115] = useState(false)
   const [in115Codes, setIn115Codes] = useState<Set<string>>(new Set())
   const [d115Checking, setD115Checking] = useState(false)
-  // 「添加115」批量提交反馈
-  const [d115Adding, setD115Adding] = useState(false)
-  const [d115AddMsg, setD115AddMsg] = useState('')
-
   // 115 已有核查：视频到位后后台预取一次（不再依赖 hideIn115），切开关保持结果
   useEffect(() => {
     let alive = true
@@ -115,6 +113,21 @@ export function TaskDetailsPage() {
     }
   }, [taskId])
 
+  async function removeTask() {
+    if (!taskId) return
+    if (!(await confirmDialog(`确认删除任务 #${taskId}？`))) return
+    setDeleting(true)
+    setError('')
+    try {
+      await post(`/api/tasks/${taskId}/delete`)
+      navigate('/crawler/tasks')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   async function copyMagnet(url: string, id: number) {
     if (!url) return
     setCopied(id)
@@ -147,6 +160,18 @@ export function TaskDetailsPage() {
     selectMagnet(videoId, magnetId)
   }
 
+  function selectAllFirstMagnets() {
+    const next: Record<number, number> = { ...selected }
+    for (const v of shown) {
+      if (v.magnets[0]) next[v.videoId] = v.magnets[0].id
+    }
+    setSelected(next)
+  }
+
+  function clearSelection() {
+    setSelected({})
+  }
+
   async function onCopySelected() {
     // 遍历所有 selected（不限于当前筛选后的 shown），保证选中的磁力一条不漏
     const urls: string[] = []
@@ -163,44 +188,20 @@ export function TaskDetailsPage() {
     window.setTimeout(() => setBulkCopiedAt(0), 1500)
   }
 
-  // 收集所有选中磁力链接（与复制一致），提交给 115 离线任务
-  function selectedMagnetUrls(): string[] {
-    const urls: string[] = []
-    for (const [videoIdStr, magnetId] of Object.entries(selected)) {
-      const v = videos.find((x) => x.videoId === Number(videoIdStr))
-      if (!v) continue
-      const m = v.magnets.find((x) => x.id === magnetId)
-      if (m?.magnetUrl) urls.push(m.magnetUrl)
-    }
-    return urls
-  }
-
-  async function onAddTo115() {
-    const urls = selectedMagnetUrls()
-    if (urls.length === 0) return
-    setD115Adding(true)
-    setD115AddMsg('')
-    try {
-      const d = await post<{ ok: boolean; msg?: string; count?: number; wpPathId?: string }>('/api/d115/offline', { urls })
-      if (d?.ok) setD115AddMsg(`已添加到115 ${d.count ?? urls.length} 条`)
-      else setD115AddMsg(d?.msg ?? '添加失败')
-    } catch (e) {
-      setD115AddMsg((e as Error).message)
-    } finally {
-      setD115Adding(false)
-      window.setTimeout(() => setD115AddMsg(''), 3000)
-    }
-  }
-
   const selectedCount = Object.keys(selected).length
 
   return (
     <div className="p-6">
-      <div className="flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/crawler/tasks')}>
-          <ArrowLeft size={15} /> 返回
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => navigate('/crawler/tasks')}>
+            <ArrowLeft size={15} /> 返回
+          </Button>
+          <h1 className="text-xl font-semibold">任务 #{taskId}</h1>
+        </div>
+        <Button variant="ghost" size="sm" onClick={removeTask} disabled={deleting} title="删除任务">
+          <Trash2 size={15} className="text-[var(--danger)]" /> {deleting ? '删除中…' : '删除任务'}
         </Button>
-        <h1 className="text-xl font-semibold">任务 #{taskId}</h1>
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -278,6 +279,16 @@ export function TaskDetailsPage() {
         </button>
       </div>
 
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+        <Button variant="outline" size="sm" onClick={selectAllFirstMagnets} disabled={shown.length === 0}>
+          全选磁力（{shown.filter((v) => v.magnets[0]).length}）
+        </Button>
+        <Button variant="ghost" size="sm" onClick={clearSelection} disabled={selectedCount === 0}>
+          清空选择
+        </Button>
+        <span className="text-[var(--text-muted)]">已选 {selectedCount} 个磁力（用于复制）· 点卡片/磁力行可切换选择</span>
+      </div>
+
       {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
       {loading && (
         <div className="mt-6 flex justify-center">
@@ -298,25 +309,8 @@ export function TaskDetailsPage() {
             {bulkCopiedAt > 0 ? `已复制 ${selectedCount}` : `复制选中（${selectedCount}）`}
           </button>
 
-          {/* 添加115：把选中磁力直接按默认目录提交到 115 离线任务 */}
-          <button
-            type="button"
-            onClick={onAddTo115}
-            disabled={d115Adding}
-            className="flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--success)_85%,black)] px-4 py-2 text-sm font-medium text-white shadow-lg transition-opacity hover:opacity-90 disabled:opacity-60"
-            title="把选中的磁力链接按默认目录添加到 115 离线下载任务"
-          >
-            <Plus size={14} />
-            {d115Adding ? '添加中…' : `添加115（${selectedCount}）`}
-          </button>
         </div>
       )}
-      {d115AddMsg && (
-        <div className="fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-full bg-[var(--bg-card)] px-4 py-2 text-sm text-[var(--text)] shadow-lg ring-1 ring-[var(--border)]">
-          {d115AddMsg}
-        </div>
-      )}
-
       {!loading && (
         <>
           <p className="mt-4 text-xs text-[var(--text-muted)]">

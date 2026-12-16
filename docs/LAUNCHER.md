@@ -7,10 +7,13 @@
 
 | 组件 | 作用 |
 |---|---|
-| `HomeAvServerLauncher/`（新增） | 单机启动器：首次运行交互选择模式；server 模式拉起/守护 PostgreSQL、Redis、Headless 引擎并打开门户；client 模式保存远端地址并打开远端门户 |
+| `HomeAvServerLauncher/`（新增） | 单机启动器：首次运行交互选择模式；server 模式拉起/守护 PostgreSQL、Redis、可选随包 bark-server、Headless 引擎并打开门户；client 模式保存远端地址并打开远端门户 |
 | `DbRestoreService`（`JavLibraryCrawler/Services/`） | 从备份 zip（`backup.sql` + `manifest.json`）恢复全库；支持空库直接导入、`replace` 覆盖、旧版 setval 兼容 |
 | `HomeAvServerHeadless --db-restore <zip> [--replace]` | 命令行导入数据库（不需要先启动服务） |
 | `GET /api/setup/status`、`POST /api/setup/restore` | 初始化向导状态查询与上传 zip 导入（后台 op，可轮询进度） |
+| 门户「配置中心」页（`/config`） | 按区域编辑服务端口/鉴权、驱动器与约定文件夹、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等（写入 `runtime-config.json`，多数热生效，端口需重启） |
+| `extensions/115-session-uploader/` + `/api/d115/extension/*` | Chrome MV3 扩展：读取 115 登录 Cookie 并定时 POST `/api/d115/session`；门户「115 下载」页提供下载 zip、准备本地文件夹、打开 `chrome://extensions/`、一键启动带调试端口+扩展的浏览器 |
+| `HomeAvDesktop/`（macOS WKWebView / Windows WebView2） | 桌面 WebView 壳：加载统一门户；托盘/菜单栏、关闭到托盘或彻底退出、启动最小化、自动拉起 `HomeAvServerLauncher` 并可优雅停止（stdin `quit`）、打开外部链接/下载文件/文件选择；配置中心「桌面应用」区经 `window.homeAvNative` 读写 `launcher.json`/`desktop.json`。详见 `HomeAvDesktop/README.md` |
 | 门户「初始化向导」页（`/setup`） | 查看数据库连接/影片数；选择备份 zip 导入；已有数据时需勾选「覆盖已有数据」 |
 
 ## 2. 快速使用（开发/未打包形态）
@@ -64,8 +67,7 @@ HomeAvServer/
 | `--data-dir <dir>` | 数据目录；默认 macOS `~/Library/Application Support/HomeAvServer`、Windows `%LOCALAPPDATA%\HomeAvServer`、Linux `~/.local/share/HomeAvServer` |
 | `--engine <path>` | 引擎可执行文件或 `.dll`（默认在安装目录 `engine/` 下查找） |
 | `--pg-bin <dir>` / `--redis-bin <dir>` | 便携版 PostgreSQL / Redis（或 Valkey）的 bin 目录；也可用环境变量 `HOMEAV_PG_BIN` / `HOMEAV_REDIS_BIN` |
-| `--no-managed-db` / `--no-managed-redis` | 不拉起本机进程，使用 `config/appsettings.json` 中已有的（外部）数据库/Redis 配置 |
-| `--portal-port` / `--management-port` / `--avplayer-port` / `--postgres-port` / `--redis-port` | 覆盖默认端口（3000/3200/3100/9097/9098） |
+| `--portal-port` / `--postgres-port` / `--redis-port` | 覆盖默认端口（应用端口 3000、PostgreSQL 9097、Redis 9098） |
 | `--no-open` | 不自动打开浏览器 |
 
 ### 2.3 内置服务查找顺序
@@ -74,7 +76,7 @@ HomeAvServer/
 - Redis/Valkey：配置 `redis.binDir` → `HOMEAV_REDIS_BIN` → `runtime/redis/bin`、`runtime/valkey/bin`、`redis/bin`、`valkey/bin` → `PATH` 中的 `redis-server`/`valkey-server`。
 - 首次启动 PostgreSQL 会执行 `initdb`（默认 `--auth=trust`，仅监听 `127.0.0.1`）并自动创建 `javlibrary` 数据库；Redis 以 `--bind 127.0.0.1 --appendonly yes` 启动，数据持久化在数据目录。
 - 端口已被占用时视为已有服务运行中并跳过拉起；退出时按 引擎 → Redis → PostgreSQL 顺序优雅停止。
-- 使用外部数据库/Redis：先运行一次生成 `config/appsettings.json`，然后编辑其中的 `Crawler:Db*` / `Redis:ConnectionString` / `Crawler:RedisConnection`，再以 `--no-managed-db --no-managed-redis` 启动。
+- 启动器强制使用本机托管的 PostgreSQL/Redis（忽略配置中心/`appsettings.json` 中的外部数据库/Redis 地址）。
 
 ## 3. 数据目录布局
 
@@ -83,7 +85,7 @@ HomeAvServer/
   launcher.json            启动器配置（模式、远端地址、端口、内置服务设置）
   config/
     appsettings.json       引擎配置（首次启动生成；之后可手动或通过 Web 修改，不会被覆盖）
-    drives-config.json     驱动器/视频目录配置（门户「驱动器」页可编辑）
+    drives-config.json     驱动器配置（门户「配置中心 → 驱动器与文件夹」可编辑；每盘自动读取全部约定俗成文件夹）
   data/postgres|redis      内置 PostgreSQL / Redis 数据
   logs/                    launcher.log / postgres.log / redis.log / engine.log
   backups/ uploads/ ...    默认备份目录与上传临时文件
@@ -139,6 +141,9 @@ POST /api/setup/restore
 
 - 尚未制作安装包（.dmg/.pkg / Windows 安装器）与便携版 Postgres/Redis/FFmpeg 二进制内嵌分发；目前需要自行准备二进制或使用 PATH/Docker/外部服务。
 - 本机服务模式生成配置默认仅监听 `127.0.0.1`、`AvPlayer:AuthToken` 为空（仅本机使用）；如需局域网访问请修改 `config/appsettings.json` 的 Host 并设置访问令牌。
-- Master/Everything 本地索引仍依赖 Windows Everything；非 Windows 单机的内置文件系统扫描 fallback 尚未实现（115 索引与 DB 导入不受影响）。
-- 115 引擎浏览器/扩展、Bark、FlareSolverr、字幕等仍为可选外部依赖，启动器暂未自动拉起或检测。
-- 配置仍由 `config/appsettings.json` + `drives-config.json` 维护，尚未合并为单一 schema 配置向导；后续可加配置校验与更完整的首次配置页。
+- 搜索默认使用跨平台内置文件系统扫描（扫描驱动器配置中的约定文件夹）；Windows 可选 Everything HTTP。
+- 115 当前为只读功能（网盘浏览/搜索/离线任务列表/下载直链），不提供添加离线任务；登录态由 `extensions/115-session-uploader` 扩展定时上传到 `/api/d115/session`，可在门户「115 下载」页按引导安装。
+- 抓取按来源（JavLibrary / JavBus）分别配置 3 级优先级（直连 / FlareSolverr / 失败）；FlareSolverr 为可选外部组件，填写地址后生效。
+- Bark 可使用随包 `bark-server`（`runtime/bark-server`）、Bark 公共服务器或外部地址；未随包放置二进制时会告警并继续启动。
+- 字幕（ffmpeg / whisper / Ollama）等仍为可选外部依赖，启动器暂未自动拉起或检测。
+- 桌面 WebView 壳已提供首版（`HomeAvDesktop/`：macOS WKWebView、Windows WebView2）；开头自启（开机登录项）尚未接入，Windows 壳为 macOS 上交叉编译校验、需在 Windows 实机验证 WebView2 运行与托盘行为。

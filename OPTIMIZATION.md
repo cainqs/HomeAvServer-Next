@@ -39,7 +39,7 @@
    - Npgsql `8.0.2` → `10.x`；Microsoft.AspNetCore.OpenApi `8.0.25` → `10.x`；Microsoft.Extensions.Configuration\* `8.0.0` → `10.0.0`；测试包（xunit / Test.Sdk）→ 最新
    - **删除冗余引用**：FileRenameTool 的 `System.Text.Json 8.0.0`（net8+ 已随框架内置）
    - 其余（Newtonsoft.Json 13.0.3 / CSRedisCore / HtmlAgilityPack / SSH.NET / Quartz / Swashbuckle / StackExchange.Redis）**兼容，可不动**
-4. **Mac 部署端运行时**：`MacMenuBarApp/main.swift` 以框架依赖方式启动（`~/.dotnet/dotnet HomeAvServerHeadless.dll`）→ 部署机 `~/.dotnet` 需装 .NET 10 运行时；或改为自包含发布 + 直接启动 apphost。
+4. **Mac 部署端运行时**：推荐使用自包含发布（`dotnet publish -r osx-arm64 --self-contained true`），避免部署机依赖全局 .NET 运行时。
 5. **Dockerfile**：`JavLibraryCrawler/Dockerfile.api` / `Dockerfile.web` 固定 `sdk:8.0`/`aspnet:8.0`，javlibrary 已并入 headless，属死产物——确认无使用后删除或更新镜像。
 
 ### 1.3 升级验证清单

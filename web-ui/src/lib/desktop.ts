@@ -1,0 +1,55 @@
+/** Desktop WebView shell (HomeAvDesktop) native bridge contract. */
+
+export interface DesktopConfig {
+  platform: 'macos' | 'windows' | string
+  dataDir: string
+  mode: 'server' | 'client' | string
+  serverUrl: string
+  portalPort: number
+  closeBehavior: 'tray' | 'exit' | string
+  startMinimized: boolean
+  autoStartServer: boolean
+  stopServiceOnExit: boolean
+  portalUrl: string
+  launcherPath: string
+  serviceRunning: boolean
+  ownedService: boolean
+  serviceReachable: boolean
+  lastError?: string
+  pid?: number | null
+}
+
+export interface DesktopConfigUpdate {
+  mode?: string
+  serverUrl?: string
+  portalPort?: number
+  closeBehavior?: string
+  startMinimized?: boolean
+  autoStartServer?: boolean
+  stopServiceOnExit?: boolean
+}
+
+export interface HomeAvNative {
+  isNative: true
+  platform: string
+  send: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+  getConfig: () => Promise<DesktopConfig>
+  saveConfig: (cfg: DesktopConfigUpdate) => Promise<DesktopConfig>
+  getStatus: () => Promise<DesktopConfig>
+  startService: () => Promise<DesktopConfig>
+  stopService: () => Promise<DesktopConfig>
+  restartService: () => Promise<DesktopConfig>
+  reconnect: () => Promise<DesktopConfig>
+  quit: () => Promise<boolean>
+  openExternal: (url: string) => Promise<boolean>
+  openLogs: () => Promise<string>
+  reload: () => Promise<boolean>
+  showWindow: () => Promise<boolean>
+}
+
+export function getDesktopNative(): HomeAvNative | null {
+  if (typeof window === 'undefined') return null
+  const w = window as unknown as { homeAvNative?: HomeAvNative }
+  const n = w.homeAvNative
+  return n && n.isNative ? n : null
+}

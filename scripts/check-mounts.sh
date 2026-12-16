@@ -2,7 +2,7 @@
 # check-mounts.sh — 只读诊断：驱动器重新挂载后，核对 ~/mnt/{盘符} 符号链接是否仍指向
 # 存在且内容匹配的挂载点。只读，不修改任何挂载/配置。
 #
-# 背景：macOS 对 NAS 多次重挂载会生成 <MEDIA_HOST>、<MEDIA_HOST>-1、… 多个挂载点，
+# 背景：macOS 对 NAS 多次重挂载会生成 <SMB_SERVER>、<SMB_SERVER>-1、… 多个挂载点，
 # ~/mnt/{盘符} 是指向其中一个的符号链接。重新挂载后编号可能漂移 → 链接失效 →
 # server（drives-config.json 的 mountPath）不认盘。
 #
@@ -13,7 +13,7 @@ set -u
 
 MNT_DIR="${HOME}/mnt"
 CONFIG="${1:-${HOME}/Server/drives-config.json}"
-NAS_NAME="<MEDIA_HOST>"
+NAS_NAME="${SMB_SERVER:-<SMB_SERVER>}"
 
 if [ ! -f "$CONFIG" ]; then
   echo "找不到配置文件: $CONFIG"

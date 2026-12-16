@@ -198,29 +198,75 @@ public static class CoverSyncRunner
         return null;
     }
 
-    /// <summary>DB 无封面URL 时联网搜 JavBus/JavLibrary（限并发 2，结果缓存，含「确认没搜到」）。</summary>
+    /// <summary>单番号联网搜索预算：未启用组件时 30 秒；使用 FlareSolverr 组件时放宽到 150 秒（挑战通常需 20~60 秒）。</summary>
+    private static int SiteSearchBudgetSeconds
+    {
+        get
+        {
+            var usesComponent = (CrawlerSetting.JavLibrarySteps?.Contains(SourceFetchStep.FlareSolverr) ?? false)
+                || (CrawlerSetting.JavBusSteps?.Contains(SourceFetchStep.FlareSolverr) ?? false);
+            return usesComponent ? 150 : 30;
+        }
+    }
+
+    /// <summary>搜站点番号候选：原番号优先，其次数字补 3 位的变体（最多 2 个）。</summary>
+    private static List<string> SiteCodeCandidates(string code)
+    {
+        var c = (code ?? "").Trim().ToUpperInvariant();
+        var list = new List<string>();
+        if (c.Length > 0) list.Add(c);
+
+        var m = Regex.Match(c, @"^(.*)-(\d+)([A-Za-z]*)$");
+        if (m.Success)
+        {
+            var digits = m.Groups[2].Value;
+            if (digits.Length is 1 or 2 && int.TryParse(digits, out var n))
+            {
+                var padded = $"{m.Groups[1].Value}-{n.ToString("D3")}{m.Groups[3].Value}";
+                if (!list.Contains(padded, StringComparer.OrdinalIgnoreCase)) list.Add(padded);
+            }
+        }
+        return list;
+    }
+
+    /// <summary>DB 无封面URL 时联网搜 JavBus/JavLibrary（限并发 2 + 单番号 30 秒预算 + 结果缓存，含「确认没搜到」）。</summary>
     private static async Task<string> ResolveCoverFromSitesAsync(string code, CancellationToken ct)
     {
         if (SiteCoverCache.TryGetValue(code, out var cached))
             return string.IsNullOrEmpty(cached) ? null : cached;
 
-        await SiteSearchGate.WaitAsync(ct);
+        var budgetSeconds = SiteSearchBudgetSeconds;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(budgetSeconds));
+        var token = budget.Token;
+
         try
         {
-            var candidates = CodeVariants(code).Take(4).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            foreach (var v in candidates)
+            await SiteSearchGate.WaitAsync(token);
+        }
+        catch (OperationCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            SiteCoverCache[code] = "";
+            return null;
+        }
+
+        try
+        {
+            foreach (var candidate in SiteCodeCandidates(code))
             {
                 foreach (var bus in new[] { true, false })
                 {
+                    if (token.IsCancellationRequested) break;
                     try
                     {
                         var list = bus
-                            ? await FileManager.SearchJavBusByCodeAsync(v)
-                            : await FileManager.SearchJavLibraryByCodeAsync(v);
+                            ? await FileManager.SearchJavBusByCodeAsync(candidate, token)
+                            : await FileManager.SearchJavLibraryByCodeAsync(candidate, token);
                         var hit = list?.FirstOrDefault(x =>
                             !string.IsNullOrWhiteSpace(x.PicUrl ?? x.CoverImage) &&
-                            (string.Equals(x.Code, v, StringComparison.OrdinalIgnoreCase)
-                             || (x.Code ?? "").Contains(v, StringComparison.OrdinalIgnoreCase)));
+                            (string.Equals(x.Code, candidate, StringComparison.OrdinalIgnoreCase)
+                             || (x.Code ?? "").Contains(candidate, StringComparison.OrdinalIgnoreCase)));
                         var cover = hit?.PicUrl ?? hit?.CoverImage;
                         if (!string.IsNullOrWhiteSpace(cover))
                         {
@@ -228,8 +274,21 @@ public static class CoverSyncRunner
                             return cover;
                         }
                     }
-                    catch { /* 站点搜索失败则继续尝试下一个 */ }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // 单番号预算耗尽
+                        break;
+                    }
+                    catch
+                    {
+                        // 当前站点/候选失败，继续下一个
+                    }
                 }
+                if (token.IsCancellationRequested) break;
             }
         }
         finally
@@ -237,6 +296,7 @@ public static class CoverSyncRunner
             SiteSearchGate.Release();
         }
 
+        if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
         SiteCoverCache[code] = ""; // 标记「确认没搜到」，同一番号不再重复搜
         return null;
     }

@@ -31,7 +31,7 @@ interface OperationItem {
 }
 
 /**
- * 字幕生成：选一部 AV → 本机 m4 本地链路生成带中文字幕的 -C.mkv。
+ * 字幕生成：选一部 AV → 本机本地链路生成带中文字幕的 -C.mkv。
  * 后端 POST /api/subtitle/generate → opId；进度轮询 /api/operation/{opId}。
  * 链路：WhisperJAV（CrispASR parakeet GGUF / Apple GPU）转写 ja → Ollama qwen(无审查)译中 →
  *      ffmpeg 封装 -C.mkv（脚本/术语表/风格库在 HomeAvServer 仓库 scripts/avsub，内容不出本机）。
@@ -135,14 +135,14 @@ export function SubtitlePage() {
       </h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
         选一部 AV → 本机链路生成<b>中文字幕</b>并封装为 <code>-C.mkv</code>：WhisperJAV（CrispASR GGUF / Apple GPU）转写日语
-        → 本地 Qwen（无审查）译中 → ffmpeg 封装。内容不出本机，需 m4 本机 + WhisperJAV + Ollama。
+        → 本地 Qwen（无审查）译中 → ffmpeg 封装。内容不出本机，需本机 + WhisperJAV + Ollama。
       </p>
 
       <Card className="mt-6">
         <CardContent className="space-y-4 pt-5">
           <div>
             <label className="mb-1.5 block text-sm text-[var(--text-muted)]">① 定位存放视频的目录</label>
-            <FolderPicker value={dir} onChange={onDirChange} placeholder="输入或浏览目录（如 ~/mnt/G/...）" />
+            <FolderPicker value={dir} onChange={onDirChange} placeholder="点击选择或输入目录（如 ~/mnt/G/...）" />
           </div>
 
           {loadingVideos && (

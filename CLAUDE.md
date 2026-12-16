@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **AI 入口与部署记忆**：新环境部署/架构总览先读 [`AGENTS.md`](AGENTS.md) 与 [`docs/AI-DEPLOYMENT.md`](docs/AI-DEPLOYMENT.md)；架构变更（组件/端口/配置/Redis key/DB 表/定时任务/部署流程）必须在同一提交更新这些文档与 [`docs/MEMORY.md`](docs/MEMORY.md)。
+> **AI 入口与部署记忆**：新环境使用先读 [`docs/USAGE.md`](docs/USAGE.md)；部署/架构总览先读 [`AGENTS.md`](AGENTS.md) 与 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)；架构变更（组件/端口/配置/Redis key/DB 表/定时任务/部署流程）必须在同一提交同步更新这些文档。
 
 ## 项目描述（所有修改的基础）
 
@@ -23,9 +23,8 @@ HomeAvServer 是一个管理本地 AV、在局域网内提供 **管理 / 播放 
 
 - **`appsettings.json` 仍以「模板」形式被 git 跟踪**：现合并成唯一一份（`HomeAvServer/appsettings.json`），HomeAvServerHeadless 经 csproj `Link` 复用，JavLibraryCrawler 自身的 appsettings 已删除、配置由宿主 `Crawler:*` 段提供。值多为空。严格上仍非约束 3 的「完全不进代码库」，但真正的运行时敏感配置（`drives-config.json`、`avplayer-config.json`、`*.local.json`）已 gitignore，无泄露风险。是否移除该模板待确认。
 - **`FfmpegVideoCodec` 默认统一为 `libx264`**（跨平台通用）；Windows + NVIDIA 部署需在部署环境覆盖为 `hevc_nvenc`（GPU 编码）。
-- **「下载」的实际承载**：磁力搜索（`MagnetSearchService` / `/api/tasks/{id}/videos` 复制磁力链接）与 **115 云盘离线下载**并存。115 已恢复为完整功能模块（`D115Service` / `/api/d115/*` / 门户 `/d115` / Mac App「115 下载」页），但**真实登录态与浏览器扩展运行在程序之外**（引擎机 m4 上带 `--remote-debugging-port=9300` 已登录的 115 浏览器，profile 如 `~/Library/Application Support/115Browser`、`115Browser-HASV`）；仓库不含扩展代码、不安装扩展。会话可兜底存共享 Redis `d115:cookie`/`d115:useragent`/`d115:updated`。115 网盘 `av` 目录也被递归扫描进入 Redis AV 索引（`avfiles:entries:115`）。
+- **「下载」的实际承载**：磁力搜索（`MagnetSearchService` / `/api/tasks/{id}/videos` 复制磁力链接）与 **115 云盘离线下载**并存。115 已恢复为完整功能模块（`D115Service` / `/api/d115/*` / 门户 `/d115` / Mac App「115 下载」页），登录态上传扩展 `extensions/115-session-uploader` 已随仓库与发布输出提供（门户 `/d115` 安装引导，自动 POST `/api/d115/session`）；但**浏览器本身仍在程序之外**（带 `--remote-debugging-port=9300` 且已登录 115 的 Chrome/115Chrome/Edge，profile 可由 `D115:UserDataDir` 指定），离线任务签名需要 CDP。会话可兜底存共享 Redis `d115:cookie`/`d115:useragent`/`d115:updated`。115 网盘 `av` 目录也被递归扫描进入 Redis AV 索引（`avfiles:entries:115`）。
 - **115 登录态由 Mac 引擎获取、共享 Redis 兜底**（2026-12-03 起：Windows 不再启用 CDP 115）：真实登录态只存在于**引擎机（Mac）**带 `--remote-debugging-port` 的 115 浏览器；`D115Service.GetSessionAsync` 按需先探本机 CDP 直读、回退共享 Redis。Windows WinForms（remote 模式打 Mac:3200）不运行 `D115SessionRefreshService`、也不驱动任何 115 浏览器/CDP；「115下载」Tab 是门户「115下载」页的桌面版（会话状态/添加离线任务/待下载列表/网盘浏览搜索/下载直链），所有操作经 Management HTTP API（remote 打 Mac），离线任务签名由引擎机 CDP 生成、下载直链在打开链接的那台机器落地。这不是「云盘下载」回归，仅是登录态共享。
-- **MacMenuBarApp**（原生 Swift 的 macOS 菜单栏小应用）不属于两种 server 形态：它只是接在 Mac 上拉起 headless 并打开 `http://localhost:3000` 的客户端辅助组件。
 
 ## 优化 / 重构 / 升级规范（硬性要求）
 

@@ -13,6 +13,7 @@ namespace HomeAvServer.AvPlayer;
 public class AvPlayerApi
 {
     private readonly VideoScanner _scanner;
+    private string _routePrefix = "";
 
     // 番号 → (标题, 封面) 进程内缓存，避免同一番号反复查询 DB / 搜索
     private static readonly ConcurrentDictionary<string, (string Title, string Cover)> _coverCache = new();
@@ -22,10 +23,12 @@ public class AvPlayerApi
         _scanner = scanner;
     }
 
-    public void MapEndpoints(WebApplication app)
+    public void MapEndpoints(WebApplication app, string prefix = "")
     {
+        _routePrefix = (prefix ?? "").TrimEnd('/');
+
         // ── Server status ──
-        app.MapGet("/api/status", () =>
+        app.MapGet(_routePrefix + "/api/status", () =>
         {
             var videos = _scanner.GetVideos();
             return Results.Json(new
@@ -40,7 +43,7 @@ public class AvPlayerApi
         });
 
         // ── Folder list ──
-        app.MapGet("/api/folders", (string? minSize) =>
+        app.MapGet(_routePrefix + "/api/folders", (string? minSize) =>
         {
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
             var folders = _scanner.GetFolders();
@@ -59,7 +62,7 @@ public class AvPlayerApi
         });
 
         // ── Video list (paginated) ──
-        app.MapGet("/api/videos", (string? folder, string? page, string? pageSize, string? minSize) =>
+        app.MapGet(_routePrefix + "/api/videos", (string? folder, string? page, string? pageSize, string? minSize) =>
         {
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
             var folderIndex = int.TryParse(folder, out var fi) ? fi : (int?)null;
@@ -88,7 +91,7 @@ public class AvPlayerApi
         });
 
         // ── Resolve a local file path to its scanner id (web-play of arbitrary local files) ──
-        app.MapGet("/api/videos/resolve", (HttpContext context) =>
+        app.MapGet(_routePrefix + "/api/videos/resolve", (HttpContext context) =>
         {
             var path = context.Request.Query["path"].ToString();
             if (string.IsNullOrWhiteSpace(path))
@@ -117,7 +120,7 @@ public class AvPlayerApi
         });
 
         // ── Video search ──
-        app.MapGet("/api/search", (string? q, string? minSize) =>
+        app.MapGet(_routePrefix + "/api/search", (string? q, string? minSize) =>
         {
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
             var results = _scanner.SearchVideos(q, sizeFilter);
@@ -138,7 +141,7 @@ public class AvPlayerApi
         });
 
         // ── Random videos ──
-        app.MapGet("/api/random", (string? count, string? minSize) =>
+        app.MapGet(_routePrefix + "/api/random", (string? count, string? minSize) =>
         {
             var c = Math.Min(int.TryParse(count, out var cnt) ? cnt : 25, 100);
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
@@ -175,7 +178,7 @@ public class AvPlayerApi
         });
 
         // ── Batch cover lookup (番号 → DB, fallback JavLibrary/JavBus) ──
-        app.MapPost("/api/covers", async (HttpContext context) =>
+        app.MapPost(_routePrefix + "/api/covers", async (HttpContext context) =>
         {
             var body = await context.Request.ReadFromJsonAsync<CoverRequest>();
             var ids = (body?.Ids ?? new List<int>())
@@ -223,7 +226,7 @@ public class AvPlayerApi
         });
 
         // ── 本地封面（落盘的同名 .jpg，供卡片库秒开） ──
-        app.MapGet("/cover/{id}", (int id) =>
+        app.MapGet(_routePrefix + "/cover/{id}", (int id) =>
         {
             var video = _scanner.GetVideoById(id);
             if (video == null) return Results.NotFound();
@@ -234,7 +237,7 @@ public class AvPlayerApi
         });
 
         // ── Refresh scan ──
-        app.MapPost("/api/refresh", async () =>
+        app.MapPost(_routePrefix + "/api/refresh", async () =>
         {
             try
             {
@@ -255,7 +258,7 @@ public class AvPlayerApi
         });
 
         // ── Full playlist (streaming M3U) ──
-        app.MapGet("/api/playlist", (HttpContext context, string? folder, string? minSize) =>
+        app.MapGet(_routePrefix + "/api/playlist", (HttpContext context, string? folder, string? minSize) =>
         {
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
             var folderIndex = int.TryParse(folder, out var fi) ? fi : (int?)null;
@@ -265,7 +268,7 @@ public class AvPlayerApi
         });
 
         // ── Search playlist (streaming M3U) ──
-        app.MapGet("/api/playlist/search", (HttpContext context, string? q, string? minSize) =>
+        app.MapGet(_routePrefix + "/api/playlist/search", (HttpContext context, string? q, string? minSize) =>
         {
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
             var videos = _scanner.SearchVideos(q, sizeFilter);
@@ -274,7 +277,7 @@ public class AvPlayerApi
         });
 
         // ── Random playlist (streaming M3U) ──
-        app.MapGet("/api/playlist/random", (HttpContext context, string? count, string? minSize) =>
+        app.MapGet(_routePrefix + "/api/playlist/random", (HttpContext context, string? count, string? minSize) =>
         {
             var c = Math.Min(int.TryParse(count, out var cnt) ? cnt : 25, 100);
             var sizeFilter = long.TryParse(minSize, out var s) ? s : 0;
@@ -294,7 +297,7 @@ public class AvPlayerApi
         });
 
         // ── Single video playlist ──
-        app.MapGet("/api/playlist/{id}", (HttpContext context, int id) =>
+        app.MapGet(_routePrefix + "/api/playlist/{id}", (HttpContext context, int id) =>
         {
             var video = _scanner.GetVideoById(id);
             if (video == null)
@@ -304,7 +307,7 @@ public class AvPlayerApi
 
             var host = $"{context.Request.Scheme}://{context.Request.Host}";
             var token = AvPlayerSetting.AuthToken;
-            var streamUrl = $"{host}/stream/{video.Id}";
+            var streamUrl = $"{host}{_routePrefix}/stream/{video.Id}";
             if (!string.IsNullOrEmpty(token))
             {
                 streamUrl += $"?token={Uri.EscapeDataString(token)}";
@@ -323,7 +326,7 @@ public class AvPlayerApi
         });
     }
 
-    private static IResult WriteM3uStream(HttpContext context, List<VideoInfo> videos, string filename)
+    private IResult WriteM3uStream(HttpContext context, List<VideoInfo> videos, string filename)
     {
         var isIOS = IsIOS(context.Request);
         context.Response.ContentType = isIOS ? "audio/x-mpegurl" : "application/octet-stream";
@@ -339,7 +342,7 @@ public class AvPlayerApi
         foreach (var video in videos)
         {
             sb.AppendLine($"#EXTINF:0,{video.Name}");
-            var url = $"{host}/stream/{video.Id}";
+            var url = $"{host}{_routePrefix}/stream/{video.Id}";
             if (!string.IsNullOrEmpty(token))
             {
                 url += $"?token={Uri.EscapeDataString(token)}";

@@ -34,9 +34,23 @@ public static class DbBackupService
         public List<BackupTableInfo> Tables { get; set; } = new();
     }
 
-    /// <summary>默认备份输出目录：~/HomeAvServer/Backups（跨平台，用户主目录推导）。</summary>
-    public static string DefaultOutputDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "HomeAvServer", "Backups");
+    /// <summary>
+    /// 默认备份输出目录：优先 OneDrive/Backups/HomeAvServer（与 HomeAvServer 现网备份位置一致）；
+    /// 可用环境变量 HOMEAV_BACKUP_DIR 覆盖；没有 OneDrive 时回退 ~/HomeAvServer/Backups。
+    /// </summary>
+    public static string DefaultOutputDir
+    {
+        get
+        {
+            var env = Environment.GetEnvironmentVariable("HOMEAV_BACKUP_DIR");
+            if (!string.IsNullOrWhiteSpace(env)) return Path.GetFullPath(env.Trim());
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var oneDrive = Environment.GetEnvironmentVariable("OneDrive");
+            if (string.IsNullOrWhiteSpace(oneDrive)) oneDrive = Path.Combine(home, "OneDrive");
+            if (Directory.Exists(oneDrive)) return Path.Combine(oneDrive, "Backups", "HomeAvServer");
+            return Path.Combine(home, "HomeAvServer", "Backups");
+        }
+    }
 
     public sealed class BackupResult
     {

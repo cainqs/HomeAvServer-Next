@@ -8,13 +8,12 @@ public class LauncherConfig
     /// <summary>server = 本机运行服务；client = 连接外部服务器。</summary>
     public string Mode { get; set; } = "server";
 
-    /// <summary>client 模式下的远端地址，例如 http://<ENGINE_HOST>:3000。</summary>
+    /// <summary>client 模式下的远端地址，例如 http://<server-ip>:3000。</summary>
     public string ServerUrl { get; set; } = "";
 
     public string DataDir { get; set; } = "";
+    /// <summary>统一应用端口：门户 + 管理 API + AvPlayer(/av) 共用（原 portal/management/avplayer 三端口已合并）。</summary>
     public int PortalPort { get; set; } = 3000;
-    public int ManagementPort { get; set; } = 3200;
-    public int AvPlayerPort { get; set; } = 3100;
     public bool OpenBrowser { get; set; } = true;
 
     /// <summary>Headless 引擎路径（可执行文件或 .dll）；留空则自动在安装目录/环境变量中查找。</summary>
@@ -34,6 +33,24 @@ public class LauncherConfig
         Mode = "managed",
         Port = 9098
     };
+
+    /// <summary>
+    /// Bark 推送服务：managed = 拉起随包 bark-server 二进制（runtime/bark-server，无需 Docker）；
+    /// public = 使用 Bark 官方公共服务器 https://api.day.app；external = 使用 URL 指定的自建/他人服务器；disabled = 不配置。
+    /// </summary>
+    public BarkServiceConfig Bark { get; set; } = new();
+}
+
+public class BarkServiceConfig
+{
+    /// <summary>managed | public | external | disabled</summary>
+    public string Mode { get; set; } = "managed";
+    public int Port { get; set; } = 9096;
+    /// <summary>bark-server 可执行文件所在目录；留空自动查找 runtime/bark-server 或 PATH。</summary>
+    public string BinDir { get; set; } = "";
+    public string DataDir { get; set; } = "";
+    /// <summary>external 模式的服务器地址（如 http://<bark-host>:9096 或 https://api.day.app）。</summary>
+    public string Url { get; set; } = "";
 }
 
 public class ManagedServiceConfig
@@ -73,6 +90,7 @@ public static class LauncherConfigStore
             var cfg = JsonSerializer.Deserialize<LauncherConfig>(File.ReadAllText(path), JsonOptions) ?? new LauncherConfig();
             if (cfg.Postgres == null) cfg.Postgres = new ManagedServiceConfig { Port = 9097, User = "homeav", Database = "javlibrary" };
             if (cfg.Redis == null) cfg.Redis = new ManagedServiceConfig { Port = 9098 };
+            if (cfg.Bark == null) cfg.Bark = new BarkServiceConfig();
             cfg.DataDir = dataDir;
             return cfg;
         }

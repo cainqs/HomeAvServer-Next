@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using HtmlAgilityPack;
@@ -19,7 +20,7 @@ public class JavBusService : ISourceFetcher
     private readonly DatabaseService _databaseService;
     private readonly ILogger<JavBusService> _logger;
     private readonly FlareSolverrClient _flareSolverr;
-    private readonly ScraplingFetcherClient _scrapling;
+    private readonly BuiltinBrowserFetcher _builtin;
 
     public class MagnetResult
     {
@@ -37,22 +38,33 @@ public class JavBusService : ISourceFetcher
         _databaseService = databaseService;
         _logger = logger;
         _flareSolverr = new FlareSolverrClient(httpClientFactory, logger);
-        _scrapling = new ScraplingFetcherClient(httpClientFactory, logger);
+        _builtin = BuiltinBrowserFetcher.GetShared(logger);
     }
 
     private string GetDefaultUserAgent()
     {
-        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+        // 使用较新的桌面 Chrome UA：旧 UA / 缺少客户端提示头会被 JavBus 判为自动化并跳转 driver-verify 答题页
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
     }
 
     private HttpClient CreateHttpClient(string? userAgent, Dictionary<string, string>? cookies)
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
             CookieContainer = new CookieContainer(),
             // javbus 的年龄验证门：POST 提交「確認」后返回 302，但响应体里就是真实内容，
             // 因此禁用自动跳转，直接读取 302 响应体。
-            AllowAutoRedirect = false
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        };
+        // JavBus 的 IPv6 在此网络不可达；强制 IPv4，避免直连无谓超时
+        handler.ConnectCallback = async (ctx, ct) =>
+        {
+            var addrs = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, AddressFamily.InterNetwork, ct);
+            var ip = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addrs.First();
+            var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            await socket.ConnectAsync(ip, ctx.DnsEndPoint.Port, ct);
+            return new NetworkStream(socket, ownsSocket: true);
         };
 
         if (cookies != null)
@@ -65,12 +77,20 @@ public class JavBusService : ISourceFetcher
 
         var client = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromSeconds(90)
+            Timeout = TimeSpan.FromSeconds(15)
         };
 
-        client.DefaultRequestHeaders.Add("User-Agent", userAgent ?? GetDefaultUserAgent());
-        client.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8");
-        client.DefaultRequestHeaders.Add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", userAgent ?? GetDefaultUserAgent());
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Upgrade-Insecure-Requests", "1");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua", "\"Google Chrome\";v=\"159\", \"Chromium\";v=\"159\", \"Not_A Brand\";v=\"24\"");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua-mobile", "?0");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("sec-ch-ua-platform", "\"macOS\"");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Sec-Fetch-Dest", "document");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Sec-Fetch-Mode", "navigate");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Sec-Fetch-Site", "none");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Sec-Fetch-User", "?1");
 
         return client;
     }
@@ -79,9 +99,42 @@ public class JavBusService : ISourceFetcher
     {
         _logger.LogInformation("Fetching JavBus: {Url}", url);
 
-        // javbus 现在对列表页和详情页都加了「年龄验证」门：直接 GET 只返回验证页（无内容）。
-        // 但直接 POST 提交「確認」后，302 重定向的响应体里就是真实内容，
-        // 因此统一改为 POST 提交年龄确认表单，并读取 302 响应体。
+        var steps = CrawlerSetting.JavBusSteps ?? Array.Empty<SourceFetchStep>();
+        for (var i = 0; i < steps.Length && i < 3; i++)
+        {
+            var step = steps[i];
+            if (step == SourceFetchStep.Fail)
+                throw new InvalidOperationException($"JavBus 抓取策略优先级 {i + 1} 为「失败」，停止抓取（{url}）");
+
+            try
+            {
+                if (step == SourceFetchStep.Direct)
+                {
+                    _logger.LogInformation("JavBus 优先级 {Step}/3：直连 {Url}", i + 1, url);
+                    return await FetchDirectAsync(url, ct);
+                }
+                if (step == SourceFetchStep.FlareSolverr)
+                {
+                    _logger.LogInformation("JavBus 优先级 {Step}/3：FlareSolverr {Url}", i + 1, url);
+                    return await FetchWithFlareSolverr(url, ct: ct);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "JavBus 优先级 {Step}/3 失败，继续下一优先级", i + 1);
+            }
+        }
+
+        throw new InvalidOperationException("JavBus 所有抓取优先级均失败");
+    }
+
+    private async Task<string> FetchDirectAsync(string url, CancellationToken ct)
+    {
+        // javbus 对列表页和详情页加了「年龄验证」门：直接 POST 提交「確認」后读 302 响应体
         try
         {
             using var client = CreateHttpClient(GetDefaultUserAgent(), null);
@@ -89,44 +142,100 @@ public class JavBusService : ISourceFetcher
             {
                 new KeyValuePair<string, string>("Submit", "確認")
             });
-            var response = await client.PostAsync(url, form, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = form };
+            request.Headers.TryAddWithoutValidation("Origin", "https://www.javbus.com");
+            request.Headers.TryAddWithoutValidation("Referer", "https://www.javbus.com/");
+            request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+            request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "navigate");
+            request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "document");
+            request.Headers.TryAddWithoutValidation("Sec-Fetch-User", "?1");
+            using var response = await client.SendAsync(request, ct);
 
             _logger.LogInformation("Direct POST status: {StatusCode}", response.StatusCode);
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync(ct);
+            var location = response.Headers.Location?.ToString() ?? "";
 
-            // 若仍然拿到年龄验证页或空内容，回退到抓取兜底（FlareSolverr / Scrapling 按模式）
-            if (string.IsNullOrWhiteSpace(content) || content.Contains("Age Verification") || content.Contains("id=\"ageVerify\""))
+            if (response.StatusCode is System.Net.HttpStatusCode.Found or System.Net.HttpStatusCode.MovedPermanently
+                && location.Contains("driver-verify", StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Age gate still present after POST, using fallback fetcher...");
+                _logger.LogWarning("JavBus direct redirected to driver-verify ({Location}), clearing cache", location);
                 _redisCache.ClearCache("javbus.com");
-                return await FetchByMode(url, ct: ct);
+                throw new InvalidOperationException("JavBus 直连被重定向到年龄/人机验证页（driver-verify）");
             }
 
+            if (IsVerificationPage(content) || BuiltinBrowserFetcher.IsLikelyChallenge(content))
+            {
+                _logger.LogWarning("Age/driver-verify gate still present after POST, clearing cache");
+                _redisCache.ClearCache("javbus.com");
+                throw new InvalidOperationException("JavBus 直连仍返回年龄/人机验证页（driver-verify）");
+            }
             return content;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // 用户停止：取消必须透传，不能被下面的宽 catch 吞掉去走兜底抓取
+            throw;
+        }
+        catch (InvalidOperationException)
+        {
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Direct POST failed, using fallback fetcher...");
+            _logger.LogWarning(ex, "Direct POST failed, clearing cache");
             _redisCache.ClearCache("javbus.com");
-            return await FetchByMode(url, ct: ct);
+            throw new InvalidOperationException("JavBus 直连失败：" + ex.Message, ex);
         }
     }
 
-    /// <summary>
-    /// 回退抓取按 FetchMode 路由：Scrapling 走常驻浏览器会话，否则走 FlareSolverr。
-    /// </summary>
-    private async Task<string> FetchByMode(string url, int maxRetries = 3, CancellationToken ct = default)
+    private async Task<string> FetchWithFlareSolverr(string url, int maxRetries = 3, CancellationToken ct = default)
     {
-        if (CrawlerSetting.FetchMode == CrawlerFetchMode.Scrapling)
+        var result = await _flareSolverr.RequestAsync(url, maxRetries, ct);
+        var newUserAgent = result.UserAgent ?? GetDefaultUserAgent();
+        _redisCache.SaveUserAgent("javbus.com", newUserAgent);
+        if (result.Cookies != null && result.Cookies.Count > 0)
         {
-            return await _scrapling.FetchAsync(url, maxRetries, ct);
+            result.Cookies["existmag"] = "mag";
+            _redisCache.SaveCookie("javbus.com", CookieToString(result.Cookies));
         }
-        return await FetchWithFlareSolverr(url, maxRetries, ct);
+        if (IsVerificationPage(result.Html))
+        {
+            _logger.LogWarning("JavBus FlareSolverr returned age/driver-verify page ({Url})", url);
+            throw new InvalidOperationException("JavBus 通过 FlareSolverr 返回年龄/人机验证页（driver-verify），无法解析视频列表");
+        }
+        return result.Html;
+    }
+
+    /// <summary>回退抓取：始终使用自建内置无头浏览器。</summary>
+    private Task<string> FetchByMode(string url, int maxRetries = 3, CancellationToken ct = default)
+        => FetchWithBuiltin(url, ct);
+
+    private async Task<string> FetchWithBuiltin(string url, CancellationToken ct = default)
+    {
+        _logger.LogInformation("Using builtin headless browser fetcher for JavBus {Url}...", url);
+        var result = await _builtin.FetchAsync(url, ct);
+        if (!string.IsNullOrWhiteSpace(result.UserAgent))
+            _redisCache.SaveUserAgent("javbus.com", result.UserAgent);
+        if (result.Cookies != null && result.Cookies.Count > 0)
+        {
+            result.Cookies["existmag"] = "mag";
+            _redisCache.SaveCookie("javbus.com", CookieToString(result.Cookies));
+        }
+        if (result.ChallengeStillPresent)
+        {
+            _logger.LogWarning("Builtin browser still sees a challenge page for JavBus {Url} (html length {Length})", url, result.Html.Length);
+            throw new InvalidOperationException($"JavBus 返回挑战页，无法通过（{url}）");
+        }
+        return result.Html;
+    }
+
+    /// <summary>JavBus 年龄/人机验证页识别（driver-verify 答题页 / ageVerify 弹窗）。</summary>
+    private static bool IsVerificationPage(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return true;
+        return html.Contains("driver-verify", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("ageVerify", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("Age Verification", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("userAnswers[", StringComparison.OrdinalIgnoreCase);
     }
 
     private Dictionary<string, string>? ParseCookieString(string cookieString)
@@ -157,23 +266,6 @@ public class JavBusService : ISourceFetcher
             cookies["existmag"] = "mag";
             _redisCache.SaveCookie("javbus.com", CookieToString(cookies));
         }
-    }
-
-    private async Task<string> FetchWithFlareSolverr(string url, int maxRetries = 3, CancellationToken ct = default)
-    {
-        var result = await _flareSolverr.RequestAsync(url, maxRetries, ct);
-
-        // 保存 user-agent 与 cookies 到 Redis（javbus.com domain）；null 才用默认 UA（"" 透传，与原逻辑一致）
-        string newUserAgent = result.UserAgent ?? GetDefaultUserAgent();
-        _redisCache.SaveUserAgent("javbus.com", newUserAgent);
-        if (result.Cookies != null && result.Cookies.Count > 0)
-        {
-            // Add existmag=mag to filter videos with magnet links
-            result.Cookies["existmag"] = "mag";
-            _redisCache.SaveCookie("javbus.com", CookieToString(result.Cookies));
-        }
-
-        return result.Html;
     }
 
     private string CookieToString(Dictionary<string, string> cookies)
@@ -246,9 +338,14 @@ public class JavBusService : ISourceFetcher
     /// </summary>
     public async Task<List<Video>> SearchByCode(string code)
     {
+        return await SearchByCode(code, CancellationToken.None);
+    }
+
+    public async Task<List<Video>> SearchByCode(string code, CancellationToken ct)
+    {
         var videos = new List<Video>();
         var url = $"{SiteUrl}/{Uri.EscapeDataString(code.ToUpper())}";
-        var html = await FetchUrl(url);
+        var html = await FetchUrl(url, ct);
         var video = ParseVideoDetail(html, url);
         if (video != null)
         {

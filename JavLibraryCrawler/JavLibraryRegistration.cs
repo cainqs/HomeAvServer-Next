@@ -64,9 +64,6 @@ public static class JavLibraryRegistration
         // 后台定时任务
         services.AddSingleton<CrawlBackgroundService>();
 
-        // Scrapling 常驻抓取服务（首次部署自动装依赖 + 进程管家）
-        services.AddSingleton<ScraplingService>();
-
         // AV 文件索引（Everything 本地 + 115 网盘 → Redis，启动时 + 每 2 小时同步）
         services.AddSingleton<EverythingService>();
         services.AddSingleton<AvFileIndexService>();
@@ -110,7 +107,7 @@ public static class JavLibraryRegistration
     }
 
     /// <summary>
-    /// 启动后台定时任务（爬虫 + AV 文件索引同步 + Scrapling 看门狗），并持续保活。
+    /// 启动后台定时任务（爬虫 + AV 文件索引同步），并持续保活。
     /// 每个服务异常退出都带指数退避自动重启（含启动即崩），绝不静默消亡。
     /// 失败仅记日志，不拖累宿主启动。
     /// </summary>
@@ -118,9 +115,10 @@ public static class JavLibraryRegistration
     {
         var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("JavLibraryCrawler.Startup");
 
+        // 内置搜索预热（跨平台本地文件系统扫描；避免首个搜索请求等待枚举）
+        if (EverythingService.UseBuiltin) EverythingService.WarmBuiltinCache();
         TryStart(sp, logger, "CrawlBackgroundService", () => sp.GetRequiredService<CrawlBackgroundService>());
         TryStart(sp, logger, "AvFileSyncService", () => sp.GetRequiredService<AvFileSyncService>());
-        TryStart(sp, logger, "ScraplingService", () => sp.GetRequiredService<ScraplingService>());
     }
 
     /// <summary>

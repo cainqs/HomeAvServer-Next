@@ -122,7 +122,7 @@ export function DbPage() {
           <Input
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && onSearch()}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) onSearch() }}
             placeholder="如 ABC-123 或 ABC"
           />
           <Button onClick={onSearch} disabled={searching || !keyword.trim()}>

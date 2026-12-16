@@ -578,142 +578,6 @@ public class D115Service
     }
 
     /// <summary>
-    /// 用磁力/HTTP 链接批量发起离线下载任务。多个链接一次填入「输入下载链接」多行框
-    /// （115 会逐行解析），调用方式与浏览器点击「添加云下载 → 添加BT任务 → 开始下载」一致，
-    /// sign 及 wp_path_id 由页面自身生成/携带。
-    /// wp_path_id 为保存目录 id，默认取 D115Setting.OfflineSavePathId（根目录 id）。
-    /// </summary>
-    public async Task<string> AddOfflineTasksAsync(IEnumerable<string> urls, string? wpPathId = null, CancellationToken ct = default)
-    {
-        var list = urls?.Where(u => !string.IsNullOrWhiteSpace(u)).ToList() ?? new List<string>();
-        if (list.Count == 0) return Json4(new { ok = false, msg = "no url provided" });
-        var savePath = string.IsNullOrWhiteSpace(wpPathId) ? D115Setting.OfflineSavePathId : wpPathId.Trim();
-
-        // 提交前后对照云下载任务数——只信「任务真实出现在离线列表」的结果，不再无凭据报“成功”
-        var before = await CountOfflineTasksAsync(savePath, ct);
-
-        // 连上 115 网盘页面；若不在云下载页则导航。导航会刷新页面、清掉拦截钩子 → 重连重装钩子。
-        ClientWebSocket ws;
-        try
-        {
-            var first = await ConnectToWangpanPageAsync(ct);
-            var navigated = await EnsureOnCloudDownloadPageAsync(first, ct);
-            if (navigated)
-            {
-                first.Dispose();
-                ws = await ConnectToWangpanPageAsync(ct);
-            }
-            else
-            {
-                ws = first;
-            }
-        }
-        catch (Exception ex)
-        {
-            return Json4(new { ok = false, msg = "连接 115 页面失败：" + ex.Message });
-        }
-
-        try
-        {
-            // 1) 打开「添加云下载」对话框，轮询确认「输入下载链接」框出现后再填
-            await ClickTextAsync(ws, "添加云下载", ct);
-            if (!await WaitForPlaceholderAsync(ws, "输入下载链接", TimeSpan.FromSeconds(8), ct))
-                return Json4(new { ok = false, msg = "未找到「输入下载链接」输入框：对话框未打开，或 115 云下载页 UI 已改版" });
-
-            var filled = await FillByPlaceholderAsync(ws, "输入下载链接", string.Join("\n", list), ct);
-            if (!filled)
-                return Json4(new { ok = false, msg = "向链接输入框填值失败（未找到输入框）" });
-            await Task.Delay(1500, ct);
-
-            // 2) 触发提交：优先「开始下载」；若磁力需先解析，尝试「添加BT任务」后再点
-            var submitted = await ClickTextAsync(ws, "开始下载", ct);
-            if (!submitted)
-            {
-                await ClickTextAsync(ws, "添加BT任务", ct);
-                await Task.Delay(1500, ct);
-                _ = await ClickTextAsync(ws, "开始下载", ct);
-            }
-            await Task.Delay(3000, ct);
-
-            // 3) 真实验证：a) 页面拦截到的 add_task_urls 响应；b) 云下载任务数是否增加（留轮询窗口）
-            var captured = await ReadCapturedAsync(ws, ct);
-            var after = await CountOfflineTasksAsync(savePath, ct);
-            for (var i = 0; i < 5 && after >= 0 && after == before; i++)
-            {
-                await Task.Delay(1500, ct);
-                after = await CountOfflineTasksAsync(savePath, ct);
-            }
-
-            if (after > before)
-                return Json4(new { ok = true, msg = $"已提交 {list.Count} 个，云下载新增 {after - before} 个", count = list.Count, wpPathId = savePath, before, after });
-
-            if (before < 0)
-                return Json4(new { ok = false, msg = "无法读取云下载列表做核验，且未确认新增任务：" + CapturedDetail(captured) });
-
-            return Json4(new { ok = false, msg = "提交未生效：云下载任务数未增加。" + CapturedDetail(captured) });
-        }
-        catch (Exception ex)
-        {
-            return Json4(new { ok = false, msg = "提交过程异常：" + ex.Message });
-        }
-        finally
-        {
-            try { ws?.Dispose(); } catch { }
-        }
-    }
-
-    private static string CapturedDetail(string captured)
-        => string.IsNullOrEmpty(captured) ? "未捕获 add_task_urls 响应（可能某步点击未命中，115 页面已改版？）" : "捕获到响应：" + captured;
-
-    private static string Json4(object o) => JsonConvert.SerializeObject(o);
-
-    /// <summary>查 webapi lixian 在 cid 路径下的任务数；不可读返回 -1（调用方据此降级只凭捕获判断）。</summary>
-    private async Task<int> CountOfflineTasksAsync(string cid, CancellationToken ct)
-    {
-        try
-        {
-            var (cookie, ua) = await GetSessionAsync(ct);
-            var url = "https://clouddownload.115.com/web/?ac=task_lists&page=1&page_size=1&stat=0&format=json";
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.TryAddWithoutValidation("Cookie", cookie);
-            req.Headers.TryAddWithoutValidation("User-Agent", ua);
-            req.Headers.TryAddWithoutValidation("Referer", "https://115.com/");
-            using var resp = await _http.SendAsync(req, ct);
-            var json = await resp.Content.ReadAsStringAsync(ct);
-            var root = JObject.Parse(json);
-            var cnt = root["count"];
-            if (cnt != null)
-            {
-                return cnt.Type == JTokenType.Integer ? cnt.Value<int>() : (int)cnt.Value<long>();
-            }
-            var data = root["tasks"] as JArray;
-            return data?.Count ?? -1;
-        }
-        catch
-        {
-            return -1;
-        }
-    }
-
-    /// <summary>轮询等待页面上出现 placeholder 含关键字的输入框（对话框打开后才存在）。</summary>
-    private async Task<bool> WaitForPlaceholderAsync(ClientWebSocket ws, string keyword, TimeSpan timeout, CancellationToken ct)
-    {
-        var sw = Stopwatch.StartNew();
-        var js = "(function(){try{var a=Array.prototype.slice.call(document.querySelectorAll('textarea,input'));return a.some(function(e){return (e.placeholder||'').indexOf(" + JsStr(keyword) + ")>=0;});}catch(err){return false;}})()";
-        while (sw.Elapsed < timeout && !ct.IsCancellationRequested)
-        {
-            var r = await EvalAsync(ws, js, ct);
-            if (r?["result"]?["value"]?.ToObject<bool>() == true) return true;
-            try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return false; }
-        }
-        return false;
-    }
-
-    /// <summary>单链接便捷入口（内部走批量逻辑）。</summary>
-    public async Task<string> AddOfflineTaskAsync(string url, string? wpPathId = null, CancellationToken ct = default)
-        => await AddOfflineTasksAsync(new[] { url }, wpPathId, ct);
-
-    /// <summary>
     /// 探测当前能否取得 115 会话（供 UI 显示登录可用性）。不抛异常，返回 JSON 字符串：
     /// { ok, cookieLength, userAgentLength } 或 { ok:false, msg }。
     /// </summary>
@@ -722,6 +586,26 @@ public class D115Service
         try
         {
             var (cookie, ua) = await GetSessionAsync(ct);
+            // 真正向 115 校验一次登录态（仅 cookie 存在不代表有效，过期时 /files 会返回 errNo=990001）
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://webapi.115.com/files?aid=1&cid=0&limit=1&format=json");
+                req.Headers.TryAddWithoutValidation("Cookie", cookie);
+                req.Headers.TryAddWithoutValidation("User-Agent", ua);
+                req.Headers.TryAddWithoutValidation("Referer", "https://115.com/");
+                using var resp = await _http.SendAsync(req, ct);
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                var root = JObject.Parse(body);
+                var state = root["state"];
+                var ok = state != null && (state.Type == JTokenType.Boolean ? state.ToObject<bool>() : state.Value<long>() != 0);
+                if (!ok)
+                {
+                    var msg = root["error"]?.ToString() ?? root["error_msg"]?.ToString() ?? root["msg"]?.ToString() ?? "115 登录已失效，请重新登录/上传最新 Cookie";
+                    return JsonConvert.SerializeObject(new { ok = false, cookieLength = cookie.Length, userAgentLength = ua.Length, msg });
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { /* 网络异常不否定本地会话，保持原行为 */ }
             return JsonConvert.SerializeObject(new { ok = true, cookieLength = cookie.Length, userAgentLength = ua.Length });
         }
         catch (Exception ex)
@@ -895,42 +779,15 @@ public class D115Service
 
     // ---------- CDP 底层 ----------
 
-    private sealed class Captured
-    {
-        public string U = "";
-        public string B = "";
-        public bool IsFetch;
-    }
 
-    private async Task<ClientWebSocket> ConnectToWangpanPageAsync(CancellationToken ct)
+    private async Task<ClientWebSocket> ConnectToWangpanPageAsync(CancellationToken ct, int maxAttempts = 60)
     {
-        var page = await FindWangpanTargetAsync(ct);
+        var page = await FindWangpanTargetAsync(ct, maxAttempts);
         var ws = new ClientWebSocket();
         await ws.ConnectAsync(new Uri(page["webSocketDebuggerUrl"]!.ToString()), ct);
         await SendAsync(ws, "Runtime.enable", null, 1, ct);
-        // 安装 fetch / XHR 拦截，捕获 add_task_urls 的请求体与响应
-        await EvalAsync(ws, InstallHookJs, ct);
         return ws;
     }
-
-    private const string InstallHookJs = @"(function(){try{
-window.__captured=[];var P=window.__capPush=function(o){window.__captured.push(o);};
-var O=XMLHttpRequest.prototype;
-var of=O.open;O.open=function(m,u){this.__m=m;this.__u=(typeof u==='string')?u:(u&&u.url||'');return of.apply(this,arguments);};
-var ss=O.send;O.send=function(b){var self=this;self.__b=b;try{self.addEventListener('loadend',function(){
-  if(!self.__m)return;var bd=self.__b;var t='';
-  try{if(typeof bd==='string')t=bd.slice(0,5000);
-  else if(bd&&bd.toString)t=bd.toString();
-  else if(bd&&bd.forEach){t='FORM:';bd.forEach(function(v,k){t+=k+'='+v+'&';});}}catch(e){t='<err>';}
-P({k:'xhr',u:self.__u,b:t,r:(self.responseText||'').slice(0,1200)});
-});}catch(e){}return ss.apply(this,arguments);};
-var fs=window.fetch?window.fetch.bind(window):null;
-if(fs)window.fetch=function(){var a=arguments;var m=a[1]&&a[1].method||'GET';var p=fs.apply(null,arguments);
-  if(m==='POST'){p.then(function(r){try{var bd=a[1]&&a[1].body;var t='';
-  try{if(typeof bd==='string')t=bd.slice(0,5000);else if(bd&&bd.forEach){t='FORM:';bd.forEach(function(v,k){t+=k+'='+v+'&';});}else if(bd&&bd.toString)t=bd.toString();}catch(e){t='<err>';}
-  P({k:'fetch',u:(typeof a[0]==='string')?a[0]:(a[0]&&a[0].url||''),b:t,r:'',s:r.status});
-  }catch(e){}});}return p;};
-return 'hooked';}catch(err){return'ERR'+err.message;}})()";
 
     private static async Task<(string cookie, string ua)> ReadCookieAndUaAsync(ClientWebSocket ws, CancellationToken ct)
     {
@@ -946,58 +803,6 @@ return 'hooked';}catch(err){return'ERR'+err.message;}})()";
         var uaEval = await EvalAsync(ws, "navigator.userAgent", ct);
         var ua = uaEval?["result"]?["value"]?.ToString() ?? "";
         return (cookie, ua);
-    }
-
-    private async Task<bool> EnsureOnCloudDownloadPageAsync(ClientWebSocket ws, CancellationToken ct)
-    {
-        var cur = await EvalAsync(ws, "location.href", ct);
-        if ((cur?["result"]?["value"]?.ToString() ?? "").Contains("clouddownload")) return false;
-        await SendAsync(ws, "Page.enable", null, 4, ct);
-        await SendAsync(ws, "Page.navigate", new JObject { ["url"] = "https://115.com/storage/clouddownload" }, 5, ct);
-        await Task.Delay(4000, ct);
-        return true; // 发生导航（页面刷新，钩子需重装）
-    }
-
-    /// <summary>在页面上找到可见文本等于 label 的元素中心，用真实 CDP 鼠标事件点击（React 绑定在根，合成事件无效）。返回是否真的找到并点了。</summary>
-    private async Task<bool> ClickTextAsync(ClientWebSocket ws, string label, CancellationToken ct)
-    {
-        var js = $"(function(){{try{{var s={JsStr(label)};var els=document.querySelectorAll('div,span,button,a,li,em');var m=null,mSize=0;for(var k=0;k<els.length;k++){{var e=els[k];if(!e||!e.textContent)continue;var own='';for(var c=0;c<e.childNodes.length;c++){{var n=e.childNodes[c];if(n.nodeType===3)own+=n.nodeValue;}}own=(own||e.textContent).trim();if(own!==s)continue;var r=e.getBoundingClientRect();var size=r.width*r.height;if(size<4)continue;if(!m||e.getElementsByTagName('*').length<m.getElementsByTagName('*').length){{m=e;mSize=size;}}}}if(!m)return'notfound';var r2=m.getBoundingClientRect();return JSON.stringify({{cx:Math.round(r2.x+r2.width/2),cy:Math.round(r2.y+r2.height/2)}});}}catch(err){{return'ERR '+err.message;}}}})()";
-        var raw = await EvalAsync(ws, js, ct);
-        var val = raw?["result"]?["value"]?.ToString();
-        if (string.IsNullOrEmpty(val) || !val.StartsWith("{")) return false; // notfound / ERR
-        var obj = JObject.Parse(val);
-        var cx = (int)obj["cx"]; var cy = (int)obj["cy"];
-        var rand = new Random().Next(1000, 99999);
-        await SendAsync(ws, "Input.dispatchMouseEvent", new JObject { ["type"] = "mouseMoved", ["x"] = cx, ["y"] = cy }, rand, ct);
-        await Task.Delay(200, ct);
-        await SendAsync(ws, "Input.dispatchMouseEvent", new JObject { ["type"] = "mousePressed", ["x"] = cx, ["y"] = cy, ["button"] = "left", ["clickCount"] = 1 }, rand + 1, ct);
-        await Task.Delay(80, ct);
-        await SendAsync(ws, "Input.dispatchMouseEvent", new JObject { ["type"] = "mouseReleased", ["x"] = cx, ["y"] = cy, ["button"] = "left", ["clickCount"] = 1 }, rand + 2, ct);
-        return true;
-    }
-
-    /// <summary>向占位符含关键字的输入框填值并触发 input/change（React 受控组件需原生 setter）。返回是否找到输入框。</summary>
-    private async Task<bool> FillByPlaceholderAsync(ClientWebSocket ws, string placeholderKeyword, string value, CancellationToken ct)
-    {
-        var js = $"(function(){{try{{var kw={JsStr(placeholderKeyword)};var a=Array.prototype.slice.call(document.querySelectorAll('textarea,input'));var t=a.find(function(e){{return (e.placeholder||'').indexOf(kw)>=0||(e.getAttribute&&(e.getAttribute('aria-label')||'').indexOf(kw)>=0);}});if(!t)t=a.find(function(e){{return (e.placeholder||'').indexOf('下载链接')>=0||(e.placeholder||'').indexOf('input')>=0;}});if(!t)return'noinput';var proto=t.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(t,{{V}});t.dispatchEvent(new Event('input',{{bubbles:true}}));t.dispatchEvent(new Event('change',{{bubbles:true}}));return'ok';}}catch(err){{return'ERR '+err.message;}}}})()".Replace("{V}", JsStr(value));
-        var raw = await EvalAsync(ws, js, ct);
-        var v = raw?["result"]?["value"]?.ToString();
-        return v == "ok";
-    }
-
-    private async Task<string> ReadCapturedAsync(ClientWebSocket ws, CancellationToken ct)
-    {
-        var js = "JSON.stringify((window.__captured||[]).filter(function(o){return o.u.indexOf('add_task_urls')>=0;}).slice(-5))";
-        var raw = await EvalAsync(ws, js, ct);
-        var s = raw?["result"]?["value"]?.ToString();
-        if (string.IsNullOrEmpty(s) || s == "[]") return "";
-        try
-        {
-            var arr = JArray.Parse(s);
-            var last = arr.Last;
-            return JsonConvert.SerializeObject(last);
-        }
-        catch { return s; }
     }
 
     // ---------- CDP 工具 ----------
@@ -1039,9 +844,9 @@ return 'hooked';}catch(err){return'ERR'+err.message;}})()";
 
     private static string JsStr(string s) => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "\\r").Replace("\n", "\\n") + "'";
 
-    private async Task<JObject> FindWangpanTargetAsync(CancellationToken ct)
+    private async Task<JObject> FindWangpanTargetAsync(CancellationToken ct, int maxAttempts = 60)
     {
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < maxAttempts; i++)
         {
             try
             {
@@ -1054,6 +859,6 @@ return 'hooked';}catch(err){return'ERR'+err.message;}})()";
             catch { }
             await Task.Delay(500, ct);
         }
-        throw new InvalidOperationException("未找到运行中的 115Chrome 页面 target，请确认浏览器已用 --remote-debugging-port 启动并打开 115.com。");
+        throw new InvalidOperationException("未找到 115 页面 target：请确认带 --remote-debugging-port 的浏览器已打开 https://115.com/ 并已登录。");
     }
 }

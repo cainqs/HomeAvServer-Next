@@ -55,4 +55,10 @@
     </EmbeddedResource>
   </ItemGroup>
 
+
+  <!-- 115 登录态上传 Chrome 扩展：随发布输出携带，供门户「115 下载」页下载/解压安装 -->
+  <ItemGroup>
+    <Content Include="..\extensions\115-session-uploader\**\*" LinkBase="extensions\115-session-uploader" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

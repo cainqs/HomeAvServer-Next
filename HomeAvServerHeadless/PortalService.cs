@@ -128,9 +128,11 @@ public class PortalService : IDisposable
                 var indexPath = Path.Combine(portalRoot, "index.html");
                 if (File.Exists(indexPath))
                 {
+                    var bytes = await File.ReadAllBytesAsync(indexPath, _cts.Token);
                     ctx.Response.ContentType = "text/html; charset=utf-8";
+                    ctx.Response.ContentLength = bytes.Length;
                     ctx.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
-                    await ctx.Response.SendFileAsync(indexPath, _cts.Token);
+                    await ctx.Response.Body.WriteAsync(bytes, _cts.Token);
                 }
                 else
                 {

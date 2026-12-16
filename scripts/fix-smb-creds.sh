@@ -8,13 +8,13 @@
 #   → 挂载报 "Authentication error (rc77)"。本脚本把 UPN 那条的正确密码同步给裸账号那条。
 #
 # 用法（改过密码后）：
-#   1) Finder「连接服务器 smb://<MEDIA_HOST>」用 UPN + 新密码连一次并勾选「记住密码」（验证密码正确）
+#   1) Finder「连接服务器 smb://<SMB_SERVER>」用 UPN + 新密码连一次并勾选「记住密码」（验证密码正确）
 #   2) bash scripts/fix-smb-creds.sh
 #   3) launchctl kickstart -k gui/$(id -u)/com.homeavserver.mount-smb
 #
 # 全程不打印密码明文。
 set -u
-SERVER="${SMB_SERVER:-<MEDIA_HOST>}"
+SERVER="${SMB_SERVER:?请先设置 SMB_SERVER（SMB 服务器地址）}"
 UPN="${SMB_UPN:-<user>@<domain>}"     # Finder 里能登录的完整账号
 BARE="${SMB_BARE:-user}"               # mount-smb.sh 挂载使用的裸账号（SMB_USER）
 PROTO="${SMB_PROTO:-smb }"

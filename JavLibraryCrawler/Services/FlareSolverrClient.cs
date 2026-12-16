@@ -5,16 +5,16 @@ using Newtonsoft.Json.Linq;
 namespace JavLibraryCrawler.Services;
 
 /// <summary>
-/// FlareSolverr 统一客户端（§2.3-3）：封装 request.get 提交 + status/solution 校验 +
-/// cookie/UA 解析 + 重试退避，替代 JavLibraryService / JavBusService / MagnetSearchService
-/// 三份重复的 FetchWithFlareSolverr。各 service 保留自身的 Redis 副作用与返回形态。
+/// FlareSolverr 组件统一客户端（兼容非 Next 版本的 /v1 request.get 协议）。
+/// 地址来自 CrawlerSetting.FlareSolverrUrl（配置中心可填本机或局域网 Docker 实例，如 http://127.0.0.1:9099/v1）；
+/// 留空时调用直接抛错，由来源策略决定是否失败。
 /// </summary>
 public class FlareSolverrClient
 {
-    private const string FlareSolverrUrl = "http://127.0.0.1:9099/v1";
-
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger _logger;
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
+    private string? _sessionId;
 
     public FlareSolverrClient(IHttpClientFactory httpClientFactory, ILogger logger)
     {
@@ -22,78 +22,114 @@ public class FlareSolverrClient
         _logger = logger;
     }
 
-    /// <summary>
-    /// 提交 request.get，校验并解析响应，失败时按 2s×attempt 退避重试。
-    /// 全部重试耗尽后抛异常。
-    /// </summary>
     public async Task<FlareSolverrResult> RequestAsync(string url, int maxRetries = 3, CancellationToken ct = default)
     {
-        for (int attempt = 1; attempt <= maxRetries; attempt++)
+        var endpoint = (CrawlerSetting.FlareSolverrUrl ?? "").Trim();
+        if (endpoint.Length == 0)
+            throw new InvalidOperationException("未配置 FlareSolverr 组件地址（请在配置中心「抓取与爬虫 → FlareSolverr 组件地址」填写）");
+
+        // 复用同一个 FlareSolverr 浏览器会话（sessions.create）：首次解完 Cloudflare 后后续详情页直接复用 cookie，
+        // 避免每个页面都启动新浏览器 + 重新挑战（旧逻辑每个详情页 20~60 秒，一页几十个视频会非常慢）。
+        await _sessionGate.WaitAsync(ct);
+        try
         {
-            try
+            Exception lastEx = null;
+            for (int attempt = 1; attempt <= maxRetries; attempt++)
             {
-                _logger.LogInformation("Using FlareSolverr (attempt {Attempt}/{MaxRetries})...", attempt, maxRetries);
-
-                var request = new
+                try
                 {
-                    cmd = "request.get",
-                    url = url,
-                    maxTimeout = 60000
-                };
+                    var session = await EnsureSessionAsync(endpoint, ct);
+                    _logger.LogInformation("Using FlareSolverr ({Endpoint}, session={Session}, attempt {Attempt}/{MaxRetries})...",
+                        endpoint, string.IsNullOrEmpty(session) ? "one-shot" : session, attempt, maxRetries);
 
-                var json = JsonConvert.SerializeObject(request);
-                var content = new StringContent(json, Encoding.UTF8, "application/json");
+                    var payload = new Dictionary<string, object>
+                    {
+                        ["cmd"] = "request.get",
+                        ["url"] = url,
+                        ["maxTimeout"] = 60000
+                    };
+                    if (!string.IsNullOrEmpty(session)) payload["session"] = session;
 
-                var flareSolverrClient = _httpClientFactory.CreateClient();
-                flareSolverrClient.Timeout = TimeSpan.FromMinutes(2);
-                var response = await flareSolverrClient.PostAsync(FlareSolverrUrl, content, ct);
-                var responseBody = await response.Content.ReadAsStringAsync();
+                    var json = JsonConvert.SerializeObject(payload);
+                    using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-                var result = JsonConvert.DeserializeObject<JObject>(responseBody);
+                    var client = _httpClientFactory.CreateClient();
+                    client.Timeout = TimeSpan.FromMinutes(2);
+                    using var response = await client.PostAsync(endpoint, content, ct);
+                    var responseBody = await response.Content.ReadAsStringAsync(ct);
 
-                if (result?["status"]?.ToString() != "ok")
-                {
-                    string error = result?["message"]?.ToString() ?? "Unknown error";
-                    throw new Exception($"FlareSolverr error: {error}");
+                    var result = JsonConvert.DeserializeObject<JObject>(responseBody);
+                    if (result?["status"]?.ToString() != "ok")
+                    {
+                        var error = result?["message"]?.ToString() ?? $"HTTP {(int)response.StatusCode}";
+                        if (!string.IsNullOrEmpty(session)) _sessionId = null; // 下次重试重建会话，避免卡死在失效浏览器上
+                        throw new Exception($"FlareSolverr error: {error}");
+                    }
+
+                    var solution = result?["solution"];
+                    if (solution == null) throw new Exception("No solution in FlareSolverr response");
+                    return FlareSolverrResult.FromSolution(solution);
                 }
-
-                var solution = result?["solution"];
-                if (solution == null)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    throw new Exception("No solution in FlareSolverr response");
+                    throw;
                 }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    if (attempt >= maxRetries) break;
+                    _logger.LogWarning(ex, "FlareSolverr attempt {Attempt} failed, retrying...", attempt);
+                    await Task.Delay(2000 * attempt, ct);
+                }
+            }
 
-                return FlareSolverrResult.FromSolution(solution);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                // 用户停止：取消必须透传，不能被重试 catch 吞掉
-                throw;
-            }
-            catch (Exception ex) when (attempt < maxRetries)
-            {
-                _logger.LogWarning(ex, "FlareSolverr attempt {Attempt} failed, retrying...", attempt);
-                await Task.Delay(2000 * attempt, ct);
-            }
+            throw new Exception($"FlareSolverr failed after {maxRetries} attempts: {lastEx?.Message}", lastEx);
         }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
 
-        throw new Exception($"FlareSolverr failed after {maxRetries} attempts");
+    private async Task<string> EnsureSessionAsync(string endpoint, CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(_sessionId)) return _sessionId;
+        try
+        {
+            using var content = new StringContent("{\"cmd\":\"sessions.create\"}", Encoding.UTF8, "application/json");
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+            using var response = await client.PostAsync(endpoint, content, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            var obj = JsonConvert.DeserializeObject<JObject>(body);
+            if (obj?["status"]?.ToString() == "ok")
+            {
+                var sid = obj["session"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(sid))
+                {
+                    _sessionId = sid;
+                    _logger.LogInformation("FlareSolverr session created: {Session}", sid);
+                    return sid;
+                }
+            }
+            _logger.LogWarning("FlareSolverr sessions.create failed, fallback to one-shot requests: {Body}", body);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "FlareSolverr sessions.create error, fallback to one-shot requests");
+        }
+        return null;
     }
 }
 
-/// <summary>
-/// FlareSolverr solution 解析结果。Cookies 为 null 表示响应无 cookies 数组
-/// （调用方据此区分「无数组」与「数组存在但为空」，两处 Redis 保存策略不同）。
-/// </summary>
 public class FlareSolverrResult
 {
     public string Html { get; set; } = "";
     public Dictionary<string, string>? Cookies { get; set; }
-
-    /// <summary>
-    /// 原始值透传：null = 响应无 userAgent 字段；"" = 字段存在但为空。
-    /// 保留二者区别以忠实还原各 service 的 `?? GetDefaultUserAgent()` 与「非空才存」逻辑。
-    /// </summary>
     public string? UserAgent { get; set; }
 
     public static FlareSolverrResult FromSolution(JToken solution)
@@ -110,15 +146,11 @@ public class FlareSolverrResult
             result.Cookies = new Dictionary<string, string>();
             foreach (var cookie in cookies)
             {
-                string name = cookie["name"]?.ToString() ?? "";
-                string value = cookie["value"]?.ToString() ?? "";
-                if (!string.IsNullOrEmpty(name))
-                {
-                    result.Cookies[name] = value;
-                }
+                var name = cookie["name"]?.ToString() ?? "";
+                var value = cookie["value"]?.ToString() ?? "";
+                if (!string.IsNullOrEmpty(name)) result.Cookies[name] = value;
             }
         }
-
         return result;
     }
 }

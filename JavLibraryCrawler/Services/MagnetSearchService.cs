@@ -41,13 +41,13 @@ public class MagnetSearchService
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<MagnetSearchService> _logger;
-    private readonly ScraplingFetcherClient _scrapling;
+    private readonly BuiltinBrowserFetcher _builtin;
 
     public MagnetSearchService(IHttpClientFactory httpClientFactory, ILogger<MagnetSearchService> logger)
     {
         _httpClientFactory = httpClientFactory;
         _logger = logger;
-        _scrapling = new ScraplingFetcherClient(httpClientFactory, logger);
+        _builtin = BuiltinBrowserFetcher.GetShared(logger);
 
         _logger.LogInformation("MagnetSearchService initialized");
     }
@@ -58,31 +58,8 @@ public class MagnetSearchService
         public string? FileSize { get; set; }
     }
 
-    /// <summary>
-    /// Dashboard 健康检查：FlareSolverr 是否可达。
-    /// </summary>
-    public async Task<object> GetFlareSolverrHealthAsync()
-    {
-        try
-        {
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(3);
-            // FlareSolverr 根路径返回 200 + JSON；只需确认可达。
-            var rootUrl = new Uri(CrawlerSetting.FlareSolverrUrl).GetLeftPart(UriPartial.Authority);
-            var response = await client.GetAsync(rootUrl);
-            return new { reachable = true, url = CrawlerSetting.FlareSolverrUrl, status = (int)response.StatusCode };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "FlareSolverr health check failed");
-            return new { reachable = false, url = CrawlerSetting.FlareSolverrUrl, error = ex.Message };
-        }
-    }
-
-    /// <summary>
-    /// Dashboard 健康检查：Scrapling 常驻抓取服务是否可达、会话是否已建立。
-    /// </summary>
-    public Task<object> GetScraplingHealthAsync() => _scrapling.GetHealthAsync();
+    /// <summary>Dashboard 健康检查：自建内置无头浏览器抓取器状态。</summary>
+    public Task<object> GetBuiltinHealthAsync() => _builtin.GetHealthAsync();
 
     /// <summary>
     /// Search for magnet links on sukebei.nyaa.si by video code
@@ -96,7 +73,7 @@ public class MagnetSearchService
             var searchUrl = $"{NyaaBaseUrl}/?f=0&c=0_0&q={videoCode}";
             _logger.LogInformation("Searching magnets for {Code}: {Url}", videoCode, searchUrl);
 
-            // Use fetch backend (FlareSolverr / Scrapling) to bypass anti-bot
+            // Use fetch backend to bypass anti-bot
             var html = await FetchByMode(searchUrl, ct: ct);
 
             if (string.IsNullOrEmpty(html))
@@ -170,7 +147,7 @@ public class MagnetSearchService
     /// <summary>
     /// 抓取磁力页（sukebei.nyaa.si）。sukebei 当前可直连（实测通、能返回完整磁力表格），
     /// 故优先直连、不依赖 FlareSolverr（独立外部 Docker 服务，掉了会连累磁力搜索全线归零）；
-    /// 直连多次失败才退回常驻的 Scrapling 兜底。
+    /// 直连多次失败才退回自建无头浏览器兜底。
     /// </summary>
     private async Task<string> FetchByMode(string url, int maxRetries = 3, CancellationToken ct = default)
     {
@@ -205,10 +182,10 @@ public class MagnetSearchService
             }
         }
 
-        _logger.LogWarning("磁力页直连 {Max} 次全失败，退回 Scrapling 兜底: {Url}", maxRetries, url);
-        var scraplingHtml = await _scrapling.FetchAsync(url, maxRetries, ct);
-        _logger.LogInformation("Got HTML from Scrapling fallback, length: {Length}", scraplingHtml.Length);
-        return scraplingHtml;
+        _logger.LogWarning("磁力页直连 {Max} 次全失败，退回内置无头浏览器兜底: {Url}", maxRetries, url);
+        var browser = await _builtin.FetchAsync(url, ct);
+        _logger.LogInformation("Got HTML from builtin browser fallback, length: {Length}", browser.Html.Length);
+        return browser.Html;
     }
 
     /// <summary>

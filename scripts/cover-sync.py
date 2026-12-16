@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 MNT = os.path.expanduser("~/mnt")
-DRIVES = "GHIJKLMNOP"
+DRIVES = os.environ.get("DRIVES", "GHIJKLMNOP")
 FOLDERS = ("keep", "fin")
 CONCURRENCY = 16
 API_JSON = "/tmp/videos-all.json"

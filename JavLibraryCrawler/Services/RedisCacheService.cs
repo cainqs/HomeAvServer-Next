@@ -165,7 +165,7 @@ public class RedisCacheService
     /// </summary>
     public async Task<object> GetHealthAsync()
     {
-        // 启动瞬间连接失败时（m1 短暂不可达）在此懒重连自愈。
+        // 启动瞬间连接失败时（Redis 短暂不可达）在此懒重连自愈。
         if (_redis == null || _db == null) Reconfigure();
 
         if (_redis == null || _db == null)

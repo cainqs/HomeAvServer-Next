@@ -2,6 +2,7 @@ using HomeAvServer.AvPlayer;
 using JavLibraryCrawler;
 using JavLibraryCrawler.Services;
 using Managers.Settings;
+using JavLibraryCrawler;
 using System.Runtime.InteropServices;
 
 namespace HomeAvServerHeadless;
@@ -10,7 +11,6 @@ internal static class Program
 {
     private static AvPlayerService? _avPlayer;
     private static ManagementService? _management;
-    private static PortalService? _portal;
     private static JellyfinService? _jellyfin;
 
     private static async Task<int> Main(string[] args)
@@ -41,15 +41,18 @@ internal static class Program
         RuntimeConfigStore.Load(configDir); // 运行时配置覆盖 appsettings（不随部署覆盖）
         ExpandTildePaths();
         DriveConfigStore.Load();
+        ApplyLocalDataServices();
 
-        StartAvPlayer();
+        // 统一端口：门户 + Management API + AvPlayer(/av) 共用一个 Kestrel 端口（Portal:Port）
+        ManagementSetting.Port = PortalSetting.Port;
+        ManagementSetting.Host = PortalSetting.Host;
+        AvPlayerSetting.Port = PortalSetting.Port;
+
+        InitializeAvPlayer();
         StartManagement();
-        StartPortal();
         StartJellyfin();
 
-        Console.WriteLine($"Portal:       http://localhost:{PortalSetting.Port}");
-        Console.WriteLine($"Management UI: http://localhost:{ManagementSetting.Port}");
-        Console.WriteLine($"AvPlayer:      http://localhost:{AvPlayerSetting.Port}");
+        Console.WriteLine($"Web 应用:      http://localhost:{PortalSetting.Port}  (门户 + 管理 API + /av AvPlayer)");
         if (JellyfinSetting.Enabled)
             Console.WriteLine($"Jellyfin:      http://localhost:{JellyfinSetting.Port}/  (用户名密码, 仅局域网)");
         Console.WriteLine("按 Ctrl+C 退出。");
@@ -110,6 +113,7 @@ internal static class Program
             Environment.SetEnvironmentVariable("HOMEAV_CONFIG_DIR", configDir);
             AppConfig.Initialize(configDir);
             RuntimeConfigStore.Load(configDir);
+            ApplyLocalDataServices();
 
             if (string.IsNullOrWhiteSpace(CrawlerSetting.DbHost) || string.IsNullOrWhiteSpace(CrawlerSetting.DbConnectionString))
             {
@@ -183,6 +187,7 @@ internal static class Program
             Environment.SetEnvironmentVariable("HOMEAV_CONFIG_DIR", configDir);
             AppConfig.Initialize(configDir);
             RuntimeConfigStore.Load(configDir);
+            ApplyLocalDataServices();
 
             if (string.IsNullOrWhiteSpace(CrawlerSetting.DbHost) || string.IsNullOrWhiteSpace(CrawlerSetting.DbConnectionString))
             {
@@ -224,16 +229,16 @@ internal static class Program
         return AppContext.BaseDirectory;
     }
 
-    private static void StartAvPlayer()
+    private static void InitializeAvPlayer()
     {
         try
         {
             _avPlayer = new AvPlayerService();
-            _avPlayer.StartAsync().GetAwaiter().GetResult();
+            _avPlayer.InitializeScannerAsync().GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"AvPlayer 服务启动失败: {ex.Message}");
+            Console.WriteLine($"AvPlayer 扫描器初始化失败: {ex.Message}");
         }
     }
 
@@ -242,24 +247,13 @@ internal static class Program
         try
         {
             _management = new ManagementService();
+            if (_avPlayer != null) _management.AttachAvPlayer(_avPlayer);
             _management.StartAsync().GetAwaiter().GetResult();
+            _avPlayer?.StartScanTimer();
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Management 服务启动失败: {ex.Message}");
-        }
-    }
-
-    private static void StartPortal()
-    {
-        try
-        {
-            _portal = new PortalService();
-            _portal.StartAsync().GetAwaiter().GetResult();
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Portal 服务启动失败: {ex.Message}");
+            Console.WriteLine($"Web 服务启动失败: {ex.Message}");
         }
     }
 
@@ -279,25 +273,18 @@ internal static class Program
 
     private static async Task ShutdownAsync()
     {
-        if (_avPlayer != null)
-        {
-            try { await _avPlayer.StopAsync(); }
-            catch (Exception ex) { Console.WriteLine($"AvPlayer 停止异常: {ex.Message}"); }
-            _avPlayer.Dispose();
-        }
-
         if (_management != null)
         {
             try { await _management.StopAsync(); }
-            catch (Exception ex) { Console.WriteLine($"Management 停止异常: {ex.Message}"); }
+            catch (Exception ex) { Console.WriteLine($"Web 服务停止异常: {ex.Message}"); }
             _management.Dispose();
         }
 
-        if (_portal != null)
+        if (_avPlayer != null)
         {
-            try { await _portal.StopAsync(); }
-            catch (Exception ex) { Console.WriteLine($"Portal 停止异常: {ex.Message}"); }
-            _portal.Dispose();
+            try { _avPlayer.StopScanTimer(); }
+            catch (Exception ex) { Console.WriteLine($"AvPlayer 停止异常: {ex.Message}"); }
+            _avPlayer.Dispose();
         }
 
         if (_jellyfin != null)
@@ -306,6 +293,23 @@ internal static class Program
             catch (Exception ex) { Console.WriteLine($"Jellyfin 停止异常: {ex.Message}"); }
             _jellyfin.Dispose();
         }
+    }
+
+    /// <summary>强制本应用只使用自带本机 PostgreSQL / Redis（忽略 appsettings/runtime-config 里的外部地址）。</summary>
+    private static void ApplyLocalDataServices()
+    {
+        int EnvInt(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) && v > 0 ? v : def;
+        var pgPort = EnvInt("HOMEAV_PG_PORT", 9097);
+        var redisPort = EnvInt("HOMEAV_REDIS_PORT", 9098);
+        CrawlerSetting.DbHost = "127.0.0.1";
+        CrawlerSetting.DbPort = pgPort;
+        CrawlerSetting.DbUsername = Environment.GetEnvironmentVariable("HOMEAV_PG_USER") ?? "homeav";
+        CrawlerSetting.DbPassword = Environment.GetEnvironmentVariable("HOMEAV_PG_PASSWORD") ?? "";
+        CrawlerSetting.DbDatabase = Environment.GetEnvironmentVariable("HOMEAV_PG_DATABASE") ?? "javlibrary";
+        var redis = $"127.0.0.1:{redisPort}";
+        CrawlerSetting.RedisConnection = redis;
+        RedisSetting.ConnectionString = redis;
+        Console.WriteLine($"数据服务（本机内置）：PostgreSQL 127.0.0.1:{pgPort}/{CrawlerSetting.DbDatabase}，Redis {redis}");
     }
 
     // 将配置中以 ~ 开头的路径展开为用户主目录（appsettings.json 用 ~/setting/... 的跨平台友好写法）

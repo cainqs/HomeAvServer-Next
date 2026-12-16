@@ -16,6 +16,7 @@ import { localPlayFailMessage, setMountRoot } from '../components/player/playLoc
 import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { copyText } from '../lib/clipboard'
 import { useHotkeys } from '../lib/useHotkeys'
+import { confirmDialog } from '../lib/confirm'
 
 interface PlayTabFile {
   filePath: string
@@ -388,7 +389,7 @@ export function PlayPage() {
   }
 
   async function onDelete(file: string) {
-    if (!window.confirm('确定删除此本地文件？')) return
+    if (!await confirmDialog('确定删除此本地文件？')) return
     try {
       const res = await post<{ success: boolean; error?: string }>('/api/playtab/delete', { file })
       if (res.success) {

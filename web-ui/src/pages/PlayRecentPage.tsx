@@ -201,25 +201,34 @@ export function PlayRecentPage() {
 
       {files.length > 0 && (
         <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
-          <table className="w-full text-sm">
+          <table className="w-full table-fixed text-sm">
+            <colgroup>
+              <col className="w-[55%]" />
+              <col className="w-[10%]" />
+              <col className="w-[10%]" />
+              <col className="w-[10%]" />
+              <col className="w-[15%]" />
+            </colgroup>
             <thead className="bg-[var(--bg-hover)] text-left text-xs text-[var(--text-muted)]">
               <tr>
-                <th className="w-10 px-3 py-2">
-                  <input
-                    type="checkbox"
-                    checked={selected.size > 0 && selected.size === files.length}
-                    onChange={() => {
-                      if (selected.size === files.length) {
-                        setSelected(new Set())
-                        setAnchor(null)
-                      } else {
-                        setSelected(new Set(files.map((f) => f.fullName)))
-                      }
-                    }}
-                    className="accent-[var(--accent)]"
-                  />
+                <th className="px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={selected.size > 0 && selected.size === files.length}
+                      onChange={() => {
+                        if (selected.size === files.length) {
+                          setSelected(new Set())
+                          setAnchor(null)
+                        } else {
+                          setSelected(new Set(files.map((f) => f.fullName)))
+                        }
+                      }}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>文件</span>
+                  </div>
                 </th>
-                <th className="px-3 py-2">文件</th>
                 <th className="px-3 py-2">目录</th>
                 <th className="px-3 py-2 text-right">大小</th>
                 <th className="px-3 py-2 text-right">播放次数</th>
@@ -241,19 +250,21 @@ export function PlayRecentPage() {
                       isSelected ? 'bg-[var(--accent)]/10' : 'hover:bg-[var(--bg-hover)]',
                     ].join(' ')}
                   >
-                    <td className="px-3 py-1.5">
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={(e) => {
-                          e.stopPropagation()
-                          toggle(f.fullName)
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        className="accent-[var(--accent)]"
-                      />
+                    <td className={['max-w-0 px-3 py-1.5', played ? 'font-medium' : ''].join(' ')}>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={(e) => {
+                            e.stopPropagation()
+                            toggle(f.fullName)
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="shrink-0 accent-[var(--accent)]"
+                        />
+                        <span className="truncate" title={f.name}>{f.name}</span>
+                      </div>
                     </td>
-                    <td className={['max-w-0 truncate px-3 py-1.5', played ? 'font-medium' : ''].join(' ')}>{f.name}</td>
                     <td className="max-w-0 truncate px-3 py-1.5 text-[var(--text-muted)]">{f.folder}</td>
                     <td className="px-3 py-1.5 text-right">{f.sizeFormatted}</td>
                     <td className="px-3 py-1.5 text-right">

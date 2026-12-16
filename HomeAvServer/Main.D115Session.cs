@@ -7,10 +7,10 @@ using System.Windows.Forms;
 namespace HomeAvServer;
 
 /// <summary>
-/// 「115下载」Tab：与门户 3000 的「115下载」页同款能力的桌面版——会话状态、添加离线任务、待下载列表、
+/// 「115下载」Tab：与门户 3000 的「115下载」页同款能力的桌面版——会话状态、待下载列表（只读）、
 /// 网盘浏览/搜索、下载直链。115 登录态由 Mac 引擎（带 --remote-debugging-port 的 115 浏览器）按需获取，
 /// 本 Tab 所有操作统经 Management HTTP API（remote 打 Mac:3200，local 打本机 3200），与 Web 门户行为一致：
-/// 离线任务签名由引擎机 CDP 生成，下载直链在打开链接的那台机器（本机默认浏览器）落地。
+/// 不支持添加离线任务；下载直链在打开链接的那台机器（本机默认浏览器）落地。
 /// 另保留「手动编辑会话」小窗，可粘贴 Cookie/UA 写共享 Redis 兜底。
 /// </summary>
 public partial class Main
@@ -22,11 +22,6 @@ public partial class Main
     private Label D115SessInfoLbl;
     private Button D115SessionRefreshBtn;
     private Button D115SessionEditBtn;
-
-    // 添加下载
-    private TextBox D115UrlsTxt;
-    private Button D115AddBtn;
-    private Label D115AddStatusLbl;
 
     // 待下载 / 离线任务
     private ListView D115TasksLv;
@@ -76,37 +71,6 @@ public partial class Main
         tlpS.Controls.Add(D115SessInfoLbl, 0, 1);
         tlpS.SetColumnSpan(D115SessInfoLbl, 3);
         gSession.Controls.Add(tlpS);
-
-        // ── 添加下载 ──
-        var addHint = new Label { Text = "每行一个链接，一次可提交多个；由引擎机 115 浏览器（CDP）代填签名。", AutoSize = false, Dock = DockStyle.Fill, ForeColor = SystemColors.GrayText };
-        D115UrlsTxt = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            ScrollBars = ScrollBars.Both,
-            WordWrap = false,
-            AcceptsReturn = true,
-            Font = new Font("Consolas", 9f),
-            Margin = new Padding(0, 4, 0, 4)
-        };
-        D115AddBtn = new Button { Text = "添加到 115 离线下载", AutoSize = true, MinimumSize = new Size(160, 28), Margin = new Padding(0, 0, 8, 0) };
-        D115AddStatusLbl = new Label { Text = "", AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-
-        var gAdd = new GroupBox { Text = "添加下载（磁力/HTTP → 115 离线任务）", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 4, 0) };
-        var tlpA = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8, 6, 8, 6), ColumnCount = 1, RowCount = 3 };
-        tlpA.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        tlpA.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        tlpA.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        tlpA.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var addBottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 4, 0, 0) };
-        addBottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        addBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        addBottom.Controls.Add(D115AddBtn, 0, 0);
-        addBottom.Controls.Add(D115AddStatusLbl, 1, 0);
-        tlpA.Controls.Add(addHint, 0, 0);
-        tlpA.Controls.Add(D115UrlsTxt, 0, 1);
-        tlpA.Controls.Add(addBottom, 0, 2);
-        gAdd.Controls.Add(tlpA);
 
         // ── 待下载 / 离线任务 ──
         var tasksHint = new Label { Text = "单击行选中，用下方按钮「下载/复制直链」。", AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = SystemColors.GrayText };
@@ -195,7 +159,6 @@ public partial class Main
         // ── 事件绑定 ──
         D115SessionRefreshBtn.Click += async (s, e) => await RefreshD115Async(false);
         D115SessionEditBtn.Click += async (s, e) => await OpenD115SessionEditAsync();
-        D115AddBtn.Click += async (s, e) => await AddD115OfflineAsync();
         D115TasksRefreshBtn.Click += async (s, e) => await LoadD115TasksAsync();
         D115TasksLv.DoubleClick += (s, e) => _ = DownloadSelectedD115Async(D115TasksLv);
         D115TaskDownloadBtn.Click += async (s, e) => await DownloadSelectedD115Async(D115TasksLv);
@@ -217,19 +180,16 @@ public partial class Main
         D115FileCopyBtn.Click += async (s, e) => await CopySelectedD115Async(D115FilesLv);
         D115FileOpenBtn.Click += (s, e) => OpenSelectedD115Dir();
 
-        // ── 自适应主布局：左列(会话 : 添加下载 : 待下载 = 2 : 3 : 5) | 右列(网盘浏览占满) = 1 : 1，随主界面缩放 ──
-        var tlpLeft = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = new Padding(0, 0, 4, 0) };
+        // ── 自适应主布局：左列(会话 : 待下载 = 1 : 2) | 右列(网盘浏览占满) = 1 : 1，随主界面缩放 ──
+        var tlpLeft = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 0, 4, 0) };
         tlpLeft.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        tlpLeft.RowStyles.Add(new RowStyle(SizeType.Percent, 20f));
         tlpLeft.RowStyles.Add(new RowStyle(SizeType.Percent, 30f));
-        tlpLeft.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        tlpLeft.RowStyles.Add(new RowStyle(SizeType.Percent, 70f));
         gSession.Margin = new Padding(0, 0, 0, 4);
-        gAdd.Margin = new Padding(0, 0, 0, 4);
         gTasks.Margin = new Padding(0);
         gFiles.Margin = new Padding(0);
         tlpLeft.Controls.Add(gSession, 0, 0);
-        tlpLeft.Controls.Add(gAdd, 0, 1);
-        tlpLeft.Controls.Add(gTasks, 0, 2);
+        tlpLeft.Controls.Add(gTasks, 0, 1);
 
         var tlpRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(4) };
         tlpRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
@@ -410,37 +370,6 @@ public partial class Main
             closeBtn.Click += (s, e) => Close();
 
             Controls.AddRange(new Control[] { title, _cookieTxt, uaLbl, _uaTxt, saveBtn, clearBtn, closeBtn, _statusLbl });
-        }
-    }
-
-    // ── 添加下载 ──
-
-    private async Task AddD115OfflineAsync()
-    {
-        var lines = D115UrlsTxt.Text?.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList() ?? new List<string>();
-        if (lines.Count == 0)
-        {
-            D115AddStatusLbl.Text = "请先输入磁力/HTTP 链接（每行一个）";
-            return;
-        }
-        D115AddStatusLbl.Text = "提交中…（引擎机 CDP 代填签名）";
-        try
-        {
-            var dto = await Backend.AddD115OfflineAsync(lines);
-            if (dto.Ok)
-            {
-                D115AddStatusLbl.Text = $"已提交 {(dto.Count > 0 ? dto.Count : lines.Count)} 个离线任务：{dto.Msg ?? "ok"}";
-                D115UrlsTxt.Clear();
-                _ = LoadD115TasksAsync();
-            }
-            else
-            {
-                D115AddStatusLbl.Text = $"提交失败：{dto.Msg}";
-            }
-        }
-        catch (Exception ex)
-        {
-            D115AddStatusLbl.Text = $"提交异常：{ex.Message}";
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using HtmlAgilityPack;
@@ -18,7 +19,7 @@ public class JavLibraryService : ISourceFetcher
     private readonly DatabaseService _databaseService;
     private readonly ILogger<JavLibraryService> _logger;
     private readonly FlareSolverrClient _flareSolverr;
-    private readonly ScraplingFetcherClient _scrapling;
+    private readonly BuiltinBrowserFetcher _builtin;
 
     public JavLibraryService(RedisCacheService redisCache, DatabaseService databaseService, IHttpClientFactory httpClientFactory, ILogger<JavLibraryService> logger)
     {
@@ -26,7 +27,7 @@ public class JavLibraryService : ISourceFetcher
         _databaseService = databaseService;
         _logger = logger;
         _flareSolverr = new FlareSolverrClient(httpClientFactory, logger);
-        _scrapling = new ScraplingFetcherClient(httpClientFactory, logger);
+        _builtin = BuiltinBrowserFetcher.GetShared(logger);
     }
 
     private string GetDefaultUserAgent()
@@ -36,9 +37,19 @@ public class JavLibraryService : ISourceFetcher
 
     private HttpClient CreateHttpClient(string? userAgent, Dictionary<string, string>? cookies)
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
-            CookieContainer = new CookieContainer()
+            CookieContainer = new CookieContainer(),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        };
+        // JavLibrary 的 IPv6 在此网络不可达；强制 IPv4，直连（带 FlareSolverr 回写的 cookie）才能正常快速返回
+        handler.ConnectCallback = async (ctx, ct) =>
+        {
+            var addrs = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, AddressFamily.InterNetwork, ct);
+            var ip = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addrs.First();
+            var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            await socket.ConnectAsync(ip, ctx.DnsEndPoint.Port, ct);
+            return new NetworkStream(socket, ownsSocket: true);
         };
 
         if (cookies != null)
@@ -51,12 +62,12 @@ public class JavLibraryService : ISourceFetcher
 
         var client = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromSeconds(30)
+            Timeout = TimeSpan.FromSeconds(20)
         };
 
-        client.DefaultRequestHeaders.Add("User-Agent", userAgent ?? GetDefaultUserAgent());
-        client.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8");
-        client.DefaultRequestHeaders.Add("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", userAgent ?? GetDefaultUserAgent());
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
 
         return client;
     }
@@ -65,75 +76,113 @@ public class JavLibraryService : ISourceFetcher
     {
         _logger.LogInformation("Fetching: {Url}", url);
 
-        // Scrapling 模式：直接走常驻浏览器会话（自带 cookie/UA，跳过 Redis 直连与回写）
-        if (CrawlerSetting.FetchMode == CrawlerFetchMode.Scrapling)
+        var steps = CrawlerSetting.JavLibrarySteps ?? Array.Empty<SourceFetchStep>();
+        for (var i = 0; i < steps.Length && i < 3; i++)
         {
-            return await FetchWithScrapling(url, ct: ct);
+            var step = steps[i];
+            if (step == SourceFetchStep.Fail)
+                throw new InvalidOperationException($"JavLibrary 抓取策略优先级 {i + 1} 为「失败」，停止抓取（{url}）");
+
+            try
+            {
+                if (step == SourceFetchStep.Direct)
+                {
+                    _logger.LogInformation("JavLibrary 优先级 {Step}/3：直连 {Url}", i + 1, url);
+                    return await FetchDirectAsync(url, ct);
+                }
+                if (step == SourceFetchStep.FlareSolverr)
+                {
+                    _logger.LogInformation("JavLibrary 优先级 {Step}/3：FlareSolverr {Url}", i + 1, url);
+                    return await FetchWithFlareSolverr(url, ct: ct);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "JavLibrary 优先级 {Step}/3 失败，继续下一优先级", i + 1);
+            }
         }
 
-        // Try to get cookie and user-agent from Redis
+        throw new InvalidOperationException("JavLibrary 所有抓取优先级均失败");
+    }
+
+    private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchDirectAsync(string url, CancellationToken ct)
+    {
+        // 直连：使用 Redis 中缓存的 cookie/UA
         var cachedUserAgent = _redisCache.GetUserAgent();
         var cachedCookie = _redisCache.GetCookie();
-
         Dictionary<string, string>? cookies = null;
         string? userAgent = cachedUserAgent;
-
         if (!string.IsNullOrEmpty(cachedCookie))
-        {
             cookies = ParseCookieString(cachedCookie);
-        }
 
-        // Try direct request with cached credentials
         try
         {
             using var client = CreateHttpClient(userAgent, cookies);
-            var response = await client.GetAsync(url, ct);
-
+            using var response = await client.GetAsync(url, ct);
             _logger.LogInformation("Direct request status: {StatusCode}", response.StatusCode);
+            var content = await response.Content.ReadAsStringAsync(ct);
 
-            string content = await response.Content.ReadAsStringAsync();
-
-            // Check for IP ban
             if (content.Contains("IP is banned") || content.Contains("Access denied") || content.Contains("Cloudflare"))
             {
-                _logger.LogWarning("IP may be banned, retrying...");
-                await Task.Delay(5000, ct);
-                return await FetchUrl(url, ct);
+                _logger.LogWarning("Direct request hit ban/challenge page, clearing cache");
+                _redisCache.ClearCache();
+                throw new InvalidOperationException("JavLibrary 直连命中封禁/Cloudflare 页面");
             }
-
             if (response.StatusCode == HttpStatusCode.Forbidden ||
                 response.StatusCode == HttpStatusCode.ServiceUnavailable ||
                 !response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Direct request blocked, clearing cache and using FlareSolverr...");
+                _logger.LogWarning("Direct request blocked ({Status}), clearing cache", response.StatusCode);
                 _redisCache.ClearCache();
-                return await FetchWithFlareSolverr(url, ct: ct);
+                throw new InvalidOperationException($"JavLibrary 直连被拦截（HTTP {(int)response.StatusCode}）");
             }
-
-            if (content.Contains("Checking your browser") ||
+            if (BuiltinBrowserFetcher.IsLikelyChallenge(content) ||
+                content.Contains("Checking your browser") ||
                 content.Contains("ray ID") || string.IsNullOrWhiteSpace(content))
             {
-                _logger.LogWarning("Cloudflare block detected, clearing cache and using FlareSolverr...");
+                _logger.LogWarning("Cloudflare challenge detected on direct request, clearing cache");
                 _redisCache.ClearCache();
-                return await FetchWithFlareSolverr(url, ct: ct);
+                throw new InvalidOperationException("JavLibrary 直连返回 Cloudflare 挑战/空页面");
             }
 
-            // Success - save cookie and user-agent to Redis
             var ua = userAgent ?? cachedUserAgent;
             SaveToCache(ua, cookies);
             return (content, cookies, ua);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // 用户停止：取消必须透传，不能被下面的宽 catch 吞掉去走 FlareSolverr
+            throw;
+        }
+        catch (InvalidOperationException)
+        {
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Direct request failed, clearing cache and using FlareSolverr...");
+            _logger.LogWarning(ex, "Direct request failed, clearing cache");
             _redisCache.ClearCache();
-            return await FetchWithFlareSolverr(url, ct: ct);
+            throw new InvalidOperationException("JavLibrary 直连失败：" + ex.Message, ex);
         }
+    }
+
+    private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchWithFlareSolverr(string url, int maxRetries = 3, CancellationToken ct = default)
+    {
+        var result = await _flareSolverr.RequestAsync(url, maxRetries, ct);
+
+        if (result.Cookies != null)
+            _redisCache.SaveCookie(CookieToString(result.Cookies));
+
+        var newUserAgent = result.UserAgent;
+        if (!string.IsNullOrEmpty(newUserAgent))
+        {
+            _redisCache.SaveUserAgent(newUserAgent);
+            _logger.LogInformation("Updated cookies and user-agent from FlareSolverr to Redis");
+        }
+        return (result.Html, result.Cookies, newUserAgent);
     }
 
     private Dictionary<string, string>? ParseCookieString(string cookieString)
@@ -178,32 +227,25 @@ public class JavLibraryService : ISourceFetcher
         }
     }
 
-    private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchWithFlareSolverr(string url, int maxRetries = 3, CancellationToken ct = default)
+    /// <summary>自建内置无头浏览器抓取（保留供调试/兼容使用）。</summary>
+    private Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchFallbackAsync(string url, CancellationToken ct = default)
+        => FetchWithBuiltin(url, ct: ct);
+
+    private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchWithBuiltin(string url, CancellationToken ct = default)
     {
-        var result = await _flareSolverr.RequestAsync(url, maxRetries, ct);
-
-        // 保存 cookies 到 Redis（无 domain；仅当响应含 cookies 数组时，空数组也存——与原逻辑一致）
-        if (result.Cookies != null)
+        _logger.LogInformation("Using builtin headless browser fetcher for {Url}...", url);
+        var result = await _builtin.FetchAsync(url, ct);
+        var ua = string.IsNullOrWhiteSpace(result.UserAgent) ? null : result.UserAgent;
+        if (!string.IsNullOrEmpty(ua))
+            _logger.LogInformation("Updated cookies and user-agent from builtin browser to Redis");
+        if (ua != null || (result.Cookies != null && result.Cookies.Count > 0))
+            SaveToCache(ua, result.Cookies);
+        if (result.ChallengeStillPresent)
         {
-            _redisCache.SaveCookie(CookieToString(result.Cookies));
+            _logger.LogWarning("Builtin browser still sees a challenge page for {Url} (html length {Length})", url, result.Html.Length);
+            throw new InvalidOperationException($"JavLibrary 返回 Cloudflare 挑战页，无法通过（{url}）");
         }
-
-        // 保存 user-agent（非空才存）；返回值透传原始值（null/""/非空，与原逻辑一致）
-        var newUserAgent = result.UserAgent;
-        if (!string.IsNullOrEmpty(newUserAgent))
-        {
-            _redisCache.SaveUserAgent(newUserAgent);
-            _logger.LogInformation("Updated cookies and user-agent from FlareSolverr to Redis");
-        }
-
-        return (result.Html, result.Cookies, newUserAgent);
-    }
-
-    private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchWithScrapling(string url, int maxRetries = 3, CancellationToken ct = default)
-    {
-        var html = await _scrapling.FetchAsync(url, maxRetries, ct);
-        // Scrapling 浏览器会话自带 cookie/UA，无需 Redis 直连/回写
-        return (html, null, null);
+        return (result.Html, result.Cookies, ua);
     }
 
     /// <summary>
@@ -309,11 +351,16 @@ public class JavLibraryService : ISourceFetcher
     /// </summary>
     public async Task<List<Video>> SearchByCode(string code)
     {
+        return await SearchByCode(code, CancellationToken.None);
+    }
+
+    public async Task<List<Video>> SearchByCode(string code, CancellationToken ct)
+    {
         var videos = new List<Video>();
 
         // First get the search results page
         string searchUrl = $"{SiteUrl}/vl_searchbyid.php?keyword={Uri.EscapeDataString(code)}";
-        var (html, _, _) = await FetchUrl(searchUrl);
+        var (html, _, _) = await FetchUrl(searchUrl, ct);
 
         // Check if this is a detail page (single result) or list page
         var listResult = ParseVideoList(html, 1);
@@ -346,7 +393,7 @@ public class JavLibraryService : ISourceFetcher
                 // It's a list page with 1 item, fetch the detail page
                 try
                 {
-                    var (detailHtml, _, _) = await FetchUrl(firstVideo.Url);
+                    var (detailHtml, _, _) = await FetchUrl(firstVideo.Url, ct);
                     var detailVideo = ParseVideoDetail(detailHtml, firstVideo.Url);
                     if (detailVideo != null)
                     {
@@ -359,6 +406,7 @@ public class JavLibraryService : ISourceFetcher
                         _logger.LogInformation("Single result - fetched detail page for {Code}", code);
                     }
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Failed to get detail for {Url}", firstVideo.Url);
@@ -376,7 +424,7 @@ public class JavLibraryService : ISourceFetcher
                 {
                     if (string.IsNullOrEmpty(video.Url)) continue;
 
-                    var (detailHtml, _, _) = await FetchUrl(video.Url);
+                    var (detailHtml, _, _) = await FetchUrl(video.Url, ct);
                     var detailVideo = ParseVideoDetail(detailHtml, video.Url);
 
                     if (detailVideo != null)
@@ -391,9 +439,10 @@ public class JavLibraryService : ISourceFetcher
                         // Save to database
                         await _databaseService.UpsertVideo(detailVideo);
 
-                        await Task.Delay(300);
+                        await Task.Delay(300, ct);
                     }
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Failed to get detail for {Url}", video.Url);

@@ -25,10 +25,10 @@ interface SourceDef {
 
 // 输入源全部露出：hdmi1/typec 实测（144/209）；hdmi2/dp 为候选码（145/208），当前接口硬件未实测/可能无设备。
 const SOURCES: SourceDef[] = [
-  { key: 'hdmi1', label: 'HDMI 1', desc: 'Windows 台式机（实测）', enabled: true },
-  { key: 'typec', label: 'Type-C', desc: 'Mac mini（实测 209）', enabled: true },
-  { key: 'hdmi2', label: 'HDMI 2', desc: '候选码 145', enabled: true },
-  { key: 'dp', label: 'DP', desc: '候选码 208', enabled: true },
+  { key: 'hdmi1', label: 'HDMI1', desc: '输入源 1', enabled: true },
+  { key: 'hdmi2', label: 'HDMI2', desc: '输入源 2', enabled: true },
+  { key: 'dp', label: 'DP', desc: '输入源 3', enabled: true },
+  { key: 'typec', label: 'Type-C', desc: '输入源 4', enabled: true },
 ]
 
 export function DisplaySwitchPage() {
@@ -52,7 +52,7 @@ export function DisplaySwitchPage() {
     }
   }, [])
 
-  // URL 直达切换：/display?source=hdmi1|typec|hdmi2|dp —— Siri 快捷指令/主屏幕书签贴链接即可一键切
+  // URL 直达切换：/display?source=hdmi1|hdmi2|dp|typec —— Siri 快捷指令/主屏幕书签贴链接即可一键切
   useEffect(() => {
     const wanted = new URLSearchParams(window.location.search).get('source')
     if (!wanted) return
@@ -94,7 +94,7 @@ export function DisplaySwitchPage() {
             <Monitor size={18} className="text-[var(--accent)]" />
             显示器切换
           </h1>
-          <p className="mt-1 text-sm text-[var(--text-muted)]">显示器 输入源切换（本机需 macOS + m1ddc）</p>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">显示器输入源切换（本机需 macOS + m1ddc）</p>
         </div>
         <Button variant="outline" size="sm" onClick={onLoad} disabled={loading}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />

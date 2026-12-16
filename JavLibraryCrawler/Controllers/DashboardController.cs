@@ -15,19 +15,22 @@ public class DashboardController : ControllerBase
     private readonly BarkPushService _bark;
     private readonly MagnetSearchService _magnet;
     private readonly EverythingService _everything;
+    private readonly IHttpClientFactory _httpClientFactory;
 
     public DashboardController(
         RedisCacheService redis,
         DatabaseService db,
         BarkPushService bark,
         MagnetSearchService magnet,
-        EverythingService everything)
+        EverythingService everything,
+        IHttpClientFactory httpClientFactory)
     {
         _redis = redis;
         _db = db;
         _bark = bark;
         _magnet = magnet;
         _everything = everything;
+        _httpClientFactory = httpClientFactory;
     }
 
     [HttpGet("status")]
@@ -37,35 +40,34 @@ public class DashboardController : ControllerBase
         var redisTask = _redis.GetHealthAsync();
         var dbTask = _db.GetHealthAsync();
         var barkTask = _bark.GetHealthAsync();
-        var flareTask = _magnet.GetFlareSolverrHealthAsync();
-        var scraplingTask = _magnet.GetScraplingHealthAsync();
+        var builtinTask = _magnet.GetBuiltinHealthAsync();
+        var flareTask = GetFlareSolverrHealthAsync();
         var everythingTask = _everything.GetHealthAsync();
 
-        await Task.WhenAll(redisTask, dbTask, barkTask, flareTask, scraplingTask, everythingTask);
+        await Task.WhenAll(redisTask, dbTask, barkTask, builtinTask, flareTask, everythingTask);
 
-        var host = Request.Host.Host;
+        var baseUrl = $"{Request.Scheme}://{Request.Host}";
         var services = new[]
         {
-            new { name = "门户 Portal", url = $"http://{host}:3000" },
-            new { name = "管理 API Management", url = $"http://{host}:3200" },
-            new { name = "AvPlayer", url = $"http://{host}:3100" },
-            new { name = "FlareSolverr", url = CrawlerSetting.FlareSolverrUrl },
-            new { name = "Scrapling", url = CrawlerSetting.ScraplingUrl },
+            new { name = "Web 应用（门户 + 管理 API + /av）", url = baseUrl },
+            new { name = "内置抓取浏览器", url = "本机 Chrome/Edge（CDP 按需启动）" },
             new { name = "Redis", url = CrawlerSetting.RedisConnection },
             new { name = "PostgreSQL", url = $"{CrawlerSetting.DbHost}:{CrawlerSetting.DbPort}" },
             new { name = "Bark 推送", url = CrawlerSetting.BarkUrl },
-            new { name = "Everything", url = CrawlerSetting.EverythingBaseUrl }
+            new { name = "搜索", url = EverythingService.UseBuiltin ? "内置文件系统搜索" : CrawlerSetting.EverythingBaseUrl }
         };
 
         return Ok(new
         {
             timestamp = DateTime.UtcNow.ToString("o"),
-            fetchMode = CrawlerSetting.FetchMode.ToString().ToLowerInvariant(),
+            javlibrary = new { steps = StepStrings(CrawlerSetting.JavLibrarySteps) },
+            javbus = new { steps = StepStrings(CrawlerSetting.JavBusSteps) },
+            flareSolverrUrl = CrawlerSetting.FlareSolverrUrl ?? "",
+            flareSolverr = await flareTask,
             redis = await redisTask,
             db = await dbTask,
             bark = await barkTask,
-            flaresolverr = await flareTask,
-            scrapling = await scraplingTask,
+            builtin = await builtinTask,
             everything = await everythingTask,
             services
         });
@@ -115,4 +117,49 @@ public class DashboardController : ControllerBase
         /// <summary>发送目标（Bark key 名称），可多选；为空 = 默认目标（device1）；["all"] = 全部。</summary>
         public List<string>? Targets { get; set; }
     }
+
+    private async Task<object> GetFlareSolverrHealthAsync()
+    {
+        var url = (CrawlerSetting.FlareSolverrUrl ?? "").Trim();
+        if (url.Length == 0)
+            return new { configured = false, reachable = false, url = "", status = 0, error = "" };
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                return new { configured = true, reachable = false, url, status = 0, error = "地址格式无效" };
+            var root = uri.GetLeftPart(UriPartial.Authority);
+            using var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(3);
+            using var resp = await client.GetAsync(root);
+            return new
+            {
+                configured = true,
+                reachable = resp.IsSuccessStatusCode,
+                url,
+                status = (int)resp.StatusCode,
+                error = resp.IsSuccessStatusCode ? "" : "HTTP " + (int)resp.StatusCode
+            };
+        }
+        catch (Exception ex)
+        {
+            return new { configured = true, reachable = false, url, status = 0, error = ex.Message };
+        }
+    }
+
+    private static List<string> StepStrings(SourceFetchStep[] steps)
+    {
+        var list = new List<string>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            var st = steps != null && i < steps.Length ? steps[i] : SourceFetchStep.Fail;
+            list.Add(st switch
+            {
+                SourceFetchStep.Direct => "direct",
+                SourceFetchStep.FlareSolverr => "flaresolverr",
+                _ => "fail"
+            });
+        }
+        return list;
+    }
+
 }

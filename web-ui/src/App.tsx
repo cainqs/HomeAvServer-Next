@@ -7,6 +7,7 @@ import { CrawlerLayout } from './pages/crawler/CrawlerLayout'
 import { CrawlerHome } from './pages/crawler/CrawlerHome'
 import { TasksPage } from './pages/crawler/TasksPage'
 import { TaskDetailsPage } from './pages/crawler/TaskDetailsPage'
+import { CodePlayPage } from './pages/CodePlayPage'
 
 export default function App() {
   return (
@@ -19,6 +20,10 @@ export default function App() {
             {pages.map((p) => (
               <Route key={p.path} path={p.path} element={p.element} />
             ))}
+            {/* 番号播放保留路由（侧栏不显示） */}
+            <Route path="/code-play" element={<CodePlayPage />} />
+            {/* 旧全局去重链接重定向到合并后的去重页 */}
+            <Route path="/global-duplicate" element={<Navigate to="/duplicate" replace />} />
           </Route>
           <Route path="/avplayer" element={<AvPlayerPage />} />
           <Route path="/crawler" element={<CrawlerLayout />}>

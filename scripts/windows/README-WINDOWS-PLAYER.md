@@ -30,7 +30,7 @@ bat 剥掉 `potplayer://` 前缀 → 把干净的 http 播放列表地址（`.m3
 ### 方式 A：双击一次（推荐，无需管理员、无需命令行）
 
 把 **`potplayer-launcher.bat` + `install-potplayer-launcher.bat`** 拷到 Windows
-任意目录（例如 `D:\homeserver\`），然后**双击 `install-potplayer-launcher.bat`** 一次：
+任意目录（例如 `D:\HomeAvServer\`），然后**双击 `install-potplayer-launcher.bat`** 一次：
 
 - 自动检测 PotPlayer 安装路径并写入 `potplayer.path`；没检测到就手动建
   `potplayer.path`，里面写一行 PotPlayerMini64.exe 的完整路径。

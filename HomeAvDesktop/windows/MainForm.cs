@@ -1,0 +1,708 @@
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using System.Diagnostics;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace HomeAvDesktop;
+
+public sealed class MainForm : Form
+{
+    private readonly DesktopConfigStore _store = new();
+    private readonly ServiceManager _service;
+    private WebView2 _webView;
+    private NotifyIcon _tray;
+    private ContextMenuStrip _trayMenu;
+    private string _bridgeScript = "";
+    private string _lastServiceError = "";
+    private bool _exiting;
+    private bool _didInitialLoad;
+    private bool _trayHintShown;
+    private bool _initialized;
+
+    public MainForm()
+    {
+        _service = new ServiceManager(_store);
+        Text = "HomeAV Next";
+        Width = 1280;
+        Height = 820;
+        MinimumSize = new Size(980, 640);
+        StartPosition = FormStartPosition.CenterScreen;
+        Icon = SystemIcons.Application;
+        BackColor = Color.FromArgb(20, 22, 26);
+
+        _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 26) };
+        Controls.Add(_webView);
+
+        SetupTray();
+        Shown += OnShownAsync;
+        FormClosing += OnFormClosing;
+        FormClosed += (_, _) =>
+        {
+            try { _tray.Visible = false; } catch { }
+        };
+    }
+
+    private void SetupTray()
+    {
+        _trayMenu = new ContextMenuStrip();
+        AddTrayItem("显示主窗口", (_, _) => Ui(ShowMainWindow));
+        AddTrayItem("浏览（AvPlayer）", (_, _) => Ui(() => OpenPortalPath("/avplayer")));
+        AddTrayItem("抓取任务", (_, _) => Ui(() => OpenPortalPath("/crawler/tasks")));
+        AddTrayItem("打开网页版", (_, _) => OpenPortalInBrowser());
+        AddTrayItem("启动 / 重连服务", (_, _) => TrayReconnect());
+        AddTrayItem("重新加载页面", (_, _) => Ui(() => { if (_webView.CoreWebView2 != null) _webView.Reload(); }));
+        AddTrayItem("打开日志目录", (_, _) => OpenLogsFolder());
+        _trayMenu.Items.Add(CreateMonitorMenuItem());
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        AddTrayItem("退出", (_, _) => _ = QuitAppAsync());
+
+        _tray = new NotifyIcon
+        {
+            Icon = SystemIcons.Application,
+            Text = "HomeAV Next",
+            Visible = true,
+            ContextMenuStrip = _trayMenu
+        };
+        _tray.DoubleClick += (_, _) => Ui(ShowMainWindow);
+    }
+
+    private void AddTrayItem(string text, EventHandler handler)
+    {
+        var item = new ToolStripMenuItem(text);
+        item.Click += handler;
+        _trayMenu.Items.Add(item);
+    }
+
+    private ToolStripMenuItem CreateMonitorMenuItem()
+    {
+        var monitorItem = new ToolStripMenuItem("切换显示器");
+        var sources = new (string Label, string Key)[]
+        {
+            ("HDMI1", "hdmi1"),
+            ("HDMI2", "hdmi2"),
+            ("DP", "dp"),
+            ("Type-C", "typec"),
+        };
+        foreach (var (label, key) in sources)
+        {
+            var item = new ToolStripMenuItem(label);
+            item.Click += async (_, _) => await SwitchMonitorAsync(key, label);
+            monitorItem.DropDownItems.Add(item);
+        }
+        return monitorItem;
+    }
+
+    private async Task SwitchMonitorAsync(string source, string label)
+    {
+        var cfg = _store.Read();
+        var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+        if (string.IsNullOrWhiteSpace(portal) ||
+            !Uri.TryCreate(portal.TrimEnd('/') + "/api/monitor/input", UriKind.Absolute, out var uri))
+        {
+            ShowTrayNotification("切换显示器失败", "未配置服务器地址", ToolTipIcon.Warning);
+            return;
+        }
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var json = JsonSerializer.Serialize(new { source });
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var resp = await http.PostAsync(uri, content);
+            var body = await resp.Content.ReadAsStringAsync();
+            string error = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("error", out var errEl)) error = errEl.GetString();
+                if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False && string.IsNullOrEmpty(error))
+                    error = "切换失败";
+            }
+            catch { }
+            if (!resp.IsSuccessStatusCode)
+            {
+                ShowTrayNotification("切换显示器失败", string.IsNullOrEmpty(error) ? $"HTTP {(int)resp.StatusCode}" : error, ToolTipIcon.Error);
+                return;
+            }
+            if (!string.IsNullOrEmpty(error))
+            {
+                ShowTrayNotification("切换显示器失败", error, ToolTipIcon.Error);
+                return;
+            }
+            ShowTrayNotification("切换显示器", $"已切换到 {label}", ToolTipIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            ShowTrayNotification("切换显示器失败", ex.Message, ToolTipIcon.Error);
+        }
+    }
+
+    private void ShowTrayNotification(string title, string message, ToolTipIcon icon)
+    {
+        try { _tray.ShowBalloonTip(3000, title, message, icon); } catch { }
+    }
+
+    private void Ui(Action action)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { try { BeginInvoke(action); } catch { } }
+        else action();
+    }
+
+    private async void OnShownAsync(object sender, EventArgs e)
+    {
+        if (_initialized) return;
+        _initialized = true;
+        try
+        {
+            await InitWebViewAsync();
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            MessageBox.Show(
+                "未检测到 Microsoft Edge WebView2 Runtime。\n请安装 WebView2 Runtime（Windows 10/11 通常自带）：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+                "HomeAV Next", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _exiting = true;
+            Close();
+            return;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("WebView2 初始化失败：" + ex.Message, "HomeAV Next", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _exiting = true;
+            Close();
+            return;
+        }
+
+        var cfg = _store.Read();
+        if (!cfg.Desktop.StartMinimized) ShowMainWindow();
+        if (_webView.CoreWebView2 == null) return;
+
+        NavigateToHtml(LoadingHtml("正在启动并连接 HomeAvServer…"));
+
+        await Task.Run(() =>
+        {
+            var readCfg = _store.Read();
+            var portal = DesktopConfigStore.NormalizePortalUrl(readCfg);
+            var err = "";
+            if (readCfg.Launcher.Mode == "server" && readCfg.Desktop.AutoStartServer)
+            {
+                err = _service.Start() ?? "";
+            }
+            if (readCfg.Launcher.Mode == "server" && !string.IsNullOrEmpty(portal))
+            {
+                if (!ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(err.Length == 0 ? 60 : 5)))
+                {
+                    if (err.Length == 0) err = $"等待本机门户 {portal} 就绪超时（请查看日志）";
+                }
+            }
+            _lastServiceError = err;
+        });
+
+        _didInitialLoad = true;
+        if (_store.Read().Desktop.StartMinimized) HideToTray();
+        LoadTargetUrl();
+    }
+
+    private async Task InitWebViewAsync()
+    {
+        var userDataDir = Path.Combine(_store.DataDir, "webview2");
+        Directory.CreateDirectory(userDataDir);
+        var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
+        await _webView.EnsureCoreWebView2Async(env);
+        _bridgeScript = LoadEmbeddedBridgeScript();
+
+        var core = _webView.CoreWebView2;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.AreDefaultContextMenusEnabled = true;
+        core.Settings.AreDevToolsEnabled = true;
+        core.Settings.IsSwipeNavigationEnabled = false;
+        core.Settings.IsZoomControlEnabled = true;
+        if (!string.IsNullOrEmpty(_bridgeScript))
+        {
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(_bridgeScript);
+        }
+        core.WebMessageReceived += OnWebMessageReceived;
+        core.NewWindowRequested += (_, ev) =>
+        {
+            ev.Handled = true;
+            OpenProtocol(ev.Uri);
+        };
+        core.NavigationStarting += (_, ev) =>
+        {
+            if (Uri.TryCreate(ev.Uri, UriKind.Absolute, out var uri))
+            {
+                var scheme = uri.Scheme.ToLowerInvariant();
+                if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob")
+                {
+                    if (new[] { "iina", "potplayer", "vlc", "magnet", "file" }.Contains(scheme))
+                    {
+                        ev.Cancel = true;
+                        OpenProtocol(ev.Uri);
+                    }
+                }
+            }
+        };
+    }
+
+    private static string LoadEmbeddedBridgeScript()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        using var stream = asm.GetManifestResourceStream("HomeAvDesktop.native-bridge.js");
+        if (stream == null) return "";
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private void NavigateToHtml(string html)
+    {
+        if (_webView.CoreWebView2 != null) _webView.CoreWebView2.NavigateToString(html);
+    }
+
+    private static string LoadingHtml(string message)
+    {
+        const string html = """
+        <!doctype html><html><head><meta charset="utf-8"><style>
+        html,body{height:100%;margin:0;background:#14161a;color:#e5e7eb;font-family:"Segoe UI",sans-serif;}
+        .box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;}
+        .spinner{width:28px;height:28px;border:3px solid #2d3340;border-top-color:#60a5fa;border-radius:50%;animation:spin 1s linear infinite;}
+        @keyframes spin{to{transform:rotate(360deg);}}
+        .hint{font-size:12px;color:#9ca3af;max-width:560px;text-align:center;line-height:1.7;}
+        button{padding:8px 16px;border-radius:8px;border:1px solid #4b5563;background:#1f2937;color:#e5e7eb;cursor:pointer;}
+        </style></head><body><div class="box"><div class="spinner"></div><div>__MSG__</div>
+        <div class="hint">本机服务由 HomeAvServerLauncher 启动（PostgreSQL / Redis / 引擎）。首次启动可能需要数秒；如长时间无响应请查看日志目录，或在下方重试。</div>
+        <button onclick="window.homeAvNative && window.homeAvNative.reconnect()">重试连接</button>
+        </div></body></html>
+        """;
+        return html.Replace("__MSG__", WebUtility.HtmlEncode(message));
+    }
+
+    private static string ErrorHtml(string title, string detail)
+    {
+        const string html = """
+        <!doctype html><html><head><meta charset="utf-8"><style>
+        html,body{height:100%;margin:0;background:#14161a;color:#e5e7eb;font-family:"Segoe UI",sans-serif;}
+        .box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;box-sizing:border-box;text-align:center;}
+        .title{font-size:18px;font-weight:600;color:#f87171;} .detail{font-size:13px;color:#9ca3af;max-width:680px;line-height:1.7;word-break:break-all;}
+        button{padding:8px 16px;border-radius:8px;border:1px solid #4b5563;background:#1f2937;color:#e5e7eb;cursor:pointer;}
+        </style></head><body><div class="box"><div class="title">__TITLE__</div><div class="detail">__DETAIL__</div>
+        <button onclick="window.homeAvNative && window.homeAvNative.reconnect()">重试</button>
+        </div></body></html>
+        """;
+        return html.Replace("__TITLE__", WebUtility.HtmlEncode(title)).Replace("__DETAIL__", WebUtility.HtmlEncode(detail));
+    }
+
+    private void LoadTargetUrl()
+    {
+        var cfg = _store.Read();
+        var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+        if (string.IsNullOrEmpty(portal))
+        {
+            NavigateToHtml(ErrorHtml("未配置服务器地址", "当前为「连接外部服务器」模式，但 launcher.json 中没有 serverUrl。请在桌面设置中填写服务器地址（如 http://<server-ip>:3000）。"));
+            return;
+        }
+        if (!Uri.TryCreate(portal, UriKind.Absolute, out var uri))
+        {
+            NavigateToHtml(ErrorHtml("服务器地址无效", portal));
+            return;
+        }
+        _webView.CoreWebView2?.Navigate(uri.AbsoluteUri);
+    }
+
+    private void ShowMainWindow()
+    {
+        ShowInTaskbar = true;
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        BringToFront();
+    }
+
+    private void HideToTray()
+    {
+        Hide();
+        ShowInTaskbar = false;
+        if (!_trayHintShown)
+        {
+            _trayHintShown = true;
+            try { _tray.ShowBalloonTip(2000, "HomeAV Next", "已最小化到托盘，双击托盘图标可恢复窗口。", ToolTipIcon.Info); } catch { }
+        }
+    }
+
+    private void OpenPortalPath(string path)
+    {
+        var cfg = _store.Read();
+        var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+        if (string.IsNullOrEmpty(portal) || !Uri.TryCreate(portal, UriKind.Absolute, out var baseUri)) return;
+        if (!Uri.TryCreate(baseUri, path, out var target)) return;
+        ShowMainWindow();
+        _webView.CoreWebView2?.Navigate(target.AbsoluteUri);
+    }
+
+    private void OpenPortalInBrowser()
+    {
+        var cfg = _store.Read();
+        var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+        if (!string.IsNullOrEmpty(portal)) OpenExternal(portal);
+    }
+
+    private void OpenExternal(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
+            Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void OpenProtocol(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+            var scheme = uri.Scheme.ToLowerInvariant();
+            if (scheme != "http" && scheme != "https" && !new[] { "iina", "potplayer", "vlc", "magnet", "file" }.Contains(scheme)) return;
+            Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void OpenLogsFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(_store.LogsDir);
+            Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = "\"" + _store.LogsDir + "\"", UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void TrayReconnect()
+    {
+        var cfg = _store.Read();
+        if (!cfg.Desktop.StartMinimized) Ui(ShowMainWindow);
+        Task.Run(() =>
+        {
+            var readCfg = _store.Read();
+            var portal = DesktopConfigStore.NormalizePortalUrl(readCfg);
+            if (readCfg.Launcher.Mode == "server" && readCfg.Desktop.AutoStartServer)
+            {
+                if (!ServiceManager.HttpReachable(portal, 1200)) _lastServiceError = _service.Start() ?? "";
+                ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
+            }
+            Ui(LoadTargetUrl);
+        });
+    }
+
+    private void OnFormClosing(object sender, FormClosingEventArgs e)
+    {
+        if (_exiting) return;
+        e.Cancel = true;
+        var cfg = _store.Read().Desktop;
+        if (cfg.CloseBehavior == "exit")
+        {
+            BeginInvoke(new Action(async () => await QuitAppAsync()));
+        }
+        else
+        {
+            HideToTray();
+        }
+    }
+
+    private async Task QuitAppAsync()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        try
+        {
+            var cfg = _store.Read();
+            if (cfg.Desktop.StopServiceOnExit && _service.IsRunning)
+            {
+                await _service.StopAsync();
+            }
+        }
+        catch { }
+        Ui(() =>
+        {
+            try { _tray.Visible = false; } catch { }
+            Close();
+            Application.Exit();
+        });
+    }
+
+    // ───────────────────────── Native bridge ─────────────────────────
+
+    private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        string raw;
+        try { raw = e.WebMessageAsJson; } catch { return; }
+        JsonObject root;
+        try { root = JsonNode.Parse(raw) as JsonObject; } catch { return; }
+        if (root == null) return;
+        var id = root["id"] is JsonValue idv && idv.TryGetValue<long>(out var li) ? li : 0;
+        var method = root["method"] is JsonValue mv && mv.TryGetValue<string>(out var ms) ? ms : "";
+        var p = root["params"] as JsonObject ?? new JsonObject();
+        HandleBridge(id, method, p);
+    }
+
+    private void Reply(long id, bool ok, JsonNode result = null, string error = null)
+    {
+        var payload = new JsonObject { ["id"] = id, ["ok"] = ok };
+        if (ok) payload["result"] = result ?? JsonValue.Create((string)null);
+        else payload["error"] = error ?? "unknown error";
+        var json = payload.ToJsonString();
+        Ui(() =>
+        {
+            try { _webView.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
+        });
+    }
+
+    private static bool ParamBool(JsonObject p, string key, bool def)
+    {
+        if (p.TryGetPropertyValue(key, out var n) && n is JsonValue v)
+        {
+            if (v.TryGetValue<bool>(out var b)) return b;
+            if (v.TryGetValue<string>(out var s) && bool.TryParse(s, out var b2)) return b2;
+            if (v.TryGetValue<int>(out var i)) return i != 0;
+        }
+        return def;
+    }
+
+    private static int ParamInt(JsonObject p, string key, int def)
+    {
+        if (p.TryGetPropertyValue(key, out var n) && n is JsonValue v)
+        {
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return (int)l;
+            if (v.TryGetValue<double>(out var d)) return (int)d;
+            if (v.TryGetValue<string>(out var s) && int.TryParse(s, out var pi)) return pi;
+        }
+        return def;
+    }
+
+    private static string ParamString(JsonObject p, string key)
+    {
+        if (p.TryGetPropertyValue(key, out var n) && n is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        return null;
+    }
+
+    private JsonObject MakePayload(FullDesktopConfig cfg, bool reachable, string extraError = null)
+    {
+        var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+        var resolved = _service.ResolveLauncher();
+        var d = new JsonObject
+        {
+            ["platform"] = "windows",
+            ["dataDir"] = _store.DataDir,
+            ["mode"] = cfg.Launcher.Mode,
+            ["serverUrl"] = cfg.Launcher.ServerUrl ?? "",
+            ["portalPort"] = cfg.Launcher.PortalPort,
+            ["closeBehavior"] = cfg.Desktop.CloseBehavior,
+            ["startMinimized"] = cfg.Desktop.StartMinimized,
+            ["autoStartServer"] = cfg.Desktop.AutoStartServer,
+            ["stopServiceOnExit"] = cfg.Desktop.StopServiceOnExit,
+            ["portalUrl"] = portal,
+            ["launcherPath"] = resolved?.Display ?? "",
+            ["serviceRunning"] = _service.IsRunning,
+            ["ownedService"] = _service.IsRunning,
+            ["serviceReachable"] = reachable,
+            ["lastError"] = extraError ?? _lastServiceError
+        };
+        var pid = _service.Pid;
+        if (pid.HasValue) d["pid"] = pid.Value; else d["pid"] = null;
+        return d;
+    }
+
+    private void HandleBridge(long id, string method, JsonObject p)
+    {
+        switch (method)
+        {
+            case "getConfig":
+            case "getStatus":
+                Task.Run(() =>
+                {
+                    var cfg = _store.Read();
+                    var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+                    var reachable = !string.IsNullOrEmpty(portal) && ServiceManager.HttpReachable(portal, 1000);
+                    Reply(id, true, MakePayload(cfg, reachable));
+                });
+                break;
+
+            case "saveConfig":
+            {
+                var cfg = _store.Read();
+                var lu = new Dictionary<string, JsonNode>();
+                var du = new Dictionary<string, JsonNode>();
+                var mode = ParamString(p, "mode");
+                if (mode != null) lu["mode"] = mode.Trim().ToLowerInvariant() == "client" ? "client" : "server";
+                var serverUrl = ParamString(p, "serverUrl");
+                if (serverUrl != null) lu["serverUrl"] = serverUrl.Trim();
+                if (p.ContainsKey("portalPort"))
+                {
+                    var v = ParamInt(p, "portalPort", cfg.Launcher.PortalPort);
+                    if (v <= 0 || v > 65535) { Reply(id, false, error: "门户端口无效"); return; }
+                    lu["portalPort"] = v;
+                }
+                var cb = ParamString(p, "closeBehavior");
+                if (cb != null) du["closeBehavior"] = cb.Trim().ToLowerInvariant() == "exit" ? "exit" : "tray";
+                if (p.ContainsKey("startMinimized")) du["startMinimized"] = ParamBool(p, "startMinimized", cfg.Desktop.StartMinimized);
+                if (p.ContainsKey("autoStartServer")) du["autoStartServer"] = ParamBool(p, "autoStartServer", cfg.Desktop.AutoStartServer);
+                if (p.ContainsKey("stopServiceOnExit")) du["stopServiceOnExit"] = ParamBool(p, "stopServiceOnExit", cfg.Desktop.StopServiceOnExit);
+                try
+                {
+                    _store.Save(lu, du);
+                    var updated = _store.Read();
+                    Task.Run(() =>
+                    {
+                        var portal = DesktopConfigStore.NormalizePortalUrl(updated);
+                        var reachable = !string.IsNullOrEmpty(portal) && ServiceManager.HttpReachable(portal, 1000);
+                        Reply(id, true, MakePayload(updated, reachable));
+                    });
+                }
+                catch (Exception ex) { Reply(id, false, error: "保存配置失败：" + ex.Message); }
+                break;
+            }
+
+            case "startService":
+                Task.Run(() =>
+                {
+                    var cfg = _store.Read();
+                    if (cfg.Launcher.Mode != "server")
+                    {
+                        Reply(id, false, error: "当前为客户端模式（连接外部服务器），请先保存为 server 模式");
+                        return;
+                    }
+                    var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+                    var err = _service.Start();
+                    if (err != null)
+                    {
+                        _lastServiceError = err;
+                        Reply(id, true, MakePayload(cfg, false, err));
+                        return;
+                    }
+                    var ok = ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
+                    err = ok ? "" : $"等待门户 {portal} 就绪超时";
+                    _lastServiceError = err;
+                    var payload = MakePayload(_store.Read(), ok, err);
+                    Ui(LoadTargetUrl);
+                    Reply(id, true, payload);
+                });
+                break;
+
+            case "stopService":
+                Task.Run(async () =>
+                {
+                    if (!_service.IsRunning)
+                    {
+                        var cfg = _store.Read();
+                        Reply(id, true, MakePayload(cfg, false));
+                        return;
+                    }
+                    await _service.StopAsync();
+                    var cfg2 = _store.Read();
+                    Reply(id, true, MakePayload(cfg2, false));
+                });
+                break;
+
+            case "restartService":
+                Task.Run(async () =>
+                {
+                    var cfg = _store.Read();
+                    if (cfg.Launcher.Mode != "server")
+                    {
+                        Reply(id, false, error: "当前为客户端模式（连接外部服务器）");
+                        return;
+                    }
+                    await _service.StopAsync();
+                    var portal = DesktopConfigStore.NormalizePortalUrl(_store.Read());
+                    var err = _service.Start();
+                    if (err != null)
+                    {
+                        _lastServiceError = err;
+                        Reply(id, true, MakePayload(_store.Read(), false, err));
+                        return;
+                    }
+                    var ok = ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
+                    err = ok ? "" : $"等待门户 {portal} 就绪超时";
+                    _lastServiceError = err;
+                    var payload = MakePayload(_store.Read(), ok, err);
+                    Ui(LoadTargetUrl);
+                    Reply(id, true, payload);
+                });
+                break;
+
+            case "reconnect":
+                Task.Run(() =>
+                {
+                    var cfg = _store.Read();
+                    var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+                    var err = "";
+                    if (cfg.Launcher.Mode == "server" && !string.IsNullOrEmpty(portal))
+                    {
+                        if (cfg.Desktop.AutoStartServer && !ServiceManager.HttpReachable(portal, 1200))
+                        {
+                            err = _service.Start() ?? "";
+                        }
+                        if (err.Length == 0 || _service.IsRunning)
+                        {
+                            if (!ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60)) && err.Length == 0)
+                                err = $"等待门户 {portal} 就绪超时";
+                        }
+                    }
+                    _lastServiceError = err;
+                    var reachable = !string.IsNullOrEmpty(portal) && ServiceManager.HttpReachable(portal, 1500);
+                    var payload = MakePayload(_store.Read(), reachable, err);
+                    Ui(() =>
+                    {
+                        LoadTargetUrl();
+                    });
+                    Reply(id, true, payload);
+                });
+                break;
+
+            case "quit":
+                Reply(id, true, JsonValue.Create(true));
+                BeginInvoke(new Action(async () => await QuitAppAsync()));
+                break;
+
+            case "openExternal":
+            {
+                var url = ParamString(p, "url");
+                if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                {
+                    Reply(id, false, error: "仅支持 http/https 链接");
+                    break;
+                }
+                OpenExternal(url);
+                Reply(id, true, JsonValue.Create(true));
+                break;
+            }
+
+            case "openLogs":
+                OpenLogsFolder();
+                Reply(id, true, JsonValue.Create(_store.LogsDir));
+                break;
+
+            case "reload":
+                Ui(() => { try { _webView.Reload(); } catch { } });
+                Reply(id, true, JsonValue.Create(true));
+                break;
+
+            case "showWindow":
+                Ui(ShowMainWindow);
+                Reply(id, true, JsonValue.Create(true));
+                break;
+
+            default:
+                Reply(id, false, error: "未知的原生方法：" + method);
+                break;
+        }
+    }
+}

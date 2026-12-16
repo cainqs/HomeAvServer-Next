@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { post } from '../api/client'
+import { useOperation } from '../api/useOperation'
 import { FolderPicker } from '../components/FolderPicker'
 import { OperationProgress } from '../components/OperationProgress'
 import { Button } from '../components/ui/button'
@@ -32,36 +33,75 @@ interface ThumbItem {
 
 export function DuplicatePage() {
   const [path, setPath] = useState('')
+  const [isGlobal, setIsGlobal] = useState(false)
   const [groups, setGroups] = useState<DupGroup[]>([])
   const [totalGroups, setTotalGroups] = useState(0)
   const [totalFiles, setTotalFiles] = useState(0)
   const [scanning, setScanning] = useState(false)
   const [error, setError] = useState('')
-  const [opId, setOpId] = useState<string | null>(null)
+  const [notice, setNotice] = useState('')
+  const [scanOpId, setScanOpId] = useState<string | null>(null)
+  const [cleanOpId, setCleanOpId] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [genMsg, setGenMsg] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [thumbs, setThumbs] = useState<{ code: string; items: ThumbItem[] } | null>(null)
   const [thumbsLoading, setThumbsLoading] = useState(false)
+  const finishedScanOpRef = useRef<string | null>(null)
+  const finishedCleanOpRef = useRef<string | null>(null)
+
+  const scanQuery = useOperation(scanOpId)
+  const scanData = scanQuery.data
+  const scanStatus = scanData?.status
+
+  useEffect(() => {
+    if (!scanOpId || !scanning) return
+    if (scanStatus === 'done' && scanData?.result) {
+      if (finishedScanOpRef.current === scanOpId) return
+      finishedScanOpRef.current = scanOpId
+      const r = scanData.result as { totalGroups?: number; totalFiles?: number; groups?: DupGroup[] }
+      setGroups(r.groups ?? [])
+      setTotalGroups(r.totalGroups ?? 0)
+      setTotalFiles(r.totalFiles ?? 0)
+      setExpanded(new Set((r.groups ?? []).slice(0, 3).map((g) => g.code)))
+      setScanning(false)
+    } else if (scanStatus === 'error') {
+      if (finishedScanOpRef.current === scanOpId) return
+      finishedScanOpRef.current = scanOpId
+      setError(scanData?.error ?? '扫描失败')
+      setScanning(false)
+    }
+  }, [scanStatus, scanData, scanOpId, scanning])
 
   async function onScan() {
-    if (!path) return
+    if (!isGlobal && !path) return
     setScanning(true)
     setError('')
-    setOpId(null)
+    setGenMsg('')
+    setGroups([])
+    setTotalGroups(0)
+    setTotalFiles(0)
+    setExpanded(new Set())
+    setScanOpId(null)
+    finishedScanOpRef.current = null
     try {
-      const res = await post<{ totalGroups: number; totalFiles: number; groups: DupGroup[] }>(
-        '/api/duplicate/scan',
-        { path },
-      )
-      setGroups(res.groups ?? [])
-      setTotalGroups(res.totalGroups ?? 0)
-      setTotalFiles(res.totalFiles ?? 0)
-      setExpanded(new Set((res.groups ?? []).slice(0, 3).map((g) => g.code)))
+      if (isGlobal) {
+        const res = await post<{ opId: string }>('/api/duplicate/global-scan', {})
+        setScanOpId(res.opId)
+      } else {
+        const res = await post<{ totalGroups: number; totalFiles: number; groups: DupGroup[] }>(
+          '/api/duplicate/scan',
+          { path },
+        )
+        setGroups(res.groups ?? [])
+        setTotalGroups(res.totalGroups ?? 0)
+        setTotalFiles(res.totalFiles ?? 0)
+        setExpanded(new Set((res.groups ?? []).slice(0, 3).map((g) => g.code)))
+        setScanning(false)
+      }
     } catch (e) {
       setError((e as Error).message)
-    } finally {
       setScanning(false)
     }
   }
@@ -70,12 +110,9 @@ export function DuplicatePage() {
     setGroups((prev) =>
       prev.map((g) => {
         if (g.code !== code) return g
-        // 1) 先切换勾选
         const toggled = g.files.map((f) =>
           f.fullName === fullName ? { ...f, isDelete: !f.isDelete } : f,
         )
-        // 2) 清掉该组里所有现存的 changeName / newFullName，
-        //    然后按当前勾选状态重新跑一遍自动重命名（WinForms AutoRenameDashSuffix 语义）
         const cleared = toggled.map((f) =>
           f.changeName ? { ...f, changeName: false, newFullName: null } : f,
         )
@@ -97,7 +134,9 @@ export function DuplicatePage() {
   async function onClean() {
     setRunning(true)
     setError('')
-    setOpId(null)
+    setNotice('')
+    setCleanOpId(null)
+    finishedCleanOpRef.current = null
     try {
       const res = await post<{ opId: string }>('/api/duplicate/clean', {
         groups: groups.map((g) => ({
@@ -110,7 +149,7 @@ export function DuplicatePage() {
           })),
         })),
       })
-      setOpId(res.opId)
+      setCleanOpId(res.opId)
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -156,13 +195,32 @@ export function DuplicatePage() {
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">去重</h1>
-      <p className="mt-1 text-sm text-[var(--text-muted)]">查找并清理重复的 AV 文件（保留最佳，其余标记删除）</p>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">
+        查找并清理重复的 AV 文件（保留最佳，其余标记删除）。可选择单个文件夹，或勾选「全部」跨驱动器扫描。
+      </p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
-          <FolderPicker value={path} onChange={setPath} />
-          <Button onClick={onScan} disabled={scanning || !path}>
-            {scanning ? '扫描中...' : '扫描'}
+        <CardContent className="flex flex-wrap items-center gap-2 pt-5">
+          <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              className="accent-[var(--accent)]"
+              checked={isGlobal}
+              onChange={(e) => {
+                setIsGlobal(e.target.checked)
+                setGroups([])
+                setTotalGroups(0)
+                setTotalFiles(0)
+                setExpanded(new Set())
+                setError('')
+                setNotice('')
+              }}
+            />
+            全部（所有驱动器）
+          </label>
+          {!isGlobal && <FolderPicker value={path} onChange={setPath} />}
+          <Button onClick={onScan} disabled={scanning || (!isGlobal && !path)}>
+            {scanning ? '扫描中...' : isGlobal ? '开始全局扫描' : '扫描'}
           </Button>
           <Button variant="danger" onClick={onClean} disabled={running || groups.length === 0}>
             {running ? '清理中...' : `清理（${checkedCount}）`}
@@ -174,22 +232,41 @@ export function DuplicatePage() {
       </Card>
 
       {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
+      {notice && <p className="mt-3 text-sm text-[var(--text-muted)]">{notice}</p>}
       {genMsg && <p className="mt-3 text-sm text-[var(--text)]">{genMsg}</p>}
-      {scanning && (
+      {scanning && !scanOpId && (
         <div className="mt-4 flex justify-center">
           <Spinner className="h-6 w-6" />
         </div>
       )}
-
-      {opId && (
+      {scanning && scanOpId && (
         <div className="mt-4">
-          <OperationProgress opId={opId} />
+          <OperationProgress opId={scanOpId} />
+        </div>
+      )}
+      {cleanOpId && (
+        <div className="mt-4">
+          <OperationProgress
+            opId={cleanOpId}
+            onFinished={(s) => {
+              if (finishedCleanOpRef.current === cleanOpId) return
+              finishedCleanOpRef.current = cleanOpId
+              setCleanOpId(null)
+              if (s === 'done') {
+                setNotice('清理完成，正在重新扫描最新结果…')
+                void onScan()
+              } else {
+                setError('清理失败（详情见上方日志）')
+              }
+            }}
+          />
         </div>
       )}
 
       {groups.length > 0 && (
         <p className="mt-4 text-sm text-[var(--text-muted)]">
           {totalGroups} 组 / {totalFiles} 个文件，已勾选删除 {checkedCount} 个
+          {isGlobal ? ' · 全局扫描' : path ? ` · ${path}` : ''}
         </p>
       )}
 

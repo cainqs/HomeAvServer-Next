@@ -15,13 +15,12 @@ internal static class Program
         public string? PgBin;
         public string? RedisBin;
         public int? PortalPort;
-        public int? ManagementPort;
-        public int? AvPlayerPort;
         public int? PostgresPort;
         public int? RedisPort;
+        public string? BarkBin;
+        public int? BarkPort;
+        public bool NoManagedBark;
         public bool NoOpen;
-        public bool NoManagedDb;
-        public bool NoManagedRedis;
         public bool Help;
     }
 
@@ -63,13 +62,12 @@ internal static class Program
             if (!string.IsNullOrWhiteSpace(opts.Engine)) config.EnginePath = ExpandPath(opts.Engine!);
             if (!string.IsNullOrWhiteSpace(opts.PgBin)) { config.Postgres.BinDir = ExpandPath(opts.PgBin!); config.Postgres.Mode = "managed"; }
             if (!string.IsNullOrWhiteSpace(opts.RedisBin)) { config.Redis.BinDir = ExpandPath(opts.RedisBin!); config.Redis.Mode = "managed"; }
-            if (opts.NoManagedDb) config.Postgres.Mode = "external";
-            if (opts.NoManagedRedis) config.Redis.Mode = "external";
             if (opts.PortalPort.HasValue) config.PortalPort = opts.PortalPort.Value;
-            if (opts.ManagementPort.HasValue) config.ManagementPort = opts.ManagementPort.Value;
-            if (opts.AvPlayerPort.HasValue) config.AvPlayerPort = opts.AvPlayerPort.Value;
             if (opts.PostgresPort.HasValue) config.Postgres.Port = opts.PostgresPort.Value;
             if (opts.RedisPort.HasValue) config.Redis.Port = opts.RedisPort.Value;
+            if (!string.IsNullOrWhiteSpace(opts.BarkBin)) { config.Bark.BinDir = ExpandPath(opts.BarkBin!); config.Bark.Mode = "managed"; }
+            if (opts.BarkPort.HasValue) config.Bark.Port = opts.BarkPort.Value;
+            if (opts.NoManagedBark) config.Bark.Mode = "disabled";
             config.DataDir = dataDir;
 
             if (config.Mode != "server" && config.Mode != "client")
@@ -111,10 +109,10 @@ internal static class Program
         {
             if (Console.IsInputRedirected)
             {
-                Console.Error.WriteLine("[launcher] client 模式需要 --server-url，例如 --server-url http://<ENGINE_HOST>:3000");
+                Console.Error.WriteLine("[launcher] client 模式需要 --server-url，例如 --server-url http://<server-ip>:3000");
                 return 2;
             }
-            Console.Write("请输入外部服务器地址（如 http://<ENGINE_HOST>:3000）：");
+            Console.Write("请输入外部服务器地址（如 http://<server-ip>:3000）：");
             url = (Console.ReadLine() ?? "").Trim();
         }
         if (url.Length == 0)
@@ -150,7 +148,7 @@ internal static class Program
         var choice = (Console.ReadLine() ?? "").Trim();
         if (choice == "2")
         {
-            Console.Write("请输入外部服务器地址（如 http://<ENGINE_HOST>:3000）：");
+            Console.Write("请输入外部服务器地址（如 http://<server-ip>:3000）：");
             config.Mode = "client";
             config.ServerUrl = (Console.ReadLine() ?? "").Trim();
         }
@@ -207,26 +205,23 @@ internal static class Program
                 case "--portal-port":
                     o.PortalPort = int.Parse(Next());
                     break;
-                case "--management-port":
-                    o.ManagementPort = int.Parse(Next());
-                    break;
-                case "--avplayer-port":
-                    o.AvPlayerPort = int.Parse(Next());
-                    break;
                 case "--postgres-port":
                     o.PostgresPort = int.Parse(Next());
                     break;
                 case "--redis-port":
                     o.RedisPort = int.Parse(Next());
                     break;
+                case "--bark-bin":
+                    o.BarkBin = Next();
+                    break;
+                case "--bark-port":
+                    o.BarkPort = int.Parse(Next());
+                    break;
+                case "--no-managed-bark":
+                    o.NoManagedBark = true;
+                    break;
                 case "--no-open":
                     o.NoOpen = true;
-                    break;
-                case "--no-managed-db":
-                    o.NoManagedDb = true;
-                    break;
-                case "--no-managed-redis":
-                    o.NoManagedRedis = true;
                     break;
                 case "--version":
                     Console.WriteLine($"HomeAvServerLauncher {Version}");
@@ -250,7 +245,7 @@ HomeAvServerLauncher {{Version}} — 单机启动器（本机运行服务 / 连�
 模式:
   --mode server                本机运行服务（默认）；自动拉起 PostgreSQL / Redis / Headless 引擎
   --mode client                连接外部服务器
-  --server-url <url>           外部服务器门户地址，例如 http://<ENGINE_HOST>:3000（隐含 client）
+  --server-url <url>           外部服务器门户地址，例如 http://<server-ip>:3000（隐含 client）
   --data-dir <dir>             数据目录（默认 macOS: ~/Library/Application Support/HomeAvServer；
                                Windows: %LOCALAPPDATA%\HomeAvServer；Linux: ~/.local/share/HomeAvServer）
 
@@ -258,11 +253,7 @@ HomeAvServerLauncher {{Version}} — 单机启动器（本机运行服务 / 连�
   --engine <path>              HomeAvServerHeadless 可执行文件或 .dll（默认在安装目录 engine/ 下查找）
   --pg-bin <dir>               便携版 PostgreSQL bin 目录（含 initdb/postgres/pg_ctl/psql）
   --redis-bin <dir>            便携版 Redis/Valkey bin 目录（含 redis-server 或 valkey-server）
-  --no-managed-db              不拉起本机 PostgreSQL（使用 config/appsettings.json 中的外部数据库）
-  --no-managed-redis           不拉起本机 Redis（使用 config/appsettings.json 中的外部 Redis）
-  --portal-port <n>            门户端口（默认 3000）
-  --management-port <n>        管理 API 端口（默认 3200）
-  --avplayer-port <n>          AvPlayer 端口（默认 3100）
+  --portal-port <n>            应用端口（门户 + 管理 API + AvPlayer 共用，默认 3000）
   --postgres-port <n>          本机 PostgreSQL 端口（默认 9097）
   --redis-port <n>             本机 Redis 端口（默认 9098）
   --no-open                    不自动打开浏览器

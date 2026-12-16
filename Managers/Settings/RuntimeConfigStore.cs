@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using JavLibraryCrawler;
+using JavLibraryCrawler.Services;
 
 namespace Managers.Settings;
 
@@ -26,16 +27,26 @@ public sealed class RuntimeConfigSnapshot
 
     public sealed class CrawlerSection
     {
-        public string FetchMode { get; set; } = "FlareSolverr";
-        public string FlareSolverrUrl { get; set; } = "";
-        public string ScraplingUrl { get; set; } = "";
-        public int ScraplingWorkers { get; set; } = 4;
+        public string FetchMode { get; set; } = "Builtin";
+        // FlareSolverr 组件地址（如 http://127.0.0.1:9099/v1 或局域网 Docker 实例）；留空 = 未配置组件
+        public string FlareSolverrUrl { get; set; }
+        // 每个来源 3 个优先级步骤：direct / flaresolverr / fail；缺失 = direct → fail → fail（仅直连）
+        public List<string> JavLibrarySteps { get; set; }
+        public List<string> JavBusSteps { get; set; }
         public int MagnetSearchConcurrency { get; set; } = 2;
         public int MagnetSearchDelayMs { get; set; } = 2000;
+        // 自建抓取：本机无头浏览器（Chrome/Edge/Chromium，经 CDP 驱动）
+        public string BuiltinBrowserPath { get; set; } = "";
+        public bool BuiltinBrowserHeadless { get; set; } = true;
+        public int BuiltinBrowserTimeoutSeconds { get; set; } = 90;
+        public int BuiltinBrowserConcurrency { get; set; } = 2;
+        public string BuiltinBrowserProfileDir { get; set; } = "";
     }
 
     public sealed class EverythingSection
     {
+        /// <summary>搜索模式：builtin（服务端文件系统扫描，跨平台）/ everything（Everything HTTP，Windows 可选）；null/空 = 自动。</summary>
+        public string Mode { get; set; }
         public string BaseUrl { get; set; } = "";
         public List<string> TargetDrives { get; set; } = new();
         public List<string> TargetFolders { get; set; } = new();
@@ -72,6 +83,7 @@ public sealed class RuntimeConfigSnapshot
         public string Broadcast { get; set; } = "";
         public int Port { get; set; } = 30000;
     }
+
 
     public sealed class DbSection
     {
@@ -181,15 +193,21 @@ public static class RuntimeConfigStore
             },
             Crawler = new()
             {
-                FetchMode = CrawlerSetting.FetchMode.ToString(),
+                FetchMode = "Builtin",
                 FlareSolverrUrl = CrawlerSetting.FlareSolverrUrl ?? "",
-                ScraplingUrl = CrawlerSetting.ScraplingUrl ?? "",
-                ScraplingWorkers = CrawlerSetting.ScraplingWorkers,
+                JavLibrarySteps = AppConfig.SourceFetchStepsToStringList(CrawlerSetting.JavLibrarySteps),
+                JavBusSteps = AppConfig.SourceFetchStepsToStringList(CrawlerSetting.JavBusSteps),
                 MagnetSearchConcurrency = CrawlerSetting.MagnetSearchConcurrency,
-                MagnetSearchDelayMs = CrawlerSetting.MagnetSearchDelayMs
+                MagnetSearchDelayMs = CrawlerSetting.MagnetSearchDelayMs,
+                BuiltinBrowserPath = CrawlerSetting.BuiltinBrowserPath ?? "",
+                BuiltinBrowserHeadless = CrawlerSetting.BuiltinBrowserHeadless,
+                BuiltinBrowserTimeoutSeconds = CrawlerSetting.BuiltinBrowserTimeoutSeconds,
+                BuiltinBrowserConcurrency = CrawlerSetting.BuiltinBrowserConcurrency,
+                BuiltinBrowserProfileDir = CrawlerSetting.BuiltinBrowserProfileDir ?? ""
             },
             Everything = new()
             {
+                Mode = CrawlerSetting.EverythingMode ?? "",
                 BaseUrl = CrawlerSetting.EverythingBaseUrl ?? "",
                 TargetDrives = new List<string>(CrawlerSetting.EverythingTargetDrives ?? new()),
                 TargetFolders = new List<string>(CrawlerSetting.EverythingTargetFolders ?? new())
@@ -227,16 +245,9 @@ public static class RuntimeConfigStore
 
     public static void Apply(RuntimeConfigSnapshot c)
     {
-        var db = c.Database ?? new();
-        CrawlerSetting.DbHost = db.Host ?? "";
-        CrawlerSetting.DbPort = db.Port > 0 ? db.Port : 9097;
-        CrawlerSetting.DbUsername = db.Username ?? "";
-        CrawlerSetting.DbPassword = db.Password ?? "";
-        CrawlerSetting.DbDatabase = string.IsNullOrWhiteSpace(db.Database) ? "javlibrary" : db.Database;
+        // Next 强制使用本应用自带的本机 PostgreSQL / Redis：忽略 runtime-config 中的 Database/Redis 段
+        // （外部数据库/Redis 配置不再生效；真实连接由宿主统一设置为本机 127.0.0.1 的托管实例）。
 
-        var redis = BuildRedis(c.Redis?.Host, c.Redis?.Password);
-        CrawlerSetting.RedisConnection = redis;
-        RedisSetting.ConnectionString = redis;
 
         CrawlerSetting.BarkUrl = c.Bark?.Url ?? "";
         // 多 key 合并：新客户端带 Keys 时整体替换；旧客户端（仅 Key）只更新默认目标的 key，保留其余 key。
@@ -290,22 +301,26 @@ public static class RuntimeConfigStore
         if (c.Crawler != null)
         {
             var cr = c.Crawler;
-            if (!string.IsNullOrWhiteSpace(cr.FetchMode) &&
-                Enum.TryParse<CrawlerFetchMode>(cr.FetchMode, ignoreCase: true, out var fm))
-            {
-                CrawlerSetting.FetchMode = fm;
-                try { FetcherConfigStore.Save(fm); } catch { }
-            }
-            if (!string.IsNullOrWhiteSpace(cr.FlareSolverrUrl)) CrawlerSetting.FlareSolverrUrl = cr.FlareSolverrUrl.Trim();
-            if (!string.IsNullOrWhiteSpace(cr.ScraplingUrl)) CrawlerSetting.ScraplingUrl = cr.ScraplingUrl.Trim();
-            if (cr.ScraplingWorkers > 0) CrawlerSetting.ScraplingWorkers = cr.ScraplingWorkers;
+            CrawlerSetting.FetchMode = CrawlerFetchMode.Builtin;
+            try { FetcherConfigStore.Save(CrawlerFetchMode.Builtin); } catch { }
+            if (cr.FlareSolverrUrl != null) CrawlerSetting.FlareSolverrUrl = cr.FlareSolverrUrl.Trim();
+            if (cr.JavLibrarySteps != null)
+                CrawlerSetting.JavLibrarySteps = AppConfig.ParseSourceFetchSteps(cr.JavLibrarySteps);
+            if (cr.JavBusSteps != null)
+                CrawlerSetting.JavBusSteps = AppConfig.ParseSourceFetchSteps(cr.JavBusSteps);
             if (cr.MagnetSearchConcurrency > 0) CrawlerSetting.MagnetSearchConcurrency = cr.MagnetSearchConcurrency;
             if (cr.MagnetSearchDelayMs >= 0) CrawlerSetting.MagnetSearchDelayMs = cr.MagnetSearchDelayMs;
+            CrawlerSetting.BuiltinBrowserPath = (cr.BuiltinBrowserPath ?? "").Trim();
+            CrawlerSetting.BuiltinBrowserHeadless = cr.BuiltinBrowserHeadless;
+            if (cr.BuiltinBrowserTimeoutSeconds > 0) CrawlerSetting.BuiltinBrowserTimeoutSeconds = cr.BuiltinBrowserTimeoutSeconds;
+            if (cr.BuiltinBrowserConcurrency > 0) CrawlerSetting.BuiltinBrowserConcurrency = cr.BuiltinBrowserConcurrency;
+            CrawlerSetting.BuiltinBrowserProfileDir = (cr.BuiltinBrowserProfileDir ?? "").Trim();
         }
 
         // Everything 本地搜索
         if (c.Everything != null)
         {
+            if (c.Everything.Mode != null) CrawlerSetting.EverythingMode = c.Everything.Mode.Trim().ToLowerInvariant();
             CrawlerSetting.EverythingBaseUrl = c.Everything.BaseUrl ?? "";
             if (c.Everything.TargetDrives != null)
                 CrawlerSetting.EverythingTargetDrives = c.Everything.TargetDrives
@@ -329,12 +344,22 @@ public static class RuntimeConfigStore
         // 鉴权令牌（留空 = 无鉴权）
         if (c.Auth != null) AvPlayerSetting.AuthToken = c.Auth.Token ?? "";
 
-        // 端口（只读展示；写入设置需重启对应服务才重绑）
+        // 端口（统一应用端口：门户/管理 API/AvPlayer 共用；写入设置需重启才重绑）
         if (c.Ports != null)
         {
-            if (c.Ports.AvPlayer > 0) AvPlayerSetting.Port = c.Ports.AvPlayer;
-            if (c.Ports.Management > 0) ManagementSetting.Port = c.Ports.Management;
-            if (c.Ports.Portal > 0) PortalSetting.Port = c.Ports.Portal;
+            if (c.Ports.Portal > 0)
+            {
+                PortalSetting.Port = c.Ports.Portal;
+                ManagementSetting.Port = c.Ports.Portal;
+                AvPlayerSetting.Port = c.Ports.Portal;
+            }
+            else if (c.Ports.Management > 0)
+            {
+                var unified = c.Ports.Management;
+                PortalSetting.Port = unified;
+                ManagementSetting.Port = unified;
+                AvPlayerSetting.Port = unified;
+            }
             if (c.Ports.Jellyfin > 0) JellyfinSetting.Port = c.Ports.Jellyfin;
             if (c.Ports.D115 > 0) D115Setting.Port = c.Ports.D115;
         }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace HomeAvServerLauncher;
 
@@ -15,6 +16,7 @@ public sealed class ServerSupervisor
 
     private Process? _postgres;
     private Process? _redis;
+    private Process? _bark;
     private Process? _engine;
     private string? _pgBinDir;
     private string? _redisBinDir;
@@ -48,10 +50,48 @@ public sealed class ServerSupervisor
         };
         Console.CancelKeyPress += cancelHandler;
 
+        // SIGTERM（桌面壳/launchd 停止时）也走优雅停机，避免 PostgreSQL/Redis/引擎成为孤儿进程
+        using var sigTerm = OperatingSystem.IsWindows()
+            ? null
+            : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+            {
+                ctx.Cancel = true;
+                LauncherLog.Info("收到 SIGTERM，正在停止服务…");
+                exitCts.Cancel();
+            });
+
+        // 桌面 WebView 壳通过 stdin 写入 quit/stop 请求优雅退出（跨平台，不依赖控制台信号）
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!exitCts.IsCancellationRequested)
+                {
+                    var line = await Console.In.ReadLineAsync();
+                    if (line == null)
+                    {
+                        // 父进程（桌面壳）已退出/崩溃 → stdin 关闭，优雅停机，避免 PostgreSQL/Redis/引擎成为孤儿
+                        LauncherLog.Info("stdin 已关闭（父进程退出），正在停止服务…");
+                        exitCts.Cancel();
+                        break;
+                    }
+                    var cmd = line.Trim().ToLowerInvariant();
+                    if (cmd == "quit" || cmd == "stop" || cmd == "exit")
+                    {
+                        LauncherLog.Info("收到 quit 指令，正在停止服务…");
+                        exitCts.Cancel();
+                        break;
+                    }
+                }
+            }
+            catch { /* 忽略 stdin 异常 */ }
+        });
+
         try
         {
             await StartPostgresAsync();
             await StartRedisAsync();
+            await StartBarkAsync();
             await StartEngineAsync();
 
             var url = $"http://127.0.0.1:{_config.PortalPort}";
@@ -73,6 +113,7 @@ public sealed class ServerSupervisor
         finally
         {
             Console.CancelKeyPress -= cancelHandler;
+            sigTerm?.Dispose();
             await StopAllAsync();
         }
     }
@@ -81,12 +122,7 @@ public sealed class ServerSupervisor
 
     private async Task StartPostgresAsync()
     {
-        if (string.Equals(_config.Postgres.Mode, "external", StringComparison.OrdinalIgnoreCase))
-        {
-            LauncherLog.Info("PostgreSQL：使用外部服务（不拉起本机进程）");
-            return;
-        }
-
+        // Next 强制使用本应用自带的本机 PostgreSQL（不再支持 external 外部数据库模式）
         var bin = ProcessHelpers.ResolveBinDir(
             _config.Postgres.BinDir,
             "HOMEAV_PG_BIN",
@@ -95,7 +131,7 @@ public sealed class ServerSupervisor
         if (bin == null)
             throw new InvalidOperationException(
                 "未找到 PostgreSQL 可执行文件（initdb/postgres）。请将便携版 PostgreSQL 放到安装目录 runtime/postgres/bin，" +
-                "或用 --pg-bin / 环境变量 HOMEAV_PG_BIN 指定目录；也可使用 --no-managed-db 连接外部数据库。");
+                "或用 --pg-bin / 环境变量 HOMEAV_PG_BIN 指定目录（Next 必须使用内置本机 PostgreSQL）。");
         _pgBinDir = bin;
 
         var port = _config.Postgres.Port;
@@ -203,12 +239,7 @@ public sealed class ServerSupervisor
 
     private async Task StartRedisAsync()
     {
-        if (string.Equals(_config.Redis.Mode, "external", StringComparison.OrdinalIgnoreCase))
-        {
-            LauncherLog.Info("Redis：使用外部服务（不拉起本机进程）");
-            return;
-        }
-
+        // Next 强制使用本应用自带的本机 Redis（不再支持 external 外部 Redis 模式）
         var bin = ProcessHelpers.ResolveBinDir(
             _config.Redis.BinDir,
             "HOMEAV_REDIS_BIN",
@@ -217,7 +248,7 @@ public sealed class ServerSupervisor
         if (bin == null)
             throw new InvalidOperationException(
                 "未找到 Redis/Valkey 可执行文件（redis-server/valkey-server）。请将便携版放到安装目录 runtime/redis/bin，" +
-                "或用 --redis-bin / 环境变量 HOMEAV_REDIS_BIN 指定目录；也可使用 --no-managed-redis 连接外部 Redis。");
+                "或用 --redis-bin / 环境变量 HOMEAV_REDIS_BIN 指定目录（Next 必须使用内置本机 Redis）。");
         _redisBinDir = bin;
 
         var port = _config.Redis.Port;
@@ -242,6 +273,67 @@ public sealed class ServerSupervisor
             throw new InvalidOperationException($"Redis 启动失败或超时（端口 {port}）。{tail}");
         }
         LauncherLog.Info($"Redis 已就绪：127.0.0.1:{port}");
+    }
+
+    // ───────────────────────── Bark（随包 bark-server，可选）─────────────────────────
+
+    private async Task StartBarkAsync()
+    {
+        var cfg = _config.Bark ?? new BarkServiceConfig();
+        var mode = (cfg.Mode ?? "managed").Trim().ToLowerInvariant();
+        if (mode == "disabled")
+        {
+            LauncherLog.Info("Bark：已禁用（不启动本机服务）");
+            return;
+        }
+        if (mode != "managed")
+        {
+            LauncherLog.Info($"Bark：使用 {mode} 模式（{cfg.Url}）");
+            return;
+        }
+        var port = cfg.Port > 0 ? cfg.Port : 9096;
+        if (ProcessHelpers.IsPortOpen("127.0.0.1", port))
+        {
+            LauncherLog.Warn($"Bark 端口 {port} 已被占用，视为已有服务运行中，跳过启动");
+            return;
+        }
+        var binDir = ProcessHelpers.ResolveBinDir(
+            cfg.BinDir,
+            "HOMEAV_BARK_BIN",
+            new[] { "runtime/bark-server", "runtime/bark", "bark-server" },
+            "bark-server");
+        if (binDir == null)
+        {
+            LauncherLog.Warn("未找到随包 bark-server 二进制（安装目录 runtime/bark-server），跳过本机 Bark 服务；" +
+                             "可在「配置中心 → Bark」改填公共服务器 https://api.day.app 或外部地址。");
+            return;
+        }
+        var exe = ProcessHelpers.FindInDir(binDir, "bark-server")!;
+        var data = string.IsNullOrWhiteSpace(cfg.DataDir) ? Path.Combine(_dataDir, "data", "bark") : cfg.DataDir;
+        Directory.CreateDirectory(data);
+        var args = new[] { "-addr", $"127.0.0.1:{port}", "-data", data };
+        _bark = ProcessHelpers.StartLogged("bark", exe, args, null, data, Path.Combine(_logsDir, "bark.log"));
+        if (!await ProcessHelpers.WaitTcpAsync("127.0.0.1", port, TimeSpan.FromSeconds(15), _bark))
+        {
+            var tail = ReadLogTail(Path.Combine(_logsDir, "bark.log"));
+            LauncherLog.Warn($"Bark 启动失败或超时（端口 {port}）：{tail}");
+            return;
+        }
+        LauncherLog.Info($"Bark 已就绪：http://127.0.0.1:{port}（数据目录 {data}）");
+    }
+
+    private async Task StopBarkAsync()
+    {
+        if (_bark == null) return;
+        try
+        {
+            if (!_bark.HasExited)
+            {
+                LauncherLog.Info("停止 Bark…");
+                await ProcessHelpers.StopProcessAsync(_bark, 5_000);
+            }
+        }
+        finally { _bark = null; }
     }
 
     // ───────────────────────── 引擎 ─────────────────────────
@@ -271,6 +363,11 @@ public sealed class ServerSupervisor
         {
             ["HOMEAV_CONFIG_DIR"] = _configDir,
             ["HOMEAV_DATA_DIR"] = _dataDir,
+            ["HOMEAV_PG_PORT"] = _config.Postgres.Port.ToString(),
+            ["HOMEAV_REDIS_PORT"] = _config.Redis.Port.ToString(),
+            ["HOMEAV_PG_USER"] = string.IsNullOrWhiteSpace(_config.Postgres.User) ? "homeav" : _config.Postgres.User,
+            ["HOMEAV_PG_PASSWORD"] = _config.Postgres.Password ?? "",
+            ["HOMEAV_PG_DATABASE"] = string.IsNullOrWhiteSpace(_config.Postgres.Database) ? "javlibrary" : _config.Postgres.Database,
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["ASPNETCORE_ENVIRONMENT"] = "Production"
         };
@@ -278,7 +375,7 @@ public sealed class ServerSupervisor
         _engine = ProcessHelpers.StartLogged("engine", exe, args, env, workDir, Path.Combine(_logsDir, "engine.log"));
         LauncherLog.Info($"正在启动引擎：{engine}");
 
-        var mgmt = $"http://127.0.0.1:{_config.ManagementPort}/api/auth/status";
+        var mgmt = $"http://127.0.0.1:{_config.PortalPort}/api/auth/status";
         if (!await ProcessHelpers.WaitHttpAsync(mgmt, TimeSpan.FromSeconds(90), _engine))
         {
             var tail = ReadLogTail(Path.Combine(_logsDir, "engine.log"));
@@ -359,6 +456,7 @@ public sealed class ServerSupervisor
             await ProcessHelpers.StopProcessAsync(_engine, 10_000);
             _engine = null;
         }
+        await StopBarkAsync();
         await StopRedisAsync();
         await StopPostgresAsync();
         LauncherLog.Info("已停止全部服务");

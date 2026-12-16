@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, ChevronRight, Folder, FolderOpen, HardDrive } from 'lucide-react'
+import { ArrowUp, ChevronRight, Folder, HardDrive } from 'lucide-react'
 import { get } from '../api/client'
 import { cn } from '../lib/utils'
 import { Button } from './ui/button'
@@ -93,17 +93,18 @@ export function FolderPicker({
   }
 
   return (
-    <div className="relative flex-1" ref={panelRef}>
+    <div className="relative min-w-0 flex-1" ref={panelRef}>
       <div className="flex gap-2">
         <Input
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder ?? '输入或浏览文件夹路径'}
-          title={value}
+          onClick={() => {
+            if (!open) openPanel()
+          }}
+          placeholder={placeholder ?? '点击选择或输入文件夹路径'}
+          title={value ? `${value}（点击选择目录）` : '点击选择目录'}
+          className="cursor-pointer"
         />
-        <Button type="button" variant="outline" onClick={openPanel}>
-          <FolderOpen size={15} /> 浏览
-        </Button>
       </div>
 
       {open && (

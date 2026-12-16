@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "HomeAvServer 115 Session Uploader",
+  "version": "1.0.0",
+  "description": "读取 Chrome 中已登录的 115 网盘 Cookie，定时上传到 HomeAvServer，用于共享 115 登录态。",
+  "permissions": ["cookies", "alarms", "storage", "notifications"],
+  "host_permissions": [
+    "https://*.115.com/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "上传 115 登录态到 HomeAvServer",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

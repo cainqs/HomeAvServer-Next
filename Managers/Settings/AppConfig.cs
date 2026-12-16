@@ -1,4 +1,5 @@
 using JavLibraryCrawler;
+using JavLibraryCrawler.Services;
 using Microsoft.Extensions.Configuration;
 
 namespace Managers.Settings;
@@ -301,6 +302,9 @@ public static class AppConfig
         var evUrl = _configuration["Crawler:EverythingBaseUrl"];
         if (!string.IsNullOrEmpty(evUrl)) CrawlerSetting.EverythingBaseUrl = evUrl;
 
+        var evMode = _configuration["Crawler:EverythingMode"];
+        if (!string.IsNullOrWhiteSpace(evMode)) CrawlerSetting.EverythingMode = evMode.Trim();
+
         var evDrives = _configuration.GetSection("Crawler:EverythingTargetDrives").Get<List<string>>();
         if (evDrives != null && evDrives.Count > 0) CrawlerSetting.EverythingTargetDrives = evDrives;
 
@@ -319,23 +323,7 @@ public static class AppConfig
         var wol = _configuration["Crawler:WolBroadcast"];
         if (!string.IsNullOrEmpty(wol)) CrawlerSetting.WolBroadcast = wol;
 
-        var fetchMode = _configuration["Crawler:FetchMode"];
-        if (Enum.TryParse<CrawlerFetchMode>(fetchMode, ignoreCase: true, out var mode))
-        {
-            CrawlerSetting.FetchMode = mode;
-        }
-
-        var scraplingUrl = _configuration["Crawler:ScraplingUrl"];
-        if (!string.IsNullOrEmpty(scraplingUrl)) CrawlerSetting.ScraplingUrl = scraplingUrl;
-
-        var flareSolverrUrl = _configuration["Crawler:FlareSolverrUrl"];
-        if (!string.IsNullOrEmpty(flareSolverrUrl)) CrawlerSetting.FlareSolverrUrl = flareSolverrUrl;
-
-        var scraplingWorkers = _configuration["Crawler:ScraplingWorkers"];
-        if (!string.IsNullOrEmpty(scraplingWorkers) && int.TryParse(scraplingWorkers, out var workers) && workers >= 1)
-        {
-            CrawlerSetting.ScraplingWorkers = workers;
-        }
+        CrawlerSetting.FetchMode = CrawlerFetchMode.Builtin;
 
         var magnetConcurrency = _configuration["Crawler:MagnetSearchConcurrency"];
         if (!string.IsNullOrEmpty(magnetConcurrency) && int.TryParse(magnetConcurrency, out var mc) && mc >= 1)
@@ -348,6 +336,33 @@ public static class AppConfig
         {
             CrawlerSetting.MagnetSearchDelayMs = md;
         }
+
+        var browserPath = _configuration["Crawler:BuiltinBrowserPath"];
+        if (!string.IsNullOrWhiteSpace(browserPath)) CrawlerSetting.BuiltinBrowserPath = browserPath.Trim();
+
+        var browserHeadless = _configuration["Crawler:BuiltinBrowserHeadless"];
+        if (!string.IsNullOrEmpty(browserHeadless) && bool.TryParse(browserHeadless, out var bh))
+            CrawlerSetting.BuiltinBrowserHeadless = bh;
+
+        var browserTimeout = _configuration["Crawler:BuiltinBrowserTimeoutSeconds"];
+        if (!string.IsNullOrEmpty(browserTimeout) && int.TryParse(browserTimeout, out var bt) && bt >= 10)
+            CrawlerSetting.BuiltinBrowserTimeoutSeconds = bt;
+
+        var browserConcurrency = _configuration["Crawler:BuiltinBrowserConcurrency"];
+        if (!string.IsNullOrEmpty(browserConcurrency) && int.TryParse(browserConcurrency, out var bc) && bc >= 1)
+            CrawlerSetting.BuiltinBrowserConcurrency = bc;
+
+        var browserProfile = _configuration["Crawler:BuiltinBrowserProfileDir"];
+        if (!string.IsNullOrWhiteSpace(browserProfile)) CrawlerSetting.BuiltinBrowserProfileDir = browserProfile.Trim();
+
+        var flareSolverrUrl = _configuration["Crawler:FlareSolverrUrl"];
+        if (!string.IsNullOrWhiteSpace(flareSolverrUrl)) CrawlerSetting.FlareSolverrUrl = flareSolverrUrl.Trim();
+
+        var javLibSteps = _configuration.GetSection("Crawler:JavLibrarySteps").Get<List<string>>();
+        if (javLibSteps != null) CrawlerSetting.JavLibrarySteps = ParseSourceFetchSteps(javLibSteps);
+
+        var javBusSteps = _configuration.GetSection("Crawler:JavBusSteps").Get<List<string>>();
+        if (javBusSteps != null) CrawlerSetting.JavBusSteps = ParseSourceFetchSteps(javBusSteps);
 
         // 多来源：启用的来源有序清单（顺序即查询偏好）
         var enabledSources = _configuration.GetSection("Crawler:EnabledSources").Get<List<string>>();
@@ -388,4 +403,53 @@ public static class AppConfig
         var legacy = _configuration["D115:AutomationUserDataDir"];
         if (!string.IsNullOrWhiteSpace(legacy) && string.IsNullOrWhiteSpace(D115Setting.UserDataDir)) D115Setting.UserDataDir = legacy;
     }
+
+    public static bool TryParseSourceFetchStep(string value, out SourceFetchStep step)
+    {
+        step = SourceFetchStep.Fail;
+        var v = (value ?? "").Trim().ToLowerInvariant().Replace("_", "-");
+        if (v.Length == 0) return false;
+        if (v == "direct" || v == "直连") { step = SourceFetchStep.Direct; return true; }
+        if (v == "flaresolverr" || v == "flare" || v == "component" || v == "组件") { step = SourceFetchStep.FlareSolverr; return true; }
+        if (v == "fail" || v == "失败") { step = SourceFetchStep.Fail; return true; }
+        return false;
+    }
+
+    public static SourceFetchStep[] ParseSourceFetchSteps(IEnumerable<string> values)
+    {
+        var result = new List<SourceFetchStep>(3) { SourceFetchStep.Fail, SourceFetchStep.Fail, SourceFetchStep.Fail };
+        if (values != null)
+        {
+            var i = 0;
+            foreach (var raw in values)
+            {
+                if (i >= 3) break;
+                result[i++] = TryParseSourceFetchStep(raw, out var st) ? st : SourceFetchStep.Fail;
+            }
+        }
+        return result.ToArray();
+    }
+
+    public static List<string> SourceFetchStepsToStringList(SourceFetchStep[] steps)
+    {
+        var list = new List<string>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            var st = steps != null && i < steps.Length ? steps[i] : SourceFetchStep.Fail;
+            list.Add(st switch
+            {
+                SourceFetchStep.Direct => "direct",
+                SourceFetchStep.FlareSolverr => "flaresolverr",
+                _ => "fail"
+            });
+        }
+        return list;
+    }
+
+    public static string SourceFetchStepToString(SourceFetchStep step) => step switch
+    {
+        SourceFetchStep.Direct => "direct",
+        SourceFetchStep.FlareSolverr => "flaresolverr",
+        _ => "fail"
+    };
 }

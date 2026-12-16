@@ -6,6 +6,132 @@ namespace JavLibraryCrawler.Services;
 public class EverythingService
 {
     private static string EverythingBaseUrl => CrawlerSetting.EverythingBaseUrl;
+
+    /// <summary>是否使用内置文件系统搜索（服务器本机扫描驱动器约定文件夹，跨平台，不依赖 Everything）。</summary>
+    public static bool UseBuiltin
+    {
+        get
+        {
+            var mode = (CrawlerSetting.EverythingMode ?? "").Trim().ToLowerInvariant();
+            if (mode == "builtin") return true;
+            if (mode == "everything") return false;
+            return string.IsNullOrWhiteSpace(EverythingBaseUrl);
+        }
+    }
+
+    private static readonly object LocalCacheLock = new();
+    private static List<LocalFileEntry> _localCache = new();
+    private static DateTime _localCacheAt = DateTime.MinValue;
+    private static string _localCacheRootsKey = "";
+    private const int LocalCacheTtlSeconds = 600;
+
+    private sealed class LocalFileEntry
+    {
+        public string Name { get; init; } = "";
+        public string Dir { get; init; } = "";
+        public string FullPath { get; init; } = "";
+        public long Size { get; init; }
+    }
+
+    private static List<LocalFileEntry> GetLocalEntries(bool forceRefresh = false)
+    {
+        var roots = CrawlerSetting.LocalScanFolders
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Select(r => r.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var key = string.Join("|", roots);
+        lock (LocalCacheLock)
+        {
+            if (!forceRefresh && _localCacheRootsKey == key && (DateTime.UtcNow - _localCacheAt).TotalSeconds < LocalCacheTtlSeconds)
+                return _localCache;
+            var bag = new System.Collections.Concurrent.ConcurrentBag<LocalFileEntry>();
+            // 并行遍历各驱动器约定目录（SMB/网络盘逐目录延迟高，串行可能 60s+）
+            Parallel.ForEach(roots, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Math.Max(1, roots.Count)) }, root =>
+            {
+                if (!Directory.Exists(root)) return;
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                    {
+                        var ext = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
+                        if (!VideoExtensionList.Contains(ext, StringComparer.OrdinalIgnoreCase)) continue;
+                        // 搜索缓存不逐文件 stat（SMB/网络盘上逐文件 FileInfo.Length 很慢）；命中后按需取大小
+                        bag.Add(new LocalFileEntry
+                        {
+                            Name = Path.GetFileName(file),
+                            Dir = Path.GetDirectoryName(file) ?? root,
+                            FullPath = file,
+                            Size = -1
+                        });
+                    }
+                }
+                catch
+                {
+                    // 单个目录不可读/离线：跳过该目录，继续其它驱动器
+                }
+            });
+            var list = bag.ToList();
+            _localCache = list;
+            _localCacheAt = DateTime.UtcNow;
+            _localCacheRootsKey = key;
+            return list;
+        }
+    }
+
+    /// <summary>内置搜索：扫描各驱动器的约定文件夹并按文件名包含关键字过滤（不区分大小写）。</summary>
+    /// <summary>预热内置搜索缓存（后台调用，避免首个搜索请求等待整盘枚举）。</summary>
+    public static void WarmBuiltinCache() => _ = Task.Run(() =>
+    {
+        try { GetLocalEntries(forceRefresh: false); } catch { }
+    });
+
+    private List<EverythingHit> SearchBuiltin(string query, int maxResults)
+    {
+        var q = query.Trim();
+        var results = new List<EverythingHit>();
+        if (q.Length == 0) return results;
+        var entries = GetLocalEntries();
+        foreach (var e in entries)
+        {
+            if (e.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            long size = e.Size;
+            if (size < 0)
+            {
+                try { size = new FileInfo(e.FullPath).Length; } catch { size = 0; }
+            }
+            results.Add(new EverythingHit
+            {
+                Name = e.Name,
+                Path = e.Dir,
+                Size = size,
+                IsFolder = false
+            });
+            if (results.Count >= maxResults) break;
+        }
+        return results;
+    }
+
+    /// <summary>内置索引扫描：返回所有本地扫描目录下的视频文件（按完整路径去重）。</summary>
+    public List<EverythingLocalFile> ScanBuiltinVideoFiles()
+    {
+        var result = new List<EverythingLocalFile>();
+        foreach (var e in GetLocalEntries(forceRefresh: true))
+        {
+            var dir = e.Dir;
+            var folderName = Path.GetFileName(dir) ?? "";
+            var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
+            result.Add(new EverythingLocalFile
+            {
+                DriveLetter = driveName.Length > 0 ? driveName[0] : '?',
+                FolderName = folderName,
+                FileName = e.Name,
+                FilePath = e.FullPath,
+                FileSize = e.Size
+            });
+        }
+        return result;
+    }
     private readonly HttpClient _httpClient;
     private readonly ILogger<EverythingService> _logger;
 
@@ -27,6 +153,9 @@ public class EverythingService
         "mpg", "mpeg", "ts", "mts", "m2ts", "vob", "ogm", "rmvb",
         "3gp", "3g2", "f4v", "iso", "img"
     };
+
+    public static bool IsVideoExtension(string ext)
+        => !string.IsNullOrWhiteSpace(ext) && VideoExtensionList.Contains(ext.TrimStart('.').ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
 
     public EverythingService(ILogger<EverythingService> logger)
     {
@@ -143,6 +272,7 @@ public class EverythingService
     /// </summary>
     public async Task<bool> IsServiceAvailable()
     {
+        if (UseBuiltin) return true;
         try
         {
             if (string.IsNullOrWhiteSpace(EverythingBaseUrl)) return false;
@@ -161,6 +291,10 @@ public class EverythingService
     /// </summary>
     public async Task<object> GetHealthAsync()
     {
+        if (UseBuiltin)
+        {
+            return new { reachable = true, url = "内置文件系统搜索", mode = "builtin", roots = CrawlerSetting.LocalScanFolders.Count };
+        }
         try
         {
             // 健康检查单独设短超时：Windows 主机关机/不可达时 TCP 连接可能挂 75s+，会拖死整个 Dashboard。
@@ -183,6 +317,10 @@ public class EverythingService
         if (string.IsNullOrWhiteSpace(query))
         {
             return results;
+        }
+        if (UseBuiltin)
+        {
+            return SearchBuiltin(query, maxResults);
         }
 
         var encodedSearch = Uri.EscapeDataString(query);

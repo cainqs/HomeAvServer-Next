@@ -303,7 +303,7 @@ export function AvPlayerPage() {
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) doSearch()
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey) doSearch()
           }}
           placeholder="输入番号前缀（如 VDD），多行/逗号批量查找…"
           className="min-w-[260px] flex-1"
@@ -334,8 +334,8 @@ export function AvPlayerPage() {
         >
           <Filter size={15} /> &gt;500MB
         </Button>
-        <Link to="/drives" className="inline-flex">
-          <Button variant="outline" title="配置扫描目录（驱动器/文件夹）">
+        <Link to="/config" className="inline-flex">
+          <Button variant="outline" title="配置中心（驱动器/文件夹）">
             <Settings size={15} /> 配置
           </Button>
         </Link>

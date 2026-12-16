@@ -4,7 +4,7 @@
 #   1) 未挂载的共享 → 挂到固定路径 ~/mnt/{盘符}
 #   2) 已挂载但已死的（NAS 掉线/重启后留下的死挂载）→ 强制卸载后重挂
 # 凭据自动取自登录用户钥匙串（Finder 同一套），无任何密码文件。
-# 用系统 `mount -t smbfs` 把 //user@<MEDIA_HOST>/{盘符} 挂到 ~/mnt/{盘符}，
+# 用系统 `mount -t smbfs` 把 //<user>@<SMB_SERVER>/{盘符} 挂到 ~/mnt/{盘符}，
 # 路径永不随重挂载漂移。`-o nobrowse` 让这些目录不进 Finder 桌面/侧栏。
 #
 # LaunchAgent plist 用 KeepAlive=true + ThrottleInterval=30：
@@ -17,12 +17,11 @@
 # LaunchDaemon(root) 方案因此不可行，只能 LaunchAgent(gui 域)。
 set -u
 
-NAS="<MEDIA_HOST>"
+NAS="${SMB_SERVER:?请先设置 SMB_SERVER（SMB 服务器地址）}"
 SMB_USER="${SMB_USER:-user}" # 覆盖：SMB_USER=xxx（裸账号；密码取自钥匙串）
-# 2026-12-05 实测：此 NAS 是微软域账号，必须带域 example.com 才能过 SMB 鉴权；
-# 无域裸账号（//user@host）会被 "Authentication error (rc77)" 拒绝。
-SMB_DOMAIN="${SMB_DOMAIN:-example.com}"
-SMB_UPN="${SMB_UPN:-<user>@<domain>}" # 完整 UPN，仅作钥匙串查密码回退
+# 可选：如果 SMB 账号是域账号，需设置 SMB_DOMAIN / SMB_UPN 以通过 SMB 鉴权。
+SMB_DOMAIN="${SMB_DOMAIN:-}"
+SMB_UPN="${SMB_UPN:-}" # 完整 UPN，仅作钥匙串查密码回退
 MNT_DIR="$HOME/mnt"
 CONFIG="$HOME/Server/drives-config.json"
 LOG="/tmp/mount-smb.log"
@@ -128,7 +127,7 @@ for L in $LETTERS; do
   for _ in 1 2 3; do
     errf="/tmp/mount-smb-err-${L}.$$"
     if [ -n "${SMB_PASS:-}" ]; then
-      # 域账号：//<domain>;<user>:密码@NAS/盘（实测必须带域）
+      # 域账号：//<domain>;<user>@<SMB_SERVER>/<share>（如 NAS 要求域）
       mount -t smbfs -o nobrowse "//${SMB_DOMAIN};${SMB_USER}:${SMB_PASS}@${NAS}/${L}" "$mp" 2>"$errf"
     else
       # 无密码可读时回退旧形式（靠钥匙串自动匹配）

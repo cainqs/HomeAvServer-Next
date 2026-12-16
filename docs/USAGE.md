@@ -1,0 +1,231 @@
+# HomeAvServer 使用指南（用户 / AI）
+
+> 目标读者：第一次接触本项目的用户、部署者和 AI 协作代理。本文覆盖「怎么装、怎么配、每个页面做什么、抓取策略怎么选、日常排障」。
+> 更偏运维/开发约束的文档见 [`AGENTS.md`](../AGENTS.md)、[`docs/LAUNCHER.md`](LAUNCHER.md)。
+
+## 1. 项目是什么
+
+HomeAvServer 是自托管的本地 AV 资料库系统，数据只保存在你自己的机器和局域网内：
+
+- 管理存放在本地磁盘 / NAS 上的影片（目录规则：`Keep`、`Fin`、`Renamed`、`RemoveFolder`、`Download` 等约定文件夹）；
+- 提供 Web 门户、在线播放（AvPlayer）、本地播放器拉起（PotPlayer / IINA）、搜索、报表、去重/重命名/清理文件夹/选择保留/补封面/字幕等工具；
+- 可选抓取 JavLibrary / JavBus 的元数据和磁力链接，结果写入 PostgreSQL/Redis；
+- 可选 115 网盘只读浏览/搜索（通过 Chrome 扩展上传登录态）；
+- 可选 Bark 推送、Jellyfin/Infuse 兼容 API、Everything 搜索、显示器输入源切换。
+
+### 运行形态
+
+| 形态 | 说明 |
+|---|---|
+| **HomeAvServerHeadless** | 推荐。跨平台无头服务（macOS / Windows / Linux），一个进程提供门户、管理 API、AvPlayer（`/av` 前缀），Jellyfin 兼容 API 可选独立端口 |
+| **HomeAvServer（WinForms）** | Windows 桌面端；可 local 模式自带后端，也可 remote 模式连接远端 Headless；文件类操作必须在文件所在机器执行 |
+| **HomeAvDesktop** | 桌面 WebView 壳：macOS 用 WKWebView，Windows 用 WebView2，加载同一套 React 门户；含托盘/菜单栏、关闭到托盘/退出、启动本机服务等 |
+| **HomeAvServerLauncher** | 单机启动器：首次运行选择「本机运行服务 / 连接外部服务器」，server 模式自动拉起本机 PostgreSQL、Redis、可选 bark-server 与 Headless 引擎 |
+
+> **重要原则**：文件重命名、删除、移动、清理等操作由**持有文件的引擎进程**执行。分体部署时（例如影片在 Windows、引擎在另一台机器），这些操作必须走 Windows 本机引擎 / WinForms local 模式，不能把远端路径直接交给另一台机器。
+
+## 2. 端口与数据目录
+
+### 统一端口（Next）
+
+- 默认 **3000**：门户 WebUI + 管理 API（`/api/*`）+ AvPlayer（`/av/api/*`、`/av/stream/*`）+ 爬虫 API（`/api/tasks/*`）**共用一个应用端口**。
+- Jellyfin 兼容 API：独立端口，默认 **3400**（在配置中心开启后使用）。
+- 内部/外部可选服务：PostgreSQL（默认 9097）、Redis（默认 9098）、Bark（默认 9096）、FlareSolverr（默认 9099）、Everything HTTP（默认 61010）、115 调试端口（默认 9300，仅旧功能使用）。
+- 启动器托管本机 PostgreSQL/Redis 时会自动选择可用端口并通过环境变量传给引擎，通常无需手工改。
+
+### 数据目录
+
+- macOS：`~/Library/Application Support/HomeAvServer`
+- Windows：`%LOCALAPPDATA%\HomeAvServer`
+- Linux：`~/.local/share/HomeAvServer`
+- 可用 `HOMEAV_DATA_DIR` 覆盖。
+
+目录中常见文件：
+
+```
+<dataDir>/
+  launcher.json                 启动器配置（模式/端口/内置服务）
+  desktop.json                  桌面壳配置（关闭行为、自启动等）
+  config/
+    appsettings.json            引擎基础配置（首次生成，不要提交到仓库）
+    runtime-config.json         配置中心保存的运行时配置
+    drives-config.json          驱动器与挂载路径
+    conventional-folders.json   约定俗成文件夹列表
+  data/postgres, data/redis     本机托管的数据库/缓存数据
+  logs/                         各进程日志
+  uploads/ backups/             上传与备份
+```
+
+## 3. 构建与启动
+
+### 3.1 环境准备
+
+- .NET 10 SDK；
+- Node.js 18+（仅构建前端时需要，运行门户不需要 Node）；
+- PostgreSQL 16 与 Redis（可由启动器托管，或自行提供）；
+- FFmpeg（缩略图/合并/字幕封装）；
+- 可选：FlareSolverr（爬虫组件）、Everything HTTP Server（Windows 本地搜索可选）、Chrome/Edge/Chromium（自建抓取兜底）、115 浏览器（115 只读功能）。
+
+### 3.2 构建
+
+```bash
+# 1) 构建前端并输出到 HomeAvServer/wwwroot/portal
+bash web-ui/build.sh
+
+# 2) 构建 .NET 解决方案（非 Windows 机器构建 WinForms 需要 EnableWindowsTargeting=true）
+dotnet build
+
+# 3) 发布自包含无头引擎（按目标平台替换 RID：osx-arm64 / osx-x64 / win-x64 / linux-x64）
+dotnet publish HomeAvServerHeadless/HomeAvServerHeadless.csproj -c Release -r osx-arm64 --self-contained true -o publish/engine
+
+# 4) 发布启动器
+dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r osx-arm64 --self-contained true -o publish/launcher
+```
+
+> 发布引擎前请先执行 `web-ui/build.sh`；发布目录布局与启动器查找顺序见 [`docs/LAUNCHER.md`](LAUNCHER.md)。
+
+### 3.3 用启动器启动（推荐）
+
+```bash
+# 交互式首次运行：选择本机服务 / 外部服务器
+./HomeAvServerLauncher
+
+# 本机运行服务（自动拉起本机 PostgreSQL / Redis / 引擎）
+./HomeAvServerLauncher --mode server --no-open
+
+# 连接已有服务器
+./HomeAvServerLauncher --mode client --server-url http://<server-ip>:3000
+```
+
+首次启动会生成 `<dataDir>/config/appsettings.json`。引擎默认只监听 `127.0.0.1`；如需局域网访问，修改 `config/appsettings.json` 的 `Host` 并建议设置 `AvPlayer:AuthToken`（门户「配置中心 → 服务与网络」可配置访问令牌，或直接编辑 appsettings）。
+
+浏览器打开 `http://127.0.0.1:<端口>/`，进入门户。数据库为空时可进入侧边栏「初始化向导」上传备份 zip 导入。
+
+### 3.4 桌面 WebView 壳
+
+- macOS：`bash HomeAvDesktop/macOS/build.sh` → `publish/desktop-macos/HomeAvDesktop.app`
+- Windows：`powershell -ExecutionPolicy Bypass -File HomeAvDesktop\windows\build.ps1`
+- 需要把 `HomeAvServerLauncher` 放到 App 同目录或 `launcher/` 子目录，并按 `docs/LAUNCHER.md` 放入 `engine/` 与可选的 `runtime/` 目录。
+- 桌面壳功能：托盘/菜单栏、关闭到托盘或退出、启动/停止/重连本机服务、文件选择/下载、外部浏览器打开链接、`window.homeAvNative` 原生桥。
+
+## 4. 配置中心（`/config`）各区域说明
+
+配置中心保存到 `config/runtime-config.json`（不覆盖 `appsettings.json` 模板）。大部分配置热生效，端口/监听地址等需要重启。
+
+### 服务与网络
+- **应用端口**：门户 + 管理 API + AvPlayer 共用端口；修改后重启生效。
+- **Jellyfin 端口**：Jellyfin 兼容 API 端口。
+- **访问令牌**：留空 = 局域网无鉴权；启用后所有 `/api/*` 需要 `X-Auth-Token` / Bearer / `?token=`（115 扩展也可填同一令牌）。
+
+### 驱动器与文件夹
+- `+ 添加驱动器` / `-` 移除驱动器；每行填写盘符/标识与挂载路径。
+- 每个驱动器读取下方全部约定文件夹，不需要逐个配置子文件夹是否存在；约定文件夹以胶囊形式增删（+ 添加，右上角 × 移除，立即保存）。
+- 默认约定文件夹：`Keep / Fin / Renamed / RemoveFolder / NeedToMerge / OkToUpload / NotFound / Temp / VR / US / Uncensored / Download`。
+
+### 抓取与爬虫
+- **FlareSolverr 组件地址**：例如 `http://127.0.0.1:9099/v1` 或局域网 Docker 实例；留空表示未配置组件。
+- **JavLibrary / JavBus 抓取优先级**：每个来源 3 个下拉，对应优先级 1 → 2 → 3，每个下拉可选：
+  - `直连`：直接用 HTTP 请求抓取；
+  - `FlareSolverr`：调用组件（跳过直连，或作为失败后的下一优先级）；
+  - `失败`：立即停止并判定失败（例如优先级 1 选「失败」则直接失败，不再执行 2/3）。
+  - 默认不配置 = `直连 → 失败 → 失败`（只直连，失败即失败）。
+  - 示例：JavLibrary `FlareSolverr → 失败 → 失败`；JavBus `直连 → FlareSolverr → 失败`。
+- **磁力站点**：当前固定为 `sukebei.nyaa.si`（只读展示）；磁力搜索并发与间隔可调。
+- **定时抓取**：启用/停用、北京时间抓取小时点（默认 6, 18）。
+- 自建浏览器配置已从配置中心移除；爬虫失败时请结合任务日志排查。
+
+### Bark 推送
+- 服务器地址：随包 bark-server（启动器托管时默认 `http://127.0.0.1:9096`）、公共 `https://api.day.app` 或自建地址；
+- 设备 key 多目标（如 `device1`、`device2`），默认目标可选；密码类输入框支持眼睛切换明文/密文；
+- 仪表盘可测试发送；爬虫开始/完成会推送。
+
+### Jellyfin
+- 启用后提供 Jellyfin/Infuse 兼容 API（独立端口），可配置用户名/密码/库名/目录。
+
+### 搜索与文件索引
+- **搜索方式**：
+  - `内置文件系统搜索（跨平台，推荐）`：服务端直接扫描「驱动器与文件夹」配置的全部约定文件夹，不依赖 Everything；
+  - `Everything HTTP（Windows 可选）`：连接 Windows 上运行的 Everything HTTP Server。
+- 忽略前缀：扫描/搜索时忽略的目录前缀。
+
+### 桌面应用（仅桌面壳中显示）
+- 运行模式（本机服务 / 连接外部服务器）、外部服务器地址、应用端口；
+- 关闭行为（最小化到托盘/菜单栏 vs 彻底退出）、启动时最小化、打开 App 自动启动本机服务、退出时停止本机服务；
+- 启动/停止/重启本机服务、打开日志目录、退出。
+
+## 5. 门户页面功能速览
+
+侧边栏顺序：
+
+1. **仪表盘**：Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；连接数；115 会话；文件搜索等。
+2. **清理文件夹**：统计/移动 `RemoveFolder` 中的视频（≥ 阈值，默认 0.5GB）。
+3. **批量重命名**：按规则/数据库匹配批量重命名影片文件。
+4. **手动重命名**：按番号/标题搜索并手动确认重命名。
+5. **去重（含全局）**：可选择文件夹扫描或勾选「全部（所有驱动器）」执行全局去重；清理完成后自动重新扫描最新结果。
+6. **选择保留**：勾选要删除的卡片，或勾选「保留所选（删除其余）」反向操作；删除前有应用内确认框。
+7. **最近播放**：播放历史表格，可删除记录/本地文件、批量操作。
+8. **播放**：影片列表、封面刷新、本地播放/播放器拉起。
+9. **数据库**：影片元数据搜索与查看。
+10. **报表**：本地库报表与 115 报表（只读 Redis 索引 + DB 元数据）。
+11. **115下载**（只读）：115 会话状态、网盘浏览/搜索、离线任务列表（只读）、下载直链；**不提供添加 115 离线任务**。
+12. **字幕生成**：调用本机 ffmpeg/WhisperJAV/Ollama 链路生成中文字幕（可选外部依赖）。
+13. **补封面**：为 `keep/fin` 下缺封面视频从 DB 或 JavLibrary/JavBus 查封面下载为同名 `.jpg`。
+14. **显示器切换**：LG/DDC 输入源切换（macOS + `m1ddc`）；顺序 HDMI1 / HDMI2 / DP / Type-C。
+--- 分割线 ---
+15. **配置中心**（`/config`）
+16. **初始化向导**（`/setup`）：查看数据库状态，空库/覆盖导入备份 zip。
+17. **备份恢复**（`/backup`）：立即备份（可选文件夹）与从备份 zip 文件恢复。
+
+顶部导航还包含 **AvPlayer**（`/avplayer`）与 **抓取任务**（`/crawler/tasks`，任务列表 → 详情页查看磁力、复制选中、删除任务）。
+
+## 6. 备份与恢复
+
+- 数据库备份格式：zip（`backup.sql` + `manifest.json`），由 `DbBackupService` 导出全部 public 表。
+- 默认输出目录：OneDrive/Backups/HomeAvServer（无 OneDrive 回退 `~/HomeAvServer/Backups`），保留最近 8 份；可用环境变量 `HOMEAV_BACKUP_DIR` 覆盖。
+- 门户「备份恢复」：
+  - **立即备份**：弹出文件夹选择框，选择本次输出目录后生成备份；
+  - **从备份文件恢复**：选择 zip 上传恢复；当前库已有数据时会弹应用内确认覆盖。
+- 命令行：`HomeAvServerHeadless --db-backup` / `--db-restore <zip> [--replace]`。
+
+## 7. 115 网盘（只读）与 Chrome 扩展
+
+- 本版本已移除「添加 115 离线下载任务」功能，只保留读取：网盘列表、搜索、离线任务列表、下载直链。
+- 登录态来源：Chrome 扩展 `extensions/115-session-uploader` 读取 115 Cookie 定时上传到 `/api/d115/session`，或手动粘贴保存。
+- 安装：打开门户「115下载」页，下载 zip 或点击「准备本地文件夹」，Chrome 打开 `chrome://extensions/` 开启开发者模式，选择「加载已解压的扩展程序」；扩展选项里的默认服务器地址会跟随下载/准备时的服务地址与端口。
+- 登录态过期时页面会提示「登录超时」；重新在 Chrome 登录 115 并触发扩展上传即可。
+
+## 8. 抓取策略说明与常见问题
+
+### 8.1 FlareSolverr 组件
+
+- 可选依赖，通过 HTTP 协议 `POST /v1`（`request.get`）调用；可用官方 Docker 镜像运行在本机或局域网机器，Next 端只需配置地址。
+- Next 客户端（Windows/Mac）都通过同一配置中心填写地址；留空时涉及组件的优先级会失败。
+- FlareSolverr 客户端支持持久化 session：首次解完 Cloudflare 后复用浏览器 Cookie，避免每个详情页重复挑战。
+- 常见问题：
+  - `Connection refused`：地址填错或组件未启动；
+  - 挑战超时：组件所在机器网络/出口被 Cloudflare 限制，可重试或更换出口；
+  - 多个请求并发过载：FlareSolverr 浏览器较重，避免同时发起大量请求。
+
+### 8.2 JavLibrary / JavBus 抓取失败排查
+
+- 先看「抓取任务」详情日志/仪表盘状态，确认失败发生在哪一优先级。
+- **JavLibrary**：直连经常被 Cloudflare 403；配置 `直连 → FlareSolverr → 失败` 或 `FlareSolverr → 失败 → 失败`。直连已强制 IPv4（IPv6 可能不可达）。
+- **JavBus**：站点可能返回 `driver-verify` 年龄/人机验证页；服务端已识别该页面并让任务明确失败而不是空完成。直连使用现代桌面 Chrome 请求头（UA + Sec-Fetch/sec-ch-ua）与 IPv4。
+- 任务日志显示 0 视频但状态 completed 属于旧逻辑，新版本所有页都失败会标记 `failed` 并写明原因。
+
+### 8.3 其他常见问题
+
+- **PostgreSQL 启动失败（locale/multithreaded）**：确认系统 locale 环境变量（`LC_ALL` / `LANG`）为有效值后重启启动器。
+- **配置文件优先级**：`runtime-config.json`（配置中心写入）覆盖 `appsettings.json`；端口/监听地址修改后需要重启服务。
+- **任务无法删除/停止无反应**：桌面壳内已使用应用内确认弹窗（不依赖原生 `window.confirm`）；如仍无效，查看后台日志或在 API 层检查。
+- **端口冲突**：修改配置中心应用端口，或检查是否有旧实例占用端口。
+- **局域网访问**：修改 `config/appsettings.json` 中 Host 为 `0.0.0.0`，并设置访问令牌避免未授权访问。
+
+## 9. 给 AI / 开发者的阅读与修改顺序
+
+1. 先读 [`AGENTS.md`](../AGENTS.md)（架构与外部组件）、[`CLAUDE.md`](../CLAUDE.md)（代码约束）和本文件；
+2. 后端共享源码：`HomeAvServer/AvPlayer/*.cs` 通过 csproj `Link` 同时编进 WinForms 与 Headless，双端必须一致；
+3. `Managers/` 为静态 + async、无 DI 的业务层；所有项目禁用 nullable reference types；
+4. 前端在 `web-ui/`，修改后执行 `bash web-ui/build.sh` 更新 `HomeAvServer/wwwroot/portal`；
+5. 架构/组件/端口/配置/Redis key/DB 表/定时任务变更时同步更新 `AGENTS.md` 与 `docs/USAGE.md` / `docs/LAUNCHER.md`；
+6. 不要提交任何真实配置、密码、token、Bark device_key、内网 IP 或本机绝对路径；模板只使用空值或 `<placeholder>`。

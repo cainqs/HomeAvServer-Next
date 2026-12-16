@@ -117,6 +117,10 @@ public class AvFileSyncService : BackgroundService
         var prev = await _index.GetMetaAsync(AvFileSources.Everything);
         try
         {
+            if (EverythingService.UseBuiltin)
+            {
+                return await RunBuiltinLocalScanAsync(reason, prev, sw, ct);
+            }
             var baseUrl = CrawlerSetting.EverythingBaseUrl;
             if (string.IsNullOrWhiteSpace(baseUrl))
             {
@@ -242,6 +246,110 @@ public class AvFileSyncService : BackgroundService
         finally
         {
             _everythingLock.Release();
+        }
+    }
+
+    /// <summary>内置文件系统索引扫描（跨平台，不依赖 Everything）：扫描驱动器配置的全部约定俗成文件夹。</summary>
+    private async Task<ScanOutcome> RunBuiltinLocalScanAsync(string reason, AvFileSyncMeta prev, Stopwatch sw, CancellationToken ct)
+    {
+        try
+        {
+            var roots = CrawlerSetting.LocalScanFolders.Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
+            if (roots.Count == 0)
+            {
+                var msg = "内置搜索未配置扫描目录（驱动器配置为空）";
+                await SaveFailureMetaAsync(AvFileSources.Everything, prev, msg, sw.ElapsedMilliseconds);
+                _logger.LogWarning("内置本地扫描跳过（{Reason}）：{Message}，保留 Redis 旧数据", reason, msg);
+                return new ScanOutcome { Source = AvFileSources.Everything, Skipped = true, Message = msg, DurationMs = sw.ElapsedMilliseconds };
+            }
+            var scanned = await Task.Run(() =>
+            {
+                var dict = new Dictionary<string, AvFileEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var root in roots)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!Directory.Exists(root)) continue;
+                    try
+                    {
+                        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var ext = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
+                            if (!EverythingService.IsVideoExtension(ext)) continue;
+                            var name = Path.GetFileName(file);
+                            if (string.IsNullOrEmpty(name)) continue;
+                            long size = 0;
+                            try { size = new FileInfo(file).Length; } catch { }
+                            var dir = Path.GetDirectoryName(file) ?? root;
+                            var folderName = Path.GetFileName(dir) ?? "";
+                            var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
+                            dict[file] = new AvFileEntry
+                            {
+                                Code = AvFileCode.ExtractCode(name),
+                                FileName = name,
+                                FileSize = size,
+                                Source = AvFileSources.Everything,
+                                Path = file,
+                                Id = file,
+                                DriveLetter = driveName.Length > 0 ? driveName.Substring(0, 1) : "",
+                                FolderName = folderName
+                            };
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "内置本地扫描跳过目录 {Root}", root);
+                    }
+                }
+                return dict;
+            }, ct);
+
+            if (scanned.Count == 0 && prev != null && prev.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"内置本地扫描结果为 0 条（之前有 {prev.Count} 条），疑似驱动器未挂载/目录不可读，已放弃本次更新并保留 Redis 旧数据");
+            }
+
+            var applied = await _index.ApplyScanResultAsync(AvFileSources.Everything, scanned, ct);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var meta = new AvFileSyncMeta
+            {
+                Source = AvFileSources.Everything,
+                LastAttemptAt = now,
+                LastSuccessAt = now,
+                Ok = true,
+                Count = scanned.Count,
+                WithCode = scanned.Values.Count(e => e.Code.Length > 0),
+                Added = applied.Added,
+                Updated = applied.Updated,
+                Removed = applied.Removed,
+                Unchanged = applied.Unchanged,
+                DurationMs = sw.ElapsedMilliseconds,
+                Error = null
+            };
+            await _index.UpdateMetaAsync(meta);
+            _logger.LogInformation(
+                "内置本地扫描完成（{Reason}）：共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，耗时 {Ms}ms",
+                reason, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, meta.DurationMs);
+            return new ScanOutcome
+            {
+                Source = AvFileSources.Everything,
+                Success = true,
+                Message = "内置本地扫描完成",
+                Scanned = applied.Scanned,
+                Added = applied.Added,
+                Updated = applied.Updated,
+                Removed = applied.Removed,
+                Unchanged = applied.Unchanged,
+                DurationMs = meta.DurationMs
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            await SaveFailureMetaAsync(AvFileSources.Everything, prev, ex.Message, sw.ElapsedMilliseconds);
+            _logger.LogWarning(ex, "内置本地扫描失败（{Reason}），保留 Redis 旧数据", reason);
+            return new ScanOutcome { Source = AvFileSources.Everything, Success = false, Message = ex.Message, DurationMs = sw.ElapsedMilliseconds };
         }
     }
 

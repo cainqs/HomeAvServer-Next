@@ -90,6 +90,7 @@ public class CrawlService
         var videosUpdated = 0;
         var videosWithMagnets = 0;
         var totalMagnets = 0;
+        var pageErrors = new List<string>();
 
         _logger.LogInformation("Started {Source} crawl task: {TaskName}, pages: {Pages}", seed.SourceKey, taskName, pages);
         CrawlTaskLog.Add(taskId, $"开始 {seed.SourceKey} 爬取任务，共 {pages} 页（将对其余来源互查）");
@@ -124,7 +125,7 @@ public class CrawlService
                     var pageVideos = result.Videos.Where(v => !string.IsNullOrEmpty(v.Code)).ToList();
                     if (pageVideos.Count > 0)
                     {
-                        var pageConcurrency = Math.Max(1, CrawlerSetting.ScraplingWorkers);
+                        var pageConcurrency = Math.Max(1, CrawlerSetting.BuiltinBrowserConcurrency);
                         var magnetConcurrency = Math.Max(1, CrawlerSetting.MagnetSearchConcurrency);
                         var magnetDelayMs = Math.Max(0, CrawlerSetting.MagnetSearchDelayMs);
                         using var pageCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -227,8 +228,33 @@ public class CrawlService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Error crawling {Source} page {Page}", seed.SourceKey, page);
+                    _logger.LogWarning(ex, "Error crawling {Source} page {Page}: {Message}", seed.SourceKey, page, ex.Message);
+                    var pageError = $"第 {page}/{pages} 页抓取失败：{ex.Message}";
+                    pageErrors.Add(pageError);
+                    CrawlTaskLog.Add(taskId, pageError);
                 }
+            }
+
+            if (videosUpdated == 0 && pageErrors.Count > 0)
+            {
+                var durationFailed = DateTime.Now - startTime;
+                var reason = string.Join("；", pageErrors.Distinct());
+                await _databaseService.EndCrawlTask(taskId, "failed");
+                _logger.LogWarning("Crawl task failed ({Source}): {Reason}", seed.SourceKey, reason);
+                CrawlTaskLog.Add(taskId, $"任务失败：所有页均未抓到视频（{reason}），耗时 {durationFailed.TotalMinutes:F1} 分钟");
+                await _barkPushService.PushCrawlCompleted(durationFailed, 0, 0, 0);
+                return new CrawlResult
+                {
+                    TaskId = taskId,
+                    TaskName = taskName,
+                    Source = seed.SourceKey,
+                    Pages = pages,
+                    VideosUpdated = 0,
+                    VideosWithMagnets = 0,
+                    TotalMagnets = 0,
+                    Duration = durationFailed,
+                    Status = "failed"
+                };
             }
 
             var duration = DateTime.Now - startTime;

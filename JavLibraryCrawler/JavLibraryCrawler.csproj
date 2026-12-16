@@ -37,13 +37,5 @@
     <Folder Include="wwwroot\" />
   </ItemGroup>
 
-  <ItemGroup>
-    <!-- Scrapling 常驻抓取服务（Python）随发布输出携带，首次部署由 ScraplingService 自动装依赖。
-         .venv / .installed / __pycache__ 是本机 bootstrap 在源码目录生成的运行时产物，不得打包 -->
-    <Content Include="ScraplingFetcher\**"
-             Exclude="ScraplingFetcher\.venv\**;ScraplingFetcher\**\__pycache__\**;ScraplingFetcher\.installed"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
-  </ItemGroup>
 
 </Project>

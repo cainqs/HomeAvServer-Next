@@ -5,7 +5,6 @@ import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
-import { Select } from '../components/ui/select'
 import { formatSize } from '../lib/utils'
 
 interface RedisHealth {
@@ -52,9 +51,10 @@ interface DashboardStatus {
   redis: RedisHealth
   db: DbHealth
   bark: BarkHealth
-  flaresolverr: ReachableHealth
-  scrapling?: ReachableHealth
-  fetchMode?: string
+  javlibrary?: { steps?: string[] }
+  javbus?: { steps?: string[] }
+  flareSolverrUrl?: string
+  flareSolverr?: { configured?: boolean; reachable?: boolean; url?: string; status?: number; error?: string }
   everything?: ReachableHealth
   services: ServiceItem[]
 }
@@ -101,6 +101,7 @@ function Row({ label, value }: { label: string; value?: React.ReactNode }) {
   )
 }
 
+
 export function DashboardPage() {
   const [status, setStatus] = useState<DashboardStatus | null>(null)
   const [connections, setConnections] = useState<Connections | null>(null)
@@ -116,9 +117,6 @@ export function DashboardPage() {
   const [evSearching, setEvSearching] = useState(false)
   const [evSearched, setEvSearched] = useState(false)
   const [evError, setEvError] = useState('')
-  const [fetchMode, setFetchMode] = useState('flareSolverr')
-  const [savingMode, setSavingMode] = useState(false)
-  const [modeResult, setModeResult] = useState('')
   const [d115, setD115] = useState<D115Session>({ cookie: '', userAgent: '', updatedAt: null })
   const [d115Msg, setD115Msg] = useState('')
 
@@ -133,7 +131,6 @@ export function DashboardPage() {
       setStatus(s)
       setConnections(c)
       setLastUpdate(new Date().toLocaleTimeString())
-      setFetchMode(s.fetchMode ?? 'flareSolverr')
       // Bark 发送目标：默认选中 defaultKey（device1）；切换刷新时保留仍然有效的已选目标
       const availableTargets = s.bark?.targets ?? []
       const defaultTarget = s.bark?.defaultKey || availableTargets[0] || ''
@@ -218,20 +215,6 @@ export function DashboardPage() {
       setEvError((e as Error).message)
     } finally {
       setEvSearching(false)
-    }
-  }
-
-  async function saveFetchMode() {
-    setSavingMode(true)
-    setModeResult('')
-    try {
-      await post('/api/fetcher-config', { fetchMode })
-      setModeResult('已保存，立即生效')
-      await load()
-    } catch (e) {
-      setModeResult(`保存失败：${(e as Error).message}`)
-    } finally {
-      setSavingMode(false)
     }
   }
 
@@ -343,7 +326,7 @@ export function DashboardPage() {
                       <span className="text-xs text-[var(--text-muted)]">发送给（单选 / 多选）</span>
                       <button
                         type="button"
-                        className="text-xs text-[var(--accent)] hover:underline"
+                        className="text-xs text-sky-400 hover:text-sky-300 hover:underline"
                         onClick={toggleAllBarkTargets}
                       >
                         {barkTargets.length >= (status.bark.targets?.length ?? 0) ? '仅默认' : '全选'}
@@ -378,7 +361,7 @@ export function DashboardPage() {
                   <Input
                     value={barkMsg}
                     onChange={(e) => setBarkMsg(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && sendBark()}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) sendBark() }}
                     placeholder="输入要发送的消息…"
                   />
                   <Button
@@ -403,51 +386,15 @@ export function DashboardPage() {
                 <CardTitle className="flex items-center gap-2">
                   <ShieldCheck size={16} /> 抓取方式
                 </CardTitle>
-                <Badge>{fetchMode === 'scrapling' ? 'Scrapling' : 'FlareSolverr'}</Badge>
+                <StatusDot ok={!!status.flareSolverr?.reachable} />
               </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex gap-2">
-                  <Select value={fetchMode} onChange={(e) => setFetchMode(e.target.value)}>
-                    <option value="flareSolverr">FlareSolverr（Docker 浏览器）</option>
-                    <option value="scrapling">Scrapling（无头浏览器）</option>
-                  </Select>
-                  <Button
-                    size="md"
-                    onClick={saveFetchMode}
-                    disabled={savingMode || fetchMode === status.fetchMode}
-                  >
-                    {savingMode ? '保存中…' : '保存'}
-                  </Button>
-                </div>
-                {modeResult && <p className="text-xs text-[var(--text-muted)]">{modeResult}</p>}
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-3 text-sm">
-                    <span className="flex items-center gap-2 text-[var(--text-muted)]">
-                      <StatusDot ok={status.flaresolverr.reachable} /> FlareSolverr
-                    </span>
-                    <span className="min-w-0 break-all font-medium text-[var(--text)]">
-                      {status.flaresolverr.reachable ? '可达' : '不可达'}
-                    </span>
-                  </div>
-                  <Row label="地址" value={status.flaresolverr.url} />
-                  {status.flaresolverr.error && (
-                    <p className="text-xs text-[var(--danger)]">{status.flaresolverr.error}</p>
-                  )}
-
-                  <div className="flex items-center justify-between gap-3 text-sm">
-                    <span className="flex items-center gap-2 text-[var(--text-muted)]">
-                      <StatusDot ok={status.scrapling?.reachable ?? false} /> Scrapling
-                    </span>
-                    <span className="min-w-0 break-all font-medium text-[var(--text)]">
-                      {status.scrapling?.reachable ? '可达' : '不可达'}
-                    </span>
-                  </div>
-                  <Row label="地址" value={status.scrapling?.url} />
-                  {status.scrapling && !status.scrapling.reachable && status.scrapling.error && (
-                    <p className="text-xs text-[var(--danger)]">{status.scrapling.error}</p>
-                  )}
-                </div>
+              <CardContent className="space-y-1.5">
+                <Row
+                  label="FlareSolverr"
+                  value={!status.flareSolverr?.configured ? '未配置' : status.flareSolverr.reachable ? `可达${status.flareSolverr.status ? ` (HTTP ${status.flareSolverr.status})` : ''}` : '不可达'}
+                />
+                <Row label="地址" value={status.flareSolverr?.url} />
+                {status.flareSolverr?.error && <p className="text-xs text-[var(--danger)]">{status.flareSolverr.error}</p>}
               </CardContent>
             </Card>
           </div>
@@ -471,7 +418,7 @@ export function DashboardPage() {
               />
               {!d115.cookie && (
                 <p className="text-xs text-[var(--text-muted)]">
-                  当前为空：未获取或已过期。（Windows 端「115 会话保鲜」每 30 分钟刷新一次；也可手动填写下方保存。）
+                  当前为空：未获取或已过期。（推荐在「115 网盘」页安装 Chrome 扩展自动上传；也可手动填写下方保存。）
                 </p>
               )}
               <div className="space-y-1">
@@ -511,7 +458,7 @@ export function DashboardPage() {
           <Card className="mt-4">
             <CardHeader className="flex flex-row items-center justify-between">
               <CardTitle className="flex items-center gap-2">
-                <Search size={16} /> Everything 搜索
+                <Search size={16} /> 文件搜索
               </CardTitle>
               <StatusDot ok={status.everything?.reachable ?? false} />
             </CardHeader>
@@ -521,8 +468,8 @@ export function DashboardPage() {
                 <Input
                   value={evQuery}
                   onChange={(e) => setEvQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && searchEverything()}
-                  placeholder="输入番号或文件名，如 GYAN-022…"
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) searchEverything() }}
+                  placeholder="输入番号或文件名关键词，如 GYAN-022…"
                 />
                 <Button size="md" onClick={searchEverything} disabled={evSearching || !evQuery.trim()}>
                   <Search size={14} />

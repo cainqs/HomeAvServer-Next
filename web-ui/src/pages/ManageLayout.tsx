@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { cn } from '../lib/utils'
 import { pages } from '../pages'
@@ -15,21 +16,23 @@ export function ManageLayout() {
         <div className="mx-5 mb-3 border-t border-[var(--border)]" />
         <nav className="flex-1 overflow-y-auto px-3 pb-4">
           {pages.map((p) => (
-            <NavLink
-              key={p.path}
-              to={p.path}
-              className={({ isActive }) =>
-                cn(
-                  'mb-0.5 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-all duration-150',
-                  isActive
-                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
-                )
-              }
-            >
-              <span className="shrink-0">{p.icon}</span>
-              <span>{p.title}</span>
-            </NavLink>
+            <Fragment key={p.path}>
+              {p.dividerBefore && <div className="mx-2 my-3 border-t border-[var(--border)]" />}
+              <NavLink
+                to={p.path}
+                className={({ isActive }) =>
+                  cn(
+                    'mb-0.5 flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-all duration-150',
+                    isActive
+                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+                  )
+                }
+              >
+                <span className="shrink-0">{p.icon}</span>
+                <span>{p.title}</span>
+              </NavLink>
+            </Fragment>
           ))}
         </nav>
         <div className="px-5 pb-4 text-[11px] text-[var(--text-muted)]/70">HomeAvServer · 自托管管理台</div>

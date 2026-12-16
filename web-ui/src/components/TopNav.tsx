@@ -3,7 +3,7 @@ import { Bug, Clapperboard, LayoutGrid } from 'lucide-react'
 import { cn } from '../lib/utils'
 
 const links = [
-  { to: '/drives', label: '管理', icon: <LayoutGrid size={16} />, section: 'manage' },
+  { to: '/config', label: '管理', icon: <LayoutGrid size={16} />, section: 'manage' },
   { to: '/avplayer', label: 'AvPlayer', icon: <Clapperboard size={16} />, section: 'avplayer' },
   { to: '/crawler', label: '爬虫', icon: <Bug size={16} />, section: 'crawler' },
 ] as const

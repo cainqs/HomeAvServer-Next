@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace JavLibraryCrawler;
 
 /// <summary>
-/// 抓取方式（FlareSolverr ↔ Scrapling）的运行时持久化层。
+/// 抓取方式（Builtin，兼容读取旧 fetcher-config.json）的运行时持久化层。
 /// 持久化到二进制旁的 fetcher-config.json；由它覆盖 appsettings 的 Crawler:FetchMode 默认值，
 /// 管理页面（仪表盘「抓取方式」卡片）通过 /api/fetcher-config 读写。
 /// 仿 Managers/Settings/DriveConfigStore.cs 模式（运行时配置不进代码库）。

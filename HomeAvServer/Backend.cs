@@ -250,10 +250,6 @@ public static class Backend
         return D115Parse<D115SearchDto>(await D115GetRawAsync($"/api/d115/search?kw={Uri.EscapeDataString(kw.Trim())}&limit={limit}"));
     }
 
-    /// <summary>批量推进磁力/HTTP 链接到 115 离线任务（引擎机 CDP 生成签名）。</summary>
-    public static async Task<D115OfflineDto> AddD115OfflineAsync(IEnumerable<string> urls)
-        => D115Parse<D115OfflineDto>(await D115PostRawAsync("/api/d115/offline", new { urls = urls?.ToList() ?? new List<string>() }));
-
     /// <summary>列出 115 离线（云下载）任务。</summary>
     public static async Task<D115OfflineTasksDto> GetD115OfflineTasksAsync(string cid = "0", int limit = 100)
         => D115Parse<D115OfflineTasksDto>(await D115GetRawAsync($"/api/d115/offline-tasks?cid={Uri.EscapeDataString(cid)}&limit={limit}"));
@@ -303,13 +299,6 @@ public static class Backend
         public string SizeText { get; set; } = "";
         public string Path { get; set; } = "";
         public string PickCode { get; set; } = "";
-    }
-
-    public sealed class D115OfflineDto
-    {
-        public bool Ok { get; set; }
-        public string Msg { get; set; } = "";
-        public int Count { get; set; }
     }
 
     public sealed class D115OfflineTasksDto

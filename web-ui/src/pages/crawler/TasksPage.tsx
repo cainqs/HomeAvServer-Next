@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { RefreshCw, ScrollText, Square, Trash2, X } from 'lucide-react'
 import { get, post } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
 import { Spinner } from '../../components/ui/spinner'
 import { Pill } from '../../components/ui/pill'
+import { confirmDialog } from '../../lib/confirm'
 
 interface TaskListItem {
   id: number
@@ -34,6 +36,7 @@ function fmtTime(s: string | null): string {
 }
 
 export function TasksPage() {
+  const navigate = useNavigate()
   const [tasks, setTasks] = useState<TaskListItem[]>([])
   const [page, setPage] = useState(1)
   const [totalCount, setTotalCount] = useState(0)
@@ -76,7 +79,7 @@ export function TasksPage() {
   }, [load])
 
   async function removeTask(id: number) {
-    if (!window.confirm(`确认删除任务 #${id}？`)) return
+    if (!await confirmDialog(`确认删除任务 #${id}？`)) return
     setDeleting(id)
     try {
       await post(`/api/tasks/${id}/delete`)
@@ -89,7 +92,7 @@ export function TasksPage() {
   }
 
   async function stopTask(id: number) {
-    if (!window.confirm(`停止任务 #${id}？已抓取的部分会保留在 DB。`)) return
+    if (!await confirmDialog(`停止任务 #${id}？已抓取的部分会保留在 DB。`)) return
     setStopping(id)
     try {
       await post(`/api/tasks/${id}/stop`, {})
@@ -159,7 +162,7 @@ export function TasksPage() {
 
   async function removeSelected() {
     if (selected.size === 0) return
-    if (!window.confirm(`确认删除选中的 ${selected.size} 个任务？`)) return
+    if (!await confirmDialog(`确认删除选中的 ${selected.size} 个任务？`)) return
     setBatchDeleting(true)
     try {
       await post('/api/tasks/batch-delete', { ids: [...selected] })
@@ -215,7 +218,7 @@ export function TasksPage() {
               <Card
                 key={t.id}
                 className="flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:border-[var(--accent)]"
-                onClick={() => window.open(`/crawler/tasks/${t.id}`, '_blank', 'noopener,noreferrer')}
+                onClick={() => navigate(`/crawler/tasks/${t.id}`)}
               >
                 <input
                   type="checkbox"

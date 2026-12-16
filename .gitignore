@@ -357,9 +357,6 @@ fetcher-config.json
 api-config.json
 *.local
 *.local.json
-# Scrapling 抓取服务运行时产物（首次部署自动生成）
-JavLibraryCrawler/ScraplingFetcher/.venv/
-JavLibraryCrawler/ScraplingFetcher/.installed
 # Windows 端 PotPlayer 启动器运行时路径（由 install-potplayer-scheme.ps1 生成）
 scripts/windows/potplayer.path
 .env
@@ -371,13 +368,27 @@ scripts/windows/potplayer.path
 
 # ---- New repo hygiene ----
 .idea/
-JavLibraryScrapling/data/
 *.pyc
 __pycache__/
-HomeAvMacOS/.build/
 
 # Local test data
 .tmp-*/
 
 # TS incremental build info
+*.tsbuildinfo
+
+# HomeAvServer-Next: bundled external binaries & runtime browser profile
+runtime/bark-server/
+browser-profile/
+
+# HomeAvDesktop Swift build cache
+HomeAvDesktop/macOS/.build/
+
+# ---- HomeAvServer-Next: local runtime configs & generated files ----
+runtime-config.json
+conventional-folders.json
+launcher.json
+desktop.json
+appsettings.local.json
+web-ui/dist/
 *.tsbuildinfo

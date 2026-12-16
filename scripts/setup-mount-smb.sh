@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup-mount-smb.sh — 根治「重挂载变盘符」：把共享从 Finder 的 /Volumes/<MEDIA_HOST>-{N}
+# setup-mount-smb.sh — 根治「重挂载变盘符」：把共享从 Finder 的 /Volumes/<SMB_SERVER>-{N}
 # 换成挂到固定路径 ~/mnt/{盘符} 的真实挂载点。
 #
 # 关键设计：挂载必须用【登录用户】身份跑 —— 系统 `mount -t smbfs` 自动从该用户的登录钥匙串
@@ -9,7 +9,7 @@
 #   - 实际挂载用 sudo -u <用户> 以登录用户身份执行
 #   - 开机自愈用 ~/Library/LaunchAgents（gui 域、用户身份）而非 /Library/LaunchDaemons
 #
-# 流程：① 卸载 /Volumes/<MEDIA_HOST>-* 与 ~/mnt/* 旧挂载
+# 流程：① 卸载 /Volumes/<SMB_SERVER>-* 与 ~/mnt/* 旧挂载
 #       ② ~/mnt/{盘符} 换成用户属主的真实目录（去掉符号链接）
 #       ③ 装 mount-smb.sh + LaunchAgent（KeepAlive=true：常驻掉线看门狗，每 30s 体检）
 #       ④ 加载 LaunchAgent 并轮询等待挂载（首次有钥匙串弹窗，点「允许」）
@@ -18,8 +18,8 @@
 # 用法：sudo -E bash scripts/setup-mount-smb.sh
 set -euo pipefail
 
-NAS="<MEDIA_HOST>"
-SMB_USER="${SMB_USER:-user}" # 覆盖：SMB_USER=<user>@<domain>（需对应钥匙串条目）
+NAS="${SMB_SERVER:?请先设置 SMB_SERVER（SMB 服务器地址）}"
+SMB_USER="${SMB_USER:-user}" # 覆盖：SMB_USER=<username>（需对应钥匙串条目）
 if [ -n "${SUDO_USER:-}" ]; then
   USER_NAME="$SUDO_USER"
   HOME="$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
@@ -41,8 +41,8 @@ echo "登录名   : ${SMB_USER}（凭据取自登录用户 ${USER_NAME} 的钥�
 echo "挂载身份 : ${USER_NAME}（uid ${USER_UID}）"
 
 # ---- 1) 卸载旧的 /Volumes Finder 挂载 + ~/mnt 残留挂载 ----
-echo "== ① 卸载 /Volumes/<MEDIA_HOST>-* 与 ~/mnt/* 旧挂载 =="
-for d in /Volumes/<MEDIA_HOST>*; do
+echo "== ① 卸载 /Volumes/<SMB_SERVER>-* 与 ~/mnt/* 旧挂载 =="
+for d in /Volumes/"${NAS}"*; do
   [ -d "$d" ] || continue
   sudo umount "$d" 2>/dev/null || true
   sudo rmdir "$d" 2>/dev/null || true

@@ -13,6 +13,7 @@ using Newtonsoft.Json;
 using Npgsql;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net.Http;
 
 namespace HomeAvServer.AvPlayer;
@@ -217,12 +218,11 @@ public class ManagementApi
         })
         .WithOpenApi()
         .WithName("SetMonitorInput")
-        .WithSummary("切换显示器输入源（显示器）")
+        .WithSummary("切换显示器输入源（DDC/CI）")
         .WithDescription("POST JSON body {\"source\":\"hdmi1|hdmi2|dp|typec\"}；本机须为 macOS 且装有 m1ddc，显示器接本机。别名：windows/win→hdmi1，mac/m→typec。source 无对应编码或环境不满足时返回 4xx/5xx。");
 
         // ── 测试功能：115 网盘（驱动本机运行中的 115Chrome）──
         // GET /api/d115/files?cid=0&limit=50   列出网盘文件（返回 115 原始 JSON）
-        // POST /api/d115/offline { url, wpPathId? }  用磁力/HTTP 链接发起离线下载任务
         app.MapGet("/api/d115/files", async (string? cid, int? limit) =>
         {
             try
@@ -234,28 +234,8 @@ public class ManagementApi
         })
         .WithOpenApi()
         .WithName("ListD115Files")
-        .WithSummary("列出 115 网盘文件（测试功能）")
-        .WithDescription("通过 CDP 驱动本机运行中的 115Chrome，读取登录 Cookie 后调用 webapi.115.com/files 返回 115 原始 JSON。cid=0 为根目录，limit 控制条数。");
-
-        app.MapPost("/api/d115/offline", async (D115OfflineRequest req) =>
-        {
-            try
-            {
-                // 兼容两种调用：urls 数组批量；或单条 url
-                var urls = (req.Urls?.Where(u => !string.IsNullOrWhiteSpace(u)) ?? Enumerable.Empty<string>()).ToList();
-                if (urls.Count == 0 && !string.IsNullOrWhiteSpace(req.Url)) urls.Add(req.Url);
-                if (urls.Count == 0) return Results.Json(new { ok = false, msg = "urls is required" });
-
-                var svc = new D115Service();
-                var result = await svc.AddOfflineTasksAsync(urls, req.WpPathId);
-                return Results.Json(Newtonsoft.Json.JsonConvert.DeserializeObject<object>(result) ?? new { ok = false, msg = "parse error" });
-            }
-            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
-        })
-        .WithOpenApi()
-        .WithName("CreateD115OfflineTask")
-        .WithSummary("用磁力/HTTP 链接批量发起 115 离线下载任务（测试功能）")
-        .WithDescription("通过 CDP 驱动本机运行中的 115Chrome 的「添加云下载」对话框提交，一次可填多个磁力/HTTP 链接（换行逐行解析），sign 及保存目录由 115 页面自身生成。任务会真实进入网盘离线列表。");
+        .WithSummary("列出 115 网盘文件（只读）")
+        .WithDescription("读取登录 Cookie 后调用 webapi.115.com/files 返回 115 原始 JSON。cid=0 为根目录，limit 控制条数。");
 
         // GET /api/d115/search?kw=关键字&limit=500   在 115 网盘内按关键字搜索（跨全盘）
         app.MapGet("/api/d115/search", async (string kw, int? limit) =>
@@ -321,6 +301,106 @@ public class ManagementApi
         .WithName("SaveD115Session")
         .WithSummary("手动保存 115 登录会话到 Redis（cookie+userAgent 均空 = 清空）")
         .WithDescription("可直接填写从 115 浏览器/Network 面板拿到的 Cookie 串与 UA 保存；两者均空则清空缓存。");
+
+        // ── 115 浏览器扩展：提供本地扩展包/安装引导（帮助用户在 Chrome 上加载，自动上传登录态）──
+        app.MapGet("/api/d115/extension/info", (HttpContext context) =>
+        {
+            var dir = FindD115ExtensionDir();
+            var chrome = ResolveChromeForD115();
+            var serverUrl = ResolvePublicPortalOrigin(context);
+            return Results.Json(new
+            {
+                available = dir != null,
+                path = dir ?? "",
+                chromePath = chrome ?? "",
+                extensionPageUrl = "chrome://extensions/",
+                uploadEndpoint = "/api/d115/session",
+                serverUrl,
+                steps = new[]
+                {
+                    "下载扩展 zip（或点击「准备本地文件夹」解压到本机）",
+                    "打开 Chrome → 扩展程序（chrome://extensions/），开启右上角「开发者模式」",
+                    "点击「加载已解压的扩展程序」，选择解压后的 115-session-uploader 文件夹",
+                    $"在扩展选项里核对服务器地址（默认 {serverUrl}，可改为本机实际地址/端口），点击「立即上传登录态」",
+                    "保持 115 网页已登录；扩展每 30 分钟自动上传一次 Cookie 到 /api/d115/session"
+                }
+            });
+        })
+        .WithOpenApi()
+        .WithName("GetD115ExtensionInfo")
+        .WithSummary("115 上传扩展信息与安装步骤");
+
+        app.MapGet("/api/d115/extension/zip", (HttpContext context) =>
+        {
+            var dir = FindD115ExtensionDir();
+            if (dir == null)
+                return Results.Json(new { error = "未找到 115 扩展目录（extensions/115-session-uploader）" }, statusCode: 404);
+            try
+            {
+                var serverUrl = ResolvePublicPortalOrigin(context);
+                using var ms = new MemoryStream();
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
+                {
+                    foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
+                        var entry = zip.CreateEntry("115-session-uploader/" + rel, CompressionLevel.Optimal);
+                        using var es = entry.Open();
+                        WritePersonalizedExtensionFile(file, es, serverUrl);
+                    }
+                }
+                return Results.File(ms.ToArray(), "application/zip", "115-session-uploader.zip");
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        })
+        .WithOpenApi()
+        .WithName("DownloadD115ExtensionZip")
+        .WithSummary("下载 115 登录态上传扩展 zip（Chrome 解压后「加载已解压的扩展程序」）");
+
+        app.MapPost("/api/d115/extension/prepare", (HttpContext context) =>
+        {
+            var dir = FindD115ExtensionDir();
+            if (dir == null)
+                return Results.Json(new { error = "未找到 115 扩展目录（extensions/115-session-uploader）" }, statusCode: 404);
+            try
+            {
+                var serverUrl = ResolvePublicPortalOrigin(context);
+                var target = Path.Combine(GetDataDirOrDefault(), "115-extension", "115-session-uploader");
+                if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+                Directory.CreateDirectory(target);
+                foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    var rel = Path.GetRelativePath(dir, file);
+                    var dest = Path.Combine(target, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    using var fs = File.Create(dest);
+                    WritePersonalizedExtensionFile(file, fs, serverUrl);
+                }
+                return Results.Json(new { ok = true, path = target, serverUrl });
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        })
+        .WithOpenApi()
+        .WithName("PrepareD115ExtensionFolder")
+        .WithSummary("把 115 扩展解压到本机数据目录并返回文件夹路径（供 Chrome「加载已解压的扩展程序」）");
+
+        app.MapPost("/api/d115/extension/open-chrome-extensions", () =>
+        {
+            var chrome = ResolveChromeForD115();
+            if (chrome == null)
+                return Results.Json(new { ok = false, msg = "未找到 Chrome/Edge/Chromium，请先安装或配置 D115:ChromePath" });
+            try
+            {
+                var psi = new ProcessStartInfo { FileName = chrome, UseShellExecute = false };
+                psi.ArgumentList.Add("chrome://extensions/");
+                Process.Start(psi);
+                return Results.Json(new { ok = true, browser = chrome });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("OpenChromeExtensionsPage")
+        .WithSummary("打开本机 Chrome 扩展程序页（chrome://extensions/）");
 
         // GET /api/d115/status   实时探测当前能否取得 115 会话（本地 CDP 或共享 Redis）
         app.MapGet("/api/d115/status", async () =>
@@ -866,6 +946,20 @@ public class ManagementApi
         {
             if (!await _dbBackupLock.WaitAsync(0))
                 return Results.Json(new { ok = false, msg = "备份正在进行中" }, statusCode: StatusCodes.Status409Conflict);
+            // 备份目录：优先请求参数（立即备份时用户选择的文件夹），未传时使用默认 OneDrive/Backups/HomeAvServer
+            string? requestedDir = context.Request.Query["dir"].ToString();
+            if (string.IsNullOrWhiteSpace(requestedDir) && context.Request.HasJsonContentType())
+            {
+                try
+                {
+                    var payload = await context.Request.ReadFromJsonAsync<DbBackupRunRequest>();
+                    requestedDir = payload?.Directory ?? payload?.Dir;
+                }
+                catch { /* 忽略无效请求体 */ }
+            }
+            var outputDir = string.IsNullOrWhiteSpace(requestedDir)
+                ? DbBackupService.DefaultOutputDir
+                : ExpandUserPath(requestedDir.Trim());
             var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("DbBackup");
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try
@@ -873,7 +967,7 @@ public class ManagementApi
                 var result = await DbBackupService.RunAsync(
                     CrawlerSetting.DbConnectionString,
                     CrawlerSetting.DbDatabase,
-                    DbBackupService.DefaultOutputDir,
+                    outputDir,
                     8,
                     msg => logger?.LogInformation("[db-backup] {Msg}", msg));
                 return Results.Json(new
@@ -900,7 +994,60 @@ public class ManagementApi
         .WithOpenApi()
         .WithName("RunDbBackup")
         .WithSummary("立即执行一次全库备份")
-        .WithDescription("导出 PostgreSQL 全部表结构与数据 → ~/HomeAvServer/Backups，保留最近 8 份；返回生成文件路径与大小。");
+        .WithDescription("导出 PostgreSQL 全部表结构与数据 → OneDrive/Backups/HomeAvServer（无 OneDrive 时 ~/HomeAvServer/Backups），保留最近 8 份；返回生成文件路径与大小。");
+
+        // GET /api/db-backup/list  列出备份目录中的 *.zip（文件名/大小/修改时间/manifest 摘要）
+        app.MapGet("/api/db-backup/list", () =>
+        {
+            var dir = DbBackupService.DefaultOutputDir;
+            var files = new List<object>();
+            try
+            {
+                if (Directory.Exists(dir))
+                {
+                    foreach (var fi in new DirectoryInfo(dir).GetFiles("*.zip").OrderByDescending(f => f.LastWriteTimeUtc))
+                    {
+                        string? generatedAt = null;
+                        int? tableCount = null;
+                        long? totalRows = null;
+                        try
+                        {
+                            using var zip = ZipFile.OpenRead(fi.FullName);
+                            var entry = zip.GetEntry("manifest.json");
+                            if (entry != null)
+                            {
+                                using var ms = new MemoryStream();
+                                using (var es = entry.Open()) es.CopyTo(ms);
+                                ms.Position = 0;
+                                var m = System.Text.Json.JsonSerializer.Deserialize<DbBackupService.BackupManifest>(ms, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                                if (m != null)
+                                {
+                                    generatedAt = m.GeneratedAt;
+                                    tableCount = m.TableCount;
+                                    totalRows = m.TotalRows;
+                                }
+                            }
+                        }
+                        catch { /* manifest 读取失败不影响列表 */ }
+                        files.Add(new
+                        {
+                            name = fi.Name,
+                            path = fi.FullName,
+                            sizeBytes = fi.Length,
+                            modifiedAt = fi.LastWriteTime,
+                            generatedAt,
+                            tableCount,
+                            totalRows
+                        });
+                    }
+                }
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+            return Results.Json(new { dir, files, keepCount = 8 });
+        })
+        .WithOpenApi()
+        .WithName("ListDbBackups")
+        .WithSummary("列出数据库备份 zip（OneDrive/Backups/HomeAvServer）");
 
         // ── 初始化向导：状态检查 + 从备份 zip 导入数据库 ──
         app.MapGet("/api/setup/status", async () =>
@@ -1151,7 +1298,7 @@ public class ManagementApi
                 // 文件名不进 m3u（只进 query 且 URL 编码），彻底避开盘符路径解析。
                 // 每条流地址前加 #EXTINF 标题：PotPlayer 拿 URL 末段当显示名（否则全部显示 "stream"），
                 // 带标题才能在播放列表里看到真实文件名。标题 = 文件路径的文件名（兼容 / 与 \ 分隔）。
-                var m3uHost = $"{context.Request.Host.Host}:{ManagementSetting.Port}";
+                var m3uHost = context.Request.Host.Value;
                 List<string> entries;
                 if (forWindows)
                 {
@@ -1180,7 +1327,7 @@ public class ManagementApi
                         playlistId = id,
                         mountRoot = ManagementSetting.MountRoot,
                         // 直连 Management 端口拉取 m3u（不经门户代理），与清单内流地址同源同端口。
-                        m3uBaseUrl = $"http://{m3uHost}"
+                        m3uBaseUrl = $"{context.Request.Scheme}://{m3uHost}"
                     });
                 }
 
@@ -1625,6 +1772,8 @@ public class ManagementApi
             {
                 removeFolderSizeGB = ManagementSetting.RemoveFolderSizeGB,
                 port = ManagementSetting.Port,
+                avPlayerPort = AvPlayerSetting.Port,
+                portalPort = PortalSetting.Port,
                 managedDrives = ManagementSetting.ManagedDrives
             });
         });
@@ -1636,6 +1785,27 @@ public class ManagementApi
         {
             var body = await context.Request.ReadFromJsonAsync<RuntimeConfigSnapshot>();
             if (body == null) return ErrorResults.BadRequest("config required");
+
+            // Bark 地址保护：本机环回地址必须有实际 Bark 服务在监听，避免旧页面/误填把地址覆盖成本机未启动的 127.0.0.1:9096
+            var barkUrl = (body.Bark?.Url ?? "").Trim();
+            if (barkUrl.Length > 0 && Uri.TryCreate(barkUrl, UriKind.Absolute, out var barkUri)
+                && (barkUri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                    || barkUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)))
+            {
+                var portOpen = false;
+                try
+                {
+                    using var tcp = new System.Net.Sockets.TcpClient();
+                    var connectTask = tcp.ConnectAsync(barkUri.Host, barkUri.Port);
+                    if (await Task.WhenAny(connectTask, Task.Delay(600)) == connectTask && tcp.Connected) portOpen = true;
+                }
+                catch { /* 端口不可达 */ }
+                if (!portOpen)
+                {
+                    return ErrorResults.BadRequest(
+                        $"Bark 地址 {barkUrl} 连接失败：本机该端口没有 Bark 服务在运行。请填写可用的 Bark 地址（例如 http://127.0.0.1:9096 或 http://<bark-host>:9096），或先在启动器启用随包 bark-server。");
+                }
+            }
 
             // 记录旧值，判断是否需要热重连/热重启
             var oldDb = CrawlerSetting.DbConnectionString;
@@ -1666,6 +1836,33 @@ public class ManagementApi
 
             return Results.Json(new { ok = true });
         });
+
+        // ── 抓取：内置无头浏览器健康检查 / 启动测试 ──
+        app.MapGet("/api/crawler/builtin/status", async () =>
+        {
+            try
+            {
+                var fetcher = BuiltinBrowserFetcher.GetShared(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+                return Results.Json(await fetcher.GetHealthAsync());
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        })
+        .WithOpenApi()
+        .WithName("GetBuiltinBrowserStatus")
+        .WithSummary("内置抓取浏览器状态（路径探测/是否运行/CDP 端口）");
+
+        app.MapPost("/api/crawler/builtin/test", async () =>
+        {
+            try
+            {
+                var fetcher = BuiltinBrowserFetcher.GetShared(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+                return Results.Json(await fetcher.EnsureStartedAsync());
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, lastError = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("TestBuiltinBrowser")
+        .WithSummary("启动/探测内置抓取浏览器（无头模式，不弹窗）");
 
         // ── Bark 发送（配置页测试/通知；支持多 key 目标：targets 为空=默认 device1，"all"=全部） ──
         app.MapPost("/api/bark/send", async (HttpContext context) =>
@@ -1783,11 +1980,32 @@ public class ManagementApi
                     folders = d.Folders,
                     mountPathExists = Directory.Exists(d.MountPath)
                 }).ToList(),
+                conventionalFolders = DriveConfigStore.ConventionalFolders(),
                 configFile = DriveConfigStore.ConfigFilePath
             });
         });
 
         app.MapPut("/api/drives-config", (Delegate)HandleDrivesConfigPut);
+        // 约定文件夹列表（驱动器默认读取的子文件夹）增删：立即保存并触发重扫
+        app.MapPut("/api/drives-config/folders", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<FoldersConfigUpdate>();
+            if (body?.Folders == null) return ErrorResults.BadRequest("folders is required");
+            var bad = body.Folders.Where(f => !string.IsNullOrWhiteSpace(f) && (f.Contains('/') || f.Contains('\\'))).ToList();
+            if (bad.Count > 0) return ErrorResults.BadRequest($"文件夹名不能包含路径分隔符：{string.Join("、", bad)}");
+            var saved = DriveConfigStore.SaveConventionalFolders(body.Folders);
+            var scanner = AvPlayerService.CurrentScanner;
+            if (scanner != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await scanner.ScanAsync(); }
+                    catch (Exception ex) { Log.Debug($"conventional-folders changed rescan error: {ex.Message}"); }
+                });
+            }
+            return Results.Json(new { ok = true, conventionalFolders = saved, message = "已保存，后台重扫中" });
+        });
+
 
         app.MapPost("/api/avplayer/rescan", () =>
         {
@@ -2412,6 +2630,13 @@ public class ManagementApi
                 var (targetDrives, targetFolders) = EverythingService.GetSyncConfig();
                 var targetDriveSet = new HashSet<char>(targetDrives);
 
+                var builtinSearch = EverythingService.UseBuiltin;
+                var localRoots = builtinSearch
+                    ? CrawlerSetting.LocalScanFolders
+                        .Where(r => !string.IsNullOrWhiteSpace(r))
+                        .Select(r => Path.GetFullPath(r).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                        .ToList()
+                    : new List<string>();
                 var matched = hits
                     .Where(h => !h.IsFolder)
                     .Where(h => videoExts.Contains(Path.GetExtension(h.Name)))
@@ -2426,7 +2651,20 @@ public class ManagementApi
                     })
                     .Where(h =>
                     {
-                        // 路径必须在 {drive}:\(fin|keep|download|removefolder) 下
+                        if (builtinSearch)
+                        {
+                            // 内置搜索：路径必须在驱动器配置派生的本地扫描目录下
+                            if (string.IsNullOrEmpty(h.Path)) return false;
+                            try
+                            {
+                                var full = Path.GetFullPath(Path.Combine(h.Path, h.Name));
+                                return localRoots.Any(root =>
+                                    full.Equals(root, StringComparison.Ordinal) ||
+                                    full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+                            }
+                            catch { return false; }
+                        }
+                        // Everything Windows 模式：路径必须在 {drive}:\(fin|keep|download|removefolder) 下
                         if (string.IsNullOrEmpty(h.Path) || h.Path.Length < 2 || h.Path[1] != ':') return false;
                         var drive = h.Path[0];
                         if (!targetDriveSet.Contains(drive)) return false;
@@ -2439,7 +2677,9 @@ public class ManagementApi
 
                 if (matched.Count > 0)
                 {
-                    var fullPath = $"{matched[0].Path}\\{matched[0].Name}";
+                    var fullPath = builtinSearch
+                        ? Path.Combine(matched[0].Path, matched[0].Name)
+                        : $"{matched[0].Path}\\{matched[0].Name}";
                     matches.Add(new { code, file = fullPath });
                 }
                 else
@@ -2519,51 +2759,28 @@ public class ManagementApi
             return ErrorResults.BadRequest("drives is required");
         }
 
-        // 校验：盘符非空 + 挂载路径存在 + 每个文件夹在该挂载路径下真实存在（防止误输入看不到的路径）
+        // 只校验驱动器本身（挂载路径非空）；不再校验挂载路径/子文件夹是否真实存在——
+        // 每个驱动器默认读取全部约定俗成文件夹（DriveConfigStore.NormalizeDrives 统一填充）。
         var invalid = new List<string>();
         foreach (var d in body.Drives)
         {
-            var letter = d.Letter?.Trim() ?? "";
-            var mountPath = d.MountPath?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(letter))
-            {
-                invalid.Add("盘符为空");
-            }
-            if (string.IsNullOrWhiteSpace(mountPath) || !Directory.Exists(mountPath))
-            {
-                invalid.Add($"{mountPath}（挂载路径不存在）");
-                continue;
-            }
-            foreach (var f in (d.Folders ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)))
-            {
-                var full = Path.Combine(mountPath, f.Trim());
-                if (!Directory.Exists(full))
-                {
-                    invalid.Add($"{mountPath}/{f.Trim()}（文件夹不存在）");
-                }
-            }
+            if (string.IsNullOrWhiteSpace(d?.MountPath))
+                invalid.Add("挂载路径为空");
         }
         if (invalid.Count > 0)
-        {
-            var detail = string.Join("；", invalid.Distinct().Take(10));
-            return Results.Json(new { error = $"校验未通过：{detail}", invalid }, statusCode: 400);
-        }
+            return Results.Json(new { error = $"校验未通过：{string.Join("；", invalid.Distinct().Take(10))}" }, statusCode: 400);
 
-        // 规整：去空白 + 文件夹去空去重
         var drives = body.Drives
+            .Where(d => d != null && !string.IsNullOrWhiteSpace(d.MountPath))
             .Select(d => new ManagedDrive
             {
-                Letter = d.Letter.Trim(),
+                Letter = (d.Letter ?? "").Trim(),
                 MountPath = d.MountPath.Trim(),
-                Folders = (d.Folders ?? new List<string>())
-                    .Where(f => !string.IsNullOrWhiteSpace(f))
-                    .Select(f => f.Trim())
-                    .Distinct()
-                    .ToList(),
+                Folders = new List<string>()
             })
             .ToList();
 
-        // 持久化 + 同步派生字段
+        // 持久化 + 同步派生字段（Save 内部会统一设置约定俗成 folders，并从路径推导缺失盘符）
         DriveConfigStore.Save(drives);
 
         // 触发后台重扫，立即返回。前端无需等扫描完成。
@@ -2592,6 +2809,11 @@ public class ManagementApi
     private class DriveConfigUpdate
     {
         public List<ManagedDrive>? Drives { get; set; }
+    }
+
+    private class FoldersConfigUpdate
+    {
+        public List<string>? Folders { get; set; }
     }
 
     /// <summary>
@@ -2711,11 +2933,106 @@ public class ManagementApi
         fileNameWithoutExtension = v.FileNameWithoutExtension
     };
 
+
+    private static string ExpandUserPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        path = path.Trim();
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (path == "~") return home;
+        if (path.StartsWith("~/") || path.StartsWith("~\\")) path = Path.Combine(home, path.Substring(2));
+        return Path.GetFullPath(path);
+    }
+
+    private static string? FindD115ExtensionDir()
+    {
+        var candidates = new List<string>();
+        void Add(string? p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return;
+            candidates.Add(Path.Combine(p, "extensions", "115-session-uploader"));
+        }
+        Add(AppContext.BaseDirectory);
+        Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")));
+        Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..")));
+        Add(Environment.CurrentDirectory);
+        foreach (var c in candidates.Distinct())
+        {
+            if (File.Exists(Path.Combine(c, "manifest.json"))) return Path.GetFullPath(c);
+        }
+        return null;
+    }
+
+    private static string? ResolveChromeForD115()
+    {
+        var configured = (D115Setting.ChromePath ?? "").Trim();
+        if (configured.Length > 0 && File.Exists(configured)) return configured;
+        return BuiltinBrowserFetcher.ResolveBrowserPath();
+    }
+
+    private static string GetDataDirOrDefault()
+    {
+        var env = Environment.GetEnvironmentVariable("HOMEAV_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(env)) return env;
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HomeAvServer");
+    }
+
+    // 扩展默认连接地址跟随用户访问服务时的实际 origin（含配置的 app 端口）
+    private static string ResolvePublicPortalOrigin(HttpContext context)
+    {
+        try
+        {
+            var req = context?.Request;
+            if (req != null && req.Host.HasValue)
+            {
+                var host = req.Host.Value;
+                if (!string.IsNullOrWhiteSpace(host) && !host.StartsWith("0.0.0.0", StringComparison.Ordinal))
+                {
+                    var scheme = string.IsNullOrWhiteSpace(req.Scheme) ? "http" : req.Scheme;
+                    return $"{scheme}://{host}".TrimEnd('/');
+                }
+            }
+        }
+        catch { }
+        var port = PortalSetting.Port > 0 ? PortalSetting.Port : 3000;
+        return $"http://127.0.0.1:{port}";
+    }
+
+    private static void WritePersonalizedExtensionFile(string sourcePath, Stream target, string portalOrigin)
+    {
+        var ext = Path.GetExtension(sourcePath);
+        if (ext.Equals(".js", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".html", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".json", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".css", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            var text = File.ReadAllText(sourcePath);
+            if (!string.IsNullOrWhiteSpace(portalOrigin))
+                text = text.Replace("http://127.0.0.1:3000", portalOrigin.TrimEnd('/'));
+            using var writer = new StreamWriter(target, new System.Text.UTF8Encoding(false), leaveOpen: true);
+            writer.Write(text);
+            writer.Flush();
+        }
+        else
+        {
+            using var fs = File.OpenRead(sourcePath);
+            fs.CopyTo(target);
+        }
+    }
+
 }
 
 public class PathRequest
 {
     public string? Path { get; set; }
+}
+
+public class DbBackupRunRequest
+{
+    public string? Dir { get; set; }
+    public string? Directory { get; set; }
 }
 
 public class DbRestoreRequest
@@ -2902,13 +3219,6 @@ public class DuplicateGenerateGroup
 public class ThumbnailRequest
 {
     public List<string> Files { get; set; } = new();
-}
-
-public class D115OfflineRequest
-{
-    public string? Url { get; set; }
-    public List<string>? Urls { get; set; }
-    public string? WpPathId { get; set; }
 }
 
 public class MonitorInputRequest

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using System.Collections.Concurrent;
 
 namespace HomeAvServer.AvPlayer;
 
@@ -17,6 +18,12 @@ public class ManagementService : IDisposable
     private Task? _shutdownTask;
     private CancellationTokenSource? _cts;
     private bool _disposed;
+    private AvPlayerService? _avPlayer;
+    private readonly ConcurrentDictionary<string, DateTime> _lastSeen = new(StringComparer.Ordinal);
+    private static readonly TimeSpan ActiveWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>统一端口模式：挂载 AvPlayer 的 API/流（/av 前缀）到同一 Kestrel。</summary>
+    public void AttachAvPlayer(AvPlayerService avPlayer) => _avPlayer = avPlayer;
 
     public async Task StartAsync()
     {
@@ -36,6 +43,32 @@ public class ManagementService : IDisposable
         // 必须放在 MapJavLibraryEndpoints / MapEndpoints 之前，中间件才能排在路由映射前面。
         app.Use(ManagementAuthMiddleware.Create());
 
+        // 在线用户跟踪 + /api/dashboard/connections（原 PortalService 本地端点，统一端口后并入）
+        app.Use(async (ctx, next) =>
+        {
+            var ip = ctx.Connection.RemoteIpAddress?.ToString();
+            if (!string.IsNullOrEmpty(ip)) _lastSeen[ip] = DateTime.UtcNow;
+
+            var path = ctx.Request.Path.Value ?? "/";
+            if (path.Equals("/api/dashboard/connections", StringComparison.OrdinalIgnoreCase))
+            {
+                var cutoff = DateTime.UtcNow - ActiveWindow;
+                foreach (var kv in _lastSeen)
+                {
+                    if (kv.Value < cutoff) _lastSeen.TryRemove(kv.Key, out _);
+                }
+                var active = _lastSeen.Where(kv => kv.Value >= cutoff).Select(kv => kv.Key).OrderBy(x => x).ToList();
+                await ctx.Response.WriteAsJsonAsync(new
+                {
+                    activeConnections = active.Count,
+                    clients = active,
+                    windowSeconds = (int)ActiveWindow.TotalSeconds
+                });
+                return;
+            }
+            await next();
+        });
+
         // Serve management UI static files from wwwroot/manage
         var managePath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "manage");
         if (Directory.Exists(managePath))
@@ -43,18 +76,6 @@ public class ManagementService : IDisposable
             app.UseStaticFiles(new StaticFileOptions
             {
                 FileProvider = new PhysicalFileProvider(managePath),
-                ServeUnknownFileTypes = false
-            });
-        }
-
-        // Also serve AvPlayer UI at /avplayer
-        var avplayerPath = Path.Combine(AppContext.BaseDirectory, "wwwroot");
-        if (Directory.Exists(avplayerPath))
-        {
-            app.UseStaticFiles(new StaticFileOptions
-            {
-                FileProvider = new PhysicalFileProvider(avplayerPath),
-                RequestPath = "/avplayer",
                 ServeUnknownFileTypes = false
             });
         }
@@ -71,6 +92,28 @@ public class ManagementService : IDisposable
             });
         }
 
+        // ── 统一门户静态资源（原 PortalService 的 wwwroot/portal，直接由本 Kestrel 托管）──
+        var portalRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "portal");
+        if (Directory.Exists(portalRoot))
+        {
+            app.UseDefaultFiles(new DefaultFilesOptions
+            {
+                FileProvider = new PhysicalFileProvider(portalRoot)
+            });
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = new PhysicalFileProvider(portalRoot),
+                OnPrepareResponse = staticCtx =>
+                {
+                    var path = staticCtx.Context.Request.Path.Value ?? "";
+                    if (path.EndsWith("index.html", StringComparison.OrdinalIgnoreCase) || path == "/")
+                        staticCtx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                    else if (path.Contains("/assets/", StringComparison.OrdinalIgnoreCase))
+                        staticCtx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+                }
+            });
+        }
+
         // 挂载 javlibrary 中间件与路由（/api/* + /crawler 网页 + Swagger）
         app.MapJavLibraryEndpoints();
 
@@ -78,26 +121,42 @@ public class ManagementService : IDisposable
         var api = new ManagementApi();
         api.MapEndpoints(app);
 
-        // SPA fallback: serve manage/index.html
-        app.MapGet("/", () =>
-        {
-            var indexPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "manage", "index.html");
-            if (File.Exists(indexPath))
-            {
-                return Results.File(indexPath, "text/html; charset=utf-8");
-            }
-            return Results.Text("Management UI not found", statusCode: 404);
-        });
+        // 统一端口：AvPlayer API + /av/stream/{id}（原 3100 服务）
+        _avPlayer?.MapEndpoints(app, "/av");
 
-        // SPA fallback for client-side routing (React BrowserRouter deep links, e.g. /db)
-        app.MapFallback(() =>
+        // SPA fallback：非文件、非 API/AV 路径回退到门户 index.html（深链接 /db、/config 等）
+        app.MapFallback(async ctx =>
         {
-            var indexPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "manage", "index.html");
-            if (File.Exists(indexPath))
+            var p = ctx.Request.Path.Value ?? "/";
+            if (p.StartsWith("/api", StringComparison.OrdinalIgnoreCase)
+                || p.Equals("/av", StringComparison.OrdinalIgnoreCase)
+                || p.StartsWith("/av/", StringComparison.OrdinalIgnoreCase)
+                || p.StartsWith("/thumbs", StringComparison.OrdinalIgnoreCase)
+                || p.StartsWith("/swagger", StringComparison.OrdinalIgnoreCase))
             {
-                return Results.File(indexPath, "text/html; charset=utf-8");
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                await ctx.Response.WriteAsync("Not Found");
+                return;
             }
-            return Results.Text("Management UI not found", statusCode: 404);
+            var portalIndex = Path.Combine(portalRoot, "index.html");
+            if (File.Exists(portalIndex))
+            {
+                var bytes = await File.ReadAllBytesAsync(portalIndex, _cts.Token);
+                ctx.Response.ContentType = "text/html; charset=utf-8";
+                ctx.Response.ContentLength = bytes.Length;
+                ctx.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                await ctx.Response.Body.WriteAsync(bytes, _cts.Token);
+                return;
+            }
+            var legacyIndex = Path.Combine(AppContext.BaseDirectory, "wwwroot", "manage", "index.html");
+            if (File.Exists(legacyIndex))
+            {
+                ctx.Response.ContentType = "text/html; charset=utf-8";
+                await ctx.Response.SendFileAsync(legacyIndex, _cts.Token);
+                return;
+            }
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            await ctx.Response.WriteAsync("Portal UI not found");
         });
 
         // Start Kestrel

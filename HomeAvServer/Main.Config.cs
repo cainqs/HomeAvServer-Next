@@ -29,8 +29,9 @@ public partial class Main
     private TextBox CfgCrawlHours;
     private Label CfgStatus;
 
-    private ComboBox CfgFetchMode;
-    private TextBox CfgFlareUrl, CfgScraplingUrl, CfgScraplingWorkers, CfgMagnetConcurrency, CfgMagnetDelay;
+    private TextBox CfgMagnetConcurrency, CfgMagnetDelay;
+    private TextBox CfgBuiltinBrowserPath, CfgBuiltinBrowserTimeout, CfgBuiltinBrowserConcurrency, CfgBuiltinBrowserProfileDir;
+    private CheckBox CfgBuiltinBrowserHeadless;
     private TextBox CfgEvBase, CfgEvDrives, CfgEvFolders;
     private TextBox CfgProxyUrl, CfgProxyToken, CfgProxyGroup;
     private TextBox CfgAuthToken;
@@ -106,15 +107,12 @@ public partial class Main
         CfgCrawlHours = AddRow(tlp, "爬取小时点（北京时间，逗号分隔）", "6,18");
         // 本地 / 115 文件索引改为固定策略：启动时扫描一次 + 每 2 小时一次（见 AvFileSyncService）
 
-        AddHeader(tlp, "抓取方式");
-        tlp.Controls.Add(new Label { Text = "抓取后端", AutoSize = true, Anchor = AnchorStyles.Left }, 0, _cfgRow);
-        CfgFetchMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
-        CfgFetchMode.Items.AddRange(new object[] { "FlareSolverr", "Scrapling" });
-        tlp.Controls.Add(CfgFetchMode, 1, _cfgRow);
-        _cfgRow++;
-        CfgFlareUrl = AddRow(tlp, "FlareSolverr URL", "");
-        CfgScraplingUrl = AddRow(tlp, "Scrapling URL", "");
-        CfgScraplingWorkers = AddRow(tlp, "Scrapling Workers", "4");
+        AddHeader(tlp, "抓取方式（内置自建抓取）");
+        CfgBuiltinBrowserPath = AddRow(tlp, "内置浏览器路径（留空自动探测 Chrome/Edge）", "");
+        CfgBuiltinBrowserHeadless = AddCheck(tlp, "内置浏览器无头模式", true);
+        CfgBuiltinBrowserTimeout = AddRow(tlp, "内置浏览器超时（秒）", "90");
+        CfgBuiltinBrowserConcurrency = AddRow(tlp, "内置浏览器并发", "2");
+        CfgBuiltinBrowserProfileDir = AddRow(tlp, "内置浏览器 Profile 目录（留空默认）", "");
         CfgMagnetConcurrency = AddRow(tlp, "磁力并发", "2");
         CfgMagnetDelay = AddRow(tlp, "磁力间隔 ms", "2000");
 
@@ -263,11 +261,11 @@ public partial class Main
             CfgCrawlEnabled.Checked = snap.Schedule.CrawlEnabled;
             CfgCrawlHours.Text = string.Join(",", snap.Schedule.CrawlHours ?? new List<int>());
 
-            CfgFetchMode.SelectedItem = snap.Crawler != null ? snap.Crawler.FetchMode : "FlareSolverr";
-            if (CfgFetchMode.SelectedIndex < 0) CfgFetchMode.SelectedIndex = 0;
-            CfgFlareUrl.Text = snap.Crawler != null ? snap.Crawler.FlareSolverrUrl : "";
-            CfgScraplingUrl.Text = snap.Crawler != null ? snap.Crawler.ScraplingUrl : "";
-            CfgScraplingWorkers.Text = (snap.Crawler != null ? snap.Crawler.ScraplingWorkers : 4).ToString();
+            CfgBuiltinBrowserPath.Text = snap.Crawler?.BuiltinBrowserPath ?? "";
+            CfgBuiltinBrowserHeadless.Checked = snap.Crawler?.BuiltinBrowserHeadless ?? true;
+            CfgBuiltinBrowserTimeout.Text = (snap.Crawler?.BuiltinBrowserTimeoutSeconds ?? 90).ToString();
+            CfgBuiltinBrowserConcurrency.Text = (snap.Crawler?.BuiltinBrowserConcurrency ?? 2).ToString();
+            CfgBuiltinBrowserProfileDir.Text = snap.Crawler?.BuiltinBrowserProfileDir ?? "";
             CfgMagnetConcurrency.Text = (snap.Crawler != null ? snap.Crawler.MagnetSearchConcurrency : 2).ToString();
             CfgMagnetDelay.Text = (snap.Crawler != null ? snap.Crawler.MagnetSearchDelayMs : 2000).ToString();
 
@@ -336,12 +334,14 @@ public partial class Main
                 },
                 Crawler = new RuntimeConfigSnapshot.CrawlerSection
                 {
-                    FetchMode = (CfgFetchMode.SelectedItem as string) ?? "FlareSolverr",
-                    FlareSolverrUrl = CfgFlareUrl.Text.Trim(),
-                    ScraplingUrl = CfgScraplingUrl.Text.Trim(),
-                    ScraplingWorkers = ParseInt(CfgScraplingWorkers.Text, 4),
+                    FetchMode = "Builtin",
                     MagnetSearchConcurrency = ParseInt(CfgMagnetConcurrency.Text, 2),
                     MagnetSearchDelayMs = ParseInt(CfgMagnetDelay.Text, 2000),
+                    BuiltinBrowserPath = CfgBuiltinBrowserPath.Text.Trim(),
+                    BuiltinBrowserHeadless = CfgBuiltinBrowserHeadless.Checked,
+                    BuiltinBrowserTimeoutSeconds = ParseInt(CfgBuiltinBrowserTimeout.Text, 90),
+                    BuiltinBrowserConcurrency = ParseInt(CfgBuiltinBrowserConcurrency.Text, 2),
+                    BuiltinBrowserProfileDir = CfgBuiltinBrowserProfileDir.Text.Trim(),
                 },
                 Everything = new RuntimeConfigSnapshot.EverythingSection
                 {

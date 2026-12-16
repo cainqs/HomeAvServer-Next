@@ -247,7 +247,7 @@ export function ManualRenamePage() {
                     <Input
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && onSearch()}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) onSearch() }}
                       placeholder="手动搜索番号..."
                     />
                     <Button variant="secondary" onClick={onSearch} disabled={searching}>

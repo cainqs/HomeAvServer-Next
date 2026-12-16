@@ -3,8 +3,8 @@ import { get, post } from '../api/client'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
-import { Textarea } from '../components/ui/textarea'
 import { Spinner } from '../components/ui/spinner'
+import { CardHeader, CardTitle } from '../components/ui/card'
 
 interface SessionInfo {
   ok: boolean
@@ -106,10 +106,6 @@ export function D115Page() {
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
   const [searching, setSearching] = useState(false)
 
-  // ── 添加下载 ──
-  const [urls, setUrls] = useState('')
-  const [adding, setAdding] = useState(false)
-
   // ── 离线任务列表 ──
   const [tasks, setTasks] = useState<OfflineTask[]>([])
   const [tasksRaw, setTasksRaw] = useState('')
@@ -120,6 +116,12 @@ export function D115Page() {
   const [busyPick, setBusyPick] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  // ── Chrome 扩展安装引导 ──
+  const [extInfo, setExtInfo] = useState<{ available: boolean; path: string; chromePath: string; serverUrl?: string; steps: string[]; extensionPageUrl: string; cdpPort: number; defaultProfileDir: string } | null>(null)
+  const [extBusy, setExtBusy] = useState('')
+  const [extNotice, setExtNotice] = useState('')
+  const [extError, setExtError] = useState('')
+  const [preparedPath, setPreparedPath] = useState('')
 
   // ── 文件多选下载 ──
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -167,11 +169,52 @@ export function D115Page() {
     }
   }
 
+  async function loadExtInfo() {
+    try {
+      setExtInfo(await get('/api/d115/extension/info'))
+    } catch {
+      /* 旧服务端无此端点 */
+    }
+  }
+
+  async function prepareExtension() {
+    setExtBusy('prepare')
+    setExtError('')
+    setExtNotice('')
+    try {
+      const res = await post<{ ok: boolean; path?: string; error?: string }>('/api/d115/extension/prepare')
+      if (res.ok && res.path) {
+        setPreparedPath(res.path)
+        setExtNotice(`已解压扩展文件夹：${res.path}（复制该路径，在 Chrome「加载已解压的扩展程序」中选择它）`)
+      } else setExtError(res.error || '准备扩展文件夹失败')
+    } catch (e) {
+      setExtError((e as Error).message)
+    } finally {
+      setExtBusy('')
+    }
+  }
+
+  async function openChromeExtensions() {
+    setExtBusy('open')
+    setExtError('')
+    setExtNotice('')
+    try {
+      const res = await post<{ ok: boolean; browser?: string; msg?: string }>('/api/d115/extension/open-chrome-extensions')
+      if (res.ok) setExtNotice(`已在 ${res.browser || '浏览器'} 打开扩展程序页（chrome://extensions/）`)
+      else setExtError(res.msg || '打开失败')
+    } catch (e) {
+      setExtError((e as Error).message)
+    } finally {
+      setExtBusy('')
+    }
+  }
+
   useEffect(() => {
     loadSession()
     checkStatus()
     loadFiles('0')
     loadTasks()
+    loadExtInfo()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -299,28 +342,6 @@ export function D115Page() {
     setBatchBusy(false)
   }
 
-  async function submitOffline() {
-    const lines = urls
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-    if (lines.length === 0) return
-    setAdding(true)
-    setError('')
-    setNotice('')
-    try {
-      const res = await post<{ ok: boolean; msg?: string; count?: number }>('/api/d115/offline', { urls: lines })
-      setUrls('')
-      if (res.ok) setNotice(`已提交 ${res.count ?? lines.length} 个离线任务：${res.msg || 'ok'}`)
-      else setError(`提交失败：${res.msg || '未知错误'}`)
-      loadTasks()
-    } catch (e) {
-      setError(`提交异常：${(e as Error).message}`)
-    } finally {
-      setAdding(false)
-    }
-  }
-
   async function loadTasks() {
     setTasksLoading(true)
     setTasksError('')
@@ -347,10 +368,10 @@ export function D115Page() {
 
   return (
     <div className="p-6">
-      <h1 className="text-xl font-semibold">115 下载</h1>
+      <h1 className="text-xl font-semibold">115 网盘</h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
-        通过共享登录态直接操作 115 网盘：添加磁力离线任务、查看待下载、并把已完成文件下载到「打开本页的这台机器」。
-        登录由中立机（带 --remote-debugging-port 的 115 浏览器）维持，其它机器无需各自登录（避免互踢）。
+        通过共享登录态只读查看 115 网盘文件信息（浏览 / 搜索 / 离线任务列表 / 下载直链）。
+        本版本不提供「添加 115 离线下载任务」功能；登录态由 Chrome 扩展自动上传或手动粘贴保存。
       </p>
 
       {/* 会话状态 */}
@@ -375,38 +396,65 @@ export function D115Page() {
               重检会话
             </Button>
             <span className="text-xs text-[var(--text-muted)]">
-              提示：会话来自中立机浏览器（CDP）或共享 Redis；为空时先在 Windows 端「115登录」页保存/保鲜一次。
+              提示：会话来自共享 Redis（由上方 Chrome 扩展自动上传，或在仪表盘 115 会话卡片手动粘贴保存）。
             </span>
           </div>
+        </CardContent>
+      </Card>
+
+      {/* Chrome 扩展安装引导 */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>Chrome 扩展安装（自动上传 115 登录态）</CardTitle>
+        </CardHeader>
+        <CardContent className="pt-4">
+          <p className="text-xs text-[var(--text-muted)]">
+            安装扩展后，在 Chrome 中登录 115 即可每 30 分钟自动把登录 Cookie 上传到本服务（POST /api/d115/session），无需手动粘贴或保持调试端口常开。
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <a href="/api/d115/extension/zip" download>
+              <Button variant="outline" size="sm">下载扩展 zip</Button>
+            </a>
+            <Button variant="outline" size="sm" onClick={prepareExtension} disabled={extBusy === 'prepare'}>
+              {extBusy === 'prepare' ? '准备中…' : '准备本地文件夹'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={openChromeExtensions} disabled={extBusy === 'open'}>
+              打开 chrome://extensions/
+            </Button>
+          </div>
+          {preparedPath && (
+            <p className="mt-2 break-all rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">
+              扩展文件夹：<code>{preparedPath}</code>
+            </p>
+          )}
+          {extNotice && <p className="mt-2 text-xs text-[var(--success)]">{extNotice}</p>}
+          {extError && <p className="mt-2 text-xs text-[var(--danger)]">{extError}</p>}
+          {(extInfo?.steps?.length ?? 0) > 0 && (
+            <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-[var(--text-muted)]">
+              {extInfo!.steps.map((step, i) => (
+                <li key={i}>{step}</li>
+              ))}
+            </ol>
+          )}
+          {extInfo?.serverUrl && (
+            <p className="mt-2 text-xs text-[var(--text-muted)]">
+              当前服务地址：<code>{extInfo.serverUrl}</code>（下载/准备的扩展默认使用该地址；如端口已修改请重新下载或准备扩展）
+            </p>
+          )}
+          {extInfo && !extInfo.available && (
+            <p className="mt-2 text-xs text-[var(--danger)]">服务端未找到 extensions/115-session-uploader 目录（构建时未携带扩展资源）。</p>
+          )}
         </CardContent>
       </Card>
 
       {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
       {notice && <p className="mt-3 text-sm text-[var(--success)]">{notice}</p>}
 
-      {/* 添加下载 */}
-      <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <Card>
-          <CardContent className="pt-5">
-            <h2 className="text-base font-semibold">添加下载（磁力/HTTP → 115 离线任务）</h2>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">每行一个链接，一次可提交多个；由中立机的 115 浏览器（CDP）代填签名并提交。</p>
-            <Textarea
-              className="mt-3 h-36"
-              placeholder={'magnet:?xt=urn:btih:...\nmagnet:?xt=urn:btih:...\nhttp(s)://...'}
-              value={urls}
-              onChange={(e) => setUrls(e.target.value)}
-            />
-            <Button className="mt-3" onClick={submitOffline} disabled={adding || !urls.trim()}>
-              {adding ? '提交中…' : '添加到 115 离线下载'}
-            </Button>
-          </CardContent>
-        </Card>
-
-        {/* 离线任务列表 */}
-        <Card>
-          <CardContent className="pt-5">
+      {/* 离线任务列表（只读） */}
+      <Card className="mt-6">
+        <CardContent className="pt-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">待下载 / 离线任务</h2>
+              <h2 className="text-base font-semibold">115 离线任务（只读）</h2>
               <Button variant="outline" size="sm" onClick={loadTasks} disabled={tasksLoading}>
                 {tasksLoading ? '刷新中…' : '刷新'}
               </Button>
@@ -462,9 +510,8 @@ export function D115Page() {
             {tasksRaw && (
               <p className="mt-2 text-xs break-all text-[var(--text-muted)]">原始：{tasksRaw.slice(0, 300)}</p>
             )}
-          </CardContent>
-        </Card>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* 网盘浏览 + 搜索 */}
       <Card className="mt-6">
@@ -520,7 +567,7 @@ export function D115Page() {
           </div>
 
           <div className="mt-3 flex gap-2">
-            <Input placeholder="在 115 全盘搜索（如番号、关键词）" value={kw} onChange={(e) => setKw(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doSearch()} />
+            <Input placeholder="在 115 全盘搜索（如番号、关键词）" value={kw} onChange={(e) => setKw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) doSearch() }} />
             <Button onClick={doSearch} disabled={searching || !kw.trim()}>
               {searching ? '搜索中…' : '搜索'}
             </Button>

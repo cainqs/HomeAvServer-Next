@@ -22,6 +22,7 @@ public class AvPlayerService : IDisposable
     private int _scanRunning;
 
     public static VideoScanner? CurrentScanner { get; private set; }
+    public VideoScanner Scanner => _scanner;
 
     public AvPlayerService()
     {
@@ -29,29 +30,70 @@ public class AvPlayerService : IDisposable
         CurrentScanner = _scanner;
     }
 
-    public async Task StartAsync()
+    /// <summary>初始化扫描器（读取缓存或首次扫描）。统一端口模式下由宿主在合并 Web 服务启动前调用。</summary>
+    public async Task InitializeScannerAsync()
     {
-        _cts = new CancellationTokenSource();
-
         // VideoDirectories 已在启动时由 DriveConfigStore.Load() 派生（drives-config.json 的 drive × folder）。
-
-        // ── Initial scan ──
         Log.Debug("AvPlayer: Starting initial scan...");
         try
         {
-            // Try loading from cache first
             if (!_scanner.LoadFromCache())
             {
-                _scanner.ScanAsync().GetAwaiter().GetResult();
+                await _scanner.ScanAsync();
             }
         }
         catch (Exception ex)
         {
             Log.Debug($"AvPlayer: Initial scan error: {ex.Message}");
         }
-
         var videos = _scanner.GetVideos();
         Log.Debug($"AvPlayer: {videos.Count} videos, {_scanner.GetFolders().Count} folders loaded");
+    }
+
+    /// <summary>把 AvPlayer 的 API 与 /stream/{id} 映射到已有 WebApplication（prefix 如 "/av"）。</summary>
+    public void MapEndpoints(WebApplication app, string prefix = "")
+    {
+        var api = new AvPlayerApi(_scanner);
+        api.MapEndpoints(app, prefix);
+        var streamer = new StreamHandler(_scanner);
+        streamer.MapStreamEndpoint(app, prefix);
+    }
+
+    /// <summary>启动周期扫描定时器。</summary>
+    public void StartScanTimer()
+    {
+        if (AvPlayerSetting.ScanIntervalSeconds <= 0) return;
+        _scanTimer = new System.Threading.Timer(async _ =>
+        {
+            if (Interlocked.Exchange(ref _scanRunning, 1) == 1) return;
+            try
+            {
+                await _scanner.ScanAsync();
+                var v = _scanner.GetVideos();
+                Log.Debug($"AvPlayer auto-refresh: {v.Count} videos");
+            }
+            catch (Exception ex)
+            {
+                Log.Debug($"AvPlayer scan timer error: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _scanRunning, 0);
+            }
+        }, null, AvPlayerSetting.ScanIntervalSeconds * 1000, AvPlayerSetting.ScanIntervalSeconds * 1000);
+    }
+
+    public void StopScanTimer()
+    {
+        _scanTimer?.Dispose();
+        _scanTimer = null;
+    }
+
+    public async Task StartAsync()
+    {
+        _cts = new CancellationTokenSource();
+
+        await InitializeScannerAsync();
 
         // ── Build ASP.NET Core app ──
         var builder = WebApplication.CreateBuilder();
@@ -87,13 +129,8 @@ public class AvPlayerService : IDisposable
             });
         }
 
-        // Map API endpoints
-        var api = new AvPlayerApi(_scanner);
-        api.MapEndpoints(_app);
-
-        // Map stream endpoint
-        var streamer = new StreamHandler(_scanner);
-        streamer.MapStreamEndpoint(_app);
+        // Map API endpoints + stream endpoint
+        MapEndpoints(_app);
 
         // SPA fallback: serve index.html for root
         _app.MapGet("/", () =>
@@ -127,32 +164,7 @@ public class AvPlayerService : IDisposable
         });
 
         // ── Periodic scan ──
-        if (AvPlayerSetting.ScanIntervalSeconds > 0)
-        {
-            _scanTimer = new System.Threading.Timer(async _ =>
-            {
-                // 防止上一次扫描尚未完成时再次触发（大库 + 慢盘时扫描可能超过间隔），
-                // 重叠扫描会占满线程池与磁盘 IO，拖慢整个程序（含 UI 线程的 await 续体）。
-                if (Interlocked.Exchange(ref _scanRunning, 1) == 1)
-                {
-                    return;
-                }
-                try
-                {
-                    await _scanner.ScanAsync();
-                    var v = _scanner.GetVideos();
-                    Log.Debug($"AvPlayer auto-refresh: {v.Count} videos");
-                }
-                catch (Exception ex)
-                {
-                    Log.Debug($"AvPlayer scan timer error: {ex.Message}");
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref _scanRunning, 0);
-                }
-            }, null, AvPlayerSetting.ScanIntervalSeconds * 1000, AvPlayerSetting.ScanIntervalSeconds * 1000);
-        }
+        StartScanTimer();
 
         // ── Log local IPs ──
         var port = AvPlayerSetting.Port;
@@ -165,8 +177,7 @@ public class AvPlayerService : IDisposable
 
     public async Task StopAsync()
     {
-        _scanTimer?.Dispose();
-        _scanTimer = null;
+        StopScanTimer();
 
         if (_app != null && _cts != null)
         {
@@ -215,7 +226,7 @@ public class AvPlayerService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _scanTimer?.Dispose();
+        StopScanTimer();
         _cts?.Dispose();
         _app?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
     }

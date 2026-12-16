@@ -17,9 +17,11 @@ public class StreamHandler
         _scanner = scanner;
     }
 
-    public void MapStreamEndpoint(WebApplication app)
+    public void MapStreamEndpoint(WebApplication app, string prefix = "")
     {
-        app.MapGet("/stream/{id}", HandleStream);
+        var p = (prefix ?? "").TrimEnd('/');
+        var route = string.IsNullOrEmpty(p) ? "/stream/{id}" : $"{p}/stream/{{id}}";
+        app.MapGet(route, HandleStream);
     }
 
     private IResult HandleStream(int id, HttpContext context)

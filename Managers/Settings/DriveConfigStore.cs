@@ -1,4 +1,5 @@
 using System.Text.Json;
+using JavLibraryCrawler;
 
 namespace Managers.Settings;
 
@@ -28,6 +29,117 @@ public static class DriveConfigStore
 
     public static List<ManagedDrive> Drives { get; private set; } = new();
 
+    private static string ConventionalFoldersPath
+    {
+        get
+        {
+            var envDir = Environment.GetEnvironmentVariable("HOMEAV_CONFIG_DIR");
+            var baseDir = string.IsNullOrWhiteSpace(envDir) ? AppContext.BaseDirectory : envDir;
+            return Path.Combine(baseDir, "conventional-folders.json");
+        }
+    }
+
+    private static List<string>? _conventionalFolders;
+
+    /// <summary>默认约定文件夹（首次/配置文件不存在时）：来自 Folders:Names + Download。</summary>
+    public static List<string> DefaultConventionalFolders()
+    {
+        var names = new[]
+        {
+            FolderSetting.Keep, FolderSetting.Fin, FolderSetting.RenamedFolder, FolderSetting.RemoveFolder,
+            FolderSetting.NeedToMerge, FolderSetting.OkToUpload, FolderSetting.NotFound, FolderSetting.Temp,
+            FolderSetting.VR, FolderSetting.US, FolderSetting.Uncensored, "Download"
+        };
+        return names
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 每个驱动器默认读取的全部约定俗成文件夹（可在配置页增删，持久化到 conventional-folders.json）。
+    /// 配置页不需要校验这些子文件夹是否存在——不存在的目录扫描时自然跳过。
+    /// </summary>
+    public static List<string> ConventionalFolders()
+    {
+        if (_conventionalFolders != null) return new List<string>(_conventionalFolders);
+        try
+        {
+            if (File.Exists(ConventionalFoldersPath))
+            {
+                var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(ConventionalFoldersPath), JsonOptions);
+                if (list != null)
+                {
+                    _conventionalFolders = CleanFolderNames(list);
+                    return new List<string>(_conventionalFolders);
+                }
+            }
+        }
+        catch { /* 损坏则回退默认 */ }
+        _conventionalFolders = DefaultConventionalFolders();
+        return new List<string>(_conventionalFolders);
+    }
+
+    private static List<string> CleanFolderNames(IEnumerable<string> folders)
+    {
+        return (folders ?? Enumerable.Empty<string>())
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n.Trim())
+            .Where(n => !n.Contains('/') && !n.Contains('\\'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>保存约定文件夹列表（立即生效并刷新各驱动器 folders / 派生扫描目录）。</summary>
+    public static List<string> SaveConventionalFolders(IEnumerable<string> folders)
+    {
+        _conventionalFolders = CleanFolderNames(folders);
+        try
+        {
+            var dir = Path.GetDirectoryName(ConventionalFoldersPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(ConventionalFoldersPath, JsonSerializer.Serialize(_conventionalFolders, JsonOptions));
+        }
+        catch { /* 写盘失败不影响内存生效 */ }
+        NormalizeDrives();
+        try { Persist(); } catch { }
+        Apply();
+        return new List<string>(_conventionalFolders);
+    }
+
+    private static string DeriveLetter(string mountPath)
+    {
+        var trimmed = (mountPath ?? "").Trim()
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .TrimEnd(':');
+        var name = Path.GetFileName(trimmed);
+        return string.IsNullOrEmpty(name) ? trimmed : name;
+    }
+
+    /// <summary>规整驱动器列表：去空路径/去重，盘符缺失时从路径推导，folders 统一设为全部约定俗成文件夹。</summary>
+    private static void NormalizeDrives()
+    {
+        var normalized = new List<ManagedDrive>();
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var d in Drives ?? new List<ManagedDrive>())
+        {
+            if (d == null) continue;
+            var mountPath = (d.MountPath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(mountPath)) continue;
+            if (!seen.Add(mountPath)) continue;
+            var letter = (d.Letter ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(letter)) letter = DeriveLetter(mountPath);
+            normalized.Add(new ManagedDrive
+            {
+                Letter = letter,
+                MountPath = mountPath,
+                Folders = ConventionalFolders()
+            });
+        }
+        Drives = normalized;
+    }
+
     /// <summary>
     /// 加载驱动器配置到静态字段。优先级：drives-config.json > 播种（从 ManagementSetting.ManagedDrives，
     /// Windows 下为空则回退 GetLogicalDrives）。随后 Apply() 派生其它静态字段。
@@ -43,6 +155,8 @@ public static class DriveConfigStore
                 if (drives != null && drives.Count > 0)
                 {
                     Drives = drives;
+                    NormalizeDrives();
+                    try { Persist(); } catch { /* 只读部署目录时忽略规范化写回 */ }
                     Apply();
                     return;
                 }
@@ -70,56 +184,20 @@ public static class DriveConfigStore
             mounts = Environment.GetLogicalDrives().ToList();
         }
 
-        Drives = mounts.Select(LetterFromMount).ToList();
-    }
-
-    /// <summary>从挂载路径推导盘符：/Users/.../mnt/G → "G"，Windows "C:\" → "C"。
-    /// 盘内文件夹播种自该挂载路径下真实存在的子目录名，而不是硬编码 fin/keep。</summary>
-    private static ManagedDrive LetterFromMount(string mountPath)
-    {
-        var trimmed = mountPath
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            .TrimEnd(':');
-        var name = Path.GetFileName(trimmed);
-        if (string.IsNullOrEmpty(name))
+        Drives = mounts.Select(m => new ManagedDrive
         {
-            name = trimmed;
-        }
-
-        return new ManagedDrive
-        {
-            Letter = name,
-            MountPath = mountPath,
-            Folders = GetSubfolderNames(mountPath),
-        };
-    }
-
-    /// <summary>列出挂载路径下真实存在的顶层子目录名（仅名字，非完整路径）。目录不存在或无权访问时返回空列表。</summary>
-    private static List<string> GetSubfolderNames(string mountPath)
-    {
-        var result = new List<string>();
-        try
-        {
-            if (Directory.Exists(mountPath))
-            {
-                foreach (var dir in Directory.GetDirectories(mountPath))
-                {
-                    result.Add(Path.GetFileName(dir));
-                }
-                result.Sort(StringComparer.OrdinalIgnoreCase);
-            }
-        }
-        catch
-        {
-            // 无权限 / IO 异常：返回空，避免启动失败
-        }
-        return result;
+            Letter = DeriveLetter(m),
+            MountPath = m,
+            Folders = ConventionalFolders(),
+        }).ToList();
+        NormalizeDrives();
     }
 
     /// <summary>写一份新的驱动器配置到 drives-config.json + 同步派生字段。调用方负责触发重扫。</summary>
     public static void Save(List<ManagedDrive> drives)
     {
         Drives = drives ?? new List<ManagedDrive>();
+        NormalizeDrives();
         Persist();
         Apply();
     }
@@ -132,19 +210,27 @@ public static class DriveConfigStore
 
     private static void Apply()
     {
+        NormalizeDrives();
+        var folders = ConventionalFolders();
         ManagementSetting.ManagedDrives = Drives.Select(d => d.MountPath).ToList();
         AvPlayerSetting.VideoDirectories = Drives
-            .SelectMany(d => d.Folders.Select(f => new AvPlayerDirectory
+            .SelectMany(d => folders.Select(f => new AvPlayerDirectory
             {
                 Path = Path.Combine(d.MountPath, f),
                 Label = $"{d.Letter}/{f}",
             }))
             .ToList();
+        CrawlerSetting.LocalScanFolders = Drives
+            .SelectMany(d => folders.Select(f => Path.Combine(d.MountPath, f)))
+            .ToList();
     }
 
-    /// <summary>所有 drive × folder 的全路径列表，供本地文件扫描（播放 tab / 全局去重）使用。</summary>
-    public static List<string> GetScanFolders() =>
-        Drives.SelectMany(d => d.Folders.Select(f => Path.Combine(d.MountPath, f))).ToList();
+    /// <summary>所有 drive × 约定俗成 folder 的全路径列表，供本地文件扫描（播放 tab / 全局去重）使用。</summary>
+    public static List<string> GetScanFolders()
+    {
+        var folders = ConventionalFolders();
+        return Drives.SelectMany(d => folders.Select(f => Path.Combine(d.MountPath, f))).ToList();
+    }
 
     /// <summary>drives-config.json 的完整路径（仅用于前端显示/调试）。</summary>
     public static string ConfigFilePath => ConfigPath;
