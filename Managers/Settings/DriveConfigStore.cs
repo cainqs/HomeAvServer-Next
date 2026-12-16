@@ -11,7 +11,15 @@ namespace Managers.Settings;
 /// </summary>
 public static class DriveConfigStore
 {
-    private static readonly string ConfigPath = Path.Combine(AppContext.BaseDirectory, "drives-config.json");
+    private static string ConfigPath
+    {
+        get
+        {
+            var envDir = Environment.GetEnvironmentVariable("HOMEAV_CONFIG_DIR");
+            var baseDir = string.IsNullOrWhiteSpace(envDir) ? AppContext.BaseDirectory : envDir;
+            return Path.Combine(baseDir, "drives-config.json");
+        }
+    }
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,

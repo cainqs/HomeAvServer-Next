@@ -1,0 +1,437 @@
+using System.Diagnostics;
+
+namespace HomeAvServerLauncher;
+
+/// <summary>
+/// 本机服务模式监督器：按需拉起内置 PostgreSQL、Redis 与 Headless 引擎，等待健康后打开门户，
+/// 退出时按 引擎 → Redis → PostgreSQL 顺序优雅停止子进程。
+/// </summary>
+public sealed class ServerSupervisor
+{
+    private readonly LauncherConfig _config;
+    private readonly string _dataDir;
+    private readonly string _configDir;
+    private readonly string _logsDir;
+
+    private Process? _postgres;
+    private Process? _redis;
+    private Process? _engine;
+    private string? _pgBinDir;
+    private string? _redisBinDir;
+    private string _pgData = "";
+    private string _redisData = "";
+
+    public ServerSupervisor(LauncherConfig config, string dataDir)
+    {
+        _config = config;
+        _dataDir = dataDir;
+        _configDir = Path.Combine(dataDir, "config");
+        _logsDir = Path.Combine(dataDir, "logs");
+    }
+
+    public async Task<int> RunAsync()
+    {
+        Directory.CreateDirectory(_dataDir);
+        Directory.CreateDirectory(_configDir);
+        Directory.CreateDirectory(_logsDir);
+        LauncherLog.Initialize(_logsDir);
+        LauncherLog.Info($"HomeAvServer 启动器（server 模式），数据目录：{_dataDir}");
+
+        ConfigGenerator.EnsureConfig(_config, _dataDir, _configDir);
+
+        using var exitCts = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            e.Cancel = true;
+            LauncherLog.Info("收到退出信号，正在停止服务…");
+            exitCts.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
+
+        try
+        {
+            await StartPostgresAsync();
+            await StartRedisAsync();
+            await StartEngineAsync();
+
+            var url = $"http://127.0.0.1:{_config.PortalPort}";
+            LauncherLog.Info($"门户地址：{url}（按 Ctrl+C 停止服务）");
+            if (_config.OpenBrowser)
+                ProcessHelpers.OpenBrowser(url);
+
+            while (!exitCts.IsCancellationRequested)
+            {
+                if (_engine != null && _engine.HasExited)
+                {
+                    LauncherLog.Error($"引擎进程已退出（exit code {_engine.ExitCode}），停止其余服务。日志：{Path.Combine(_logsDir, "engine.log")}");
+                    return 1;
+                }
+                await Task.Delay(500);
+            }
+            return 0;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+            await StopAllAsync();
+        }
+    }
+
+    // ───────────────────────── PostgreSQL ─────────────────────────
+
+    private async Task StartPostgresAsync()
+    {
+        if (string.Equals(_config.Postgres.Mode, "external", StringComparison.OrdinalIgnoreCase))
+        {
+            LauncherLog.Info("PostgreSQL：使用外部服务（不拉起本机进程）");
+            return;
+        }
+
+        var bin = ProcessHelpers.ResolveBinDir(
+            _config.Postgres.BinDir,
+            "HOMEAV_PG_BIN",
+            new[] { "runtime/postgres/bin", "runtime/pgsql/bin", "runtime/postgresql/bin", "runtime/pg/bin", "postgres/bin", "pgsql/bin" },
+            "initdb", "postgres");
+        if (bin == null)
+            throw new InvalidOperationException(
+                "未找到 PostgreSQL 可执行文件（initdb/postgres）。请将便携版 PostgreSQL 放到安装目录 runtime/postgres/bin，" +
+                "或用 --pg-bin / 环境变量 HOMEAV_PG_BIN 指定目录；也可使用 --no-managed-db 连接外部数据库。");
+        _pgBinDir = bin;
+
+        var port = _config.Postgres.Port;
+        if (ProcessHelpers.IsPortOpen("127.0.0.1", port))
+        {
+            LauncherLog.Warn($"PostgreSQL 端口 {port} 已被占用，视为已有服务运行中，跳过启动");
+            return;
+        }
+
+        _pgData = string.IsNullOrWhiteSpace(_config.Postgres.DataDir) ? Path.Combine(_dataDir, "data", "postgres") : _config.Postgres.DataDir;
+        Directory.CreateDirectory(_pgData);
+
+        var user = string.IsNullOrWhiteSpace(_config.Postgres.User) ? "homeav" : _config.Postgres.User;
+        var password = _config.Postgres.Password ?? "";
+        if (!File.Exists(Path.Combine(_pgData, "PG_VERSION")))
+        {
+            var initdb = ProcessHelpers.FindInDir(bin, "initdb")!;
+            LauncherLog.Info($"初始化 PostgreSQL 数据目录：{_pgData}");
+            var args = new List<string> { "-D", _pgData, "-U", user, "--encoding=UTF8", "--no-locale" };
+            string? pwFile = null;
+            try
+            {
+                if (!string.IsNullOrEmpty(password))
+                {
+                    pwFile = Path.Combine(Path.GetTempPath(), $"homeav-pg-pw-{Guid.NewGuid():N}");
+                    File.WriteAllText(pwFile, password);
+                    args.Add("--auth=scram-sha-256");
+                    args.Add($"--pwfile={pwFile}");
+                }
+                else
+                {
+                    args.Add("--auth=trust");
+                }
+                var (code, output) = await ProcessHelpers.RunCaptureAsync(initdb, args, null, 180_000);
+                if (code != 0)
+                    throw new InvalidOperationException($"initdb 失败（exit {code}）：{Tail(output)}");
+            }
+            finally
+            {
+                if (pwFile != null) { try { File.Delete(pwFile); } catch { } }
+            }
+        }
+
+        var postgres = ProcessHelpers.FindInDir(bin, "postgres")!;
+        var pargs = new[] { "-D", _pgData, "-p", port.ToString(), "-h", "127.0.0.1", "-k", _pgData };
+        _postgres = ProcessHelpers.StartLogged("postgres", postgres, pargs, null, _pgData, Path.Combine(_logsDir, "postgres.log"));
+        if (!await ProcessHelpers.WaitTcpAsync("127.0.0.1", port, TimeSpan.FromSeconds(30), _postgres))
+        {
+            var tail = ReadLogTail(Path.Combine(_logsDir, "postgres.log"));
+            throw new InvalidOperationException($"PostgreSQL 启动失败或超时（端口 {port}）。{tail}");
+        }
+        await EnsureDatabaseAsync(bin);
+        LauncherLog.Info($"PostgreSQL 已就绪：127.0.0.1:{port}/{_config.Postgres.Database}");
+    }
+
+    private async Task EnsureDatabaseAsync(string bin)
+    {
+        var port = _config.Postgres.Port.ToString();
+        var user = string.IsNullOrWhiteSpace(_config.Postgres.User) ? "homeav" : _config.Postgres.User;
+        var db = string.IsNullOrWhiteSpace(_config.Postgres.Database) ? "javlibrary" : _config.Postgres.Database;
+        var env = new Dictionary<string, string>();
+        if (!string.IsNullOrEmpty(_config.Postgres.Password)) env["PGPASSWORD"] = _config.Postgres.Password;
+
+        var psql = ProcessHelpers.FindInDir(bin, "psql");
+        if (psql != null)
+        {
+            var escaped = db.Replace("'", "''");
+            var (code, output) = await ProcessHelpers.RunCaptureAsync(psql, new[]
+            {
+                "-h", "127.0.0.1", "-p", port, "-U", user, "-d", "postgres",
+                "-tAc", $"SELECT 1 FROM pg_database WHERE datname = '{escaped}'"
+            }, env, 30_000);
+            if (code == 0 && output.Trim().StartsWith("1"))
+            {
+                LauncherLog.Info($"数据库 {db} 已存在");
+                return;
+            }
+            var quoted = "\"" + db.Replace("\"", "\"\"") + "\"";
+            var (code2, output2) = await ProcessHelpers.RunCaptureAsync(psql, new[]
+            {
+                "-h", "127.0.0.1", "-p", port, "-U", user, "-d", "postgres",
+                "-c", $"CREATE DATABASE {quoted}"
+            }, env, 30_000);
+            if (code2 != 0 && !output2.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"创建数据库 {db} 失败：{Tail(output2)}");
+            LauncherLog.Info($"已创建数据库 {db}");
+            return;
+        }
+
+        var createdb = ProcessHelpers.FindInDir(bin, "createdb");
+        if (createdb != null)
+        {
+            var (code, output) = await ProcessHelpers.RunCaptureAsync(createdb, new[]
+            {
+                "-h", "127.0.0.1", "-p", port, "-U", user, "-w", db
+            }, env, 30_000);
+            if (code != 0 && !output.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+                LauncherLog.Warn($"createdb 返回非 0（{Tail(output)}），将由引擎启动时自动创建数据库");
+            return;
+        }
+        LauncherLog.Warn("未找到 psql/createdb，跳过建库；将由引擎启动时自动创建数据库");
+    }
+
+    // ───────────────────────── Redis ─────────────────────────
+
+    private async Task StartRedisAsync()
+    {
+        if (string.Equals(_config.Redis.Mode, "external", StringComparison.OrdinalIgnoreCase))
+        {
+            LauncherLog.Info("Redis：使用外部服务（不拉起本机进程）");
+            return;
+        }
+
+        var bin = ProcessHelpers.ResolveBinDir(
+            _config.Redis.BinDir,
+            "HOMEAV_REDIS_BIN",
+            new[] { "runtime/redis/bin", "runtime/valkey/bin", "redis/bin", "valkey/bin" },
+            "redis-server", "valkey-server");
+        if (bin == null)
+            throw new InvalidOperationException(
+                "未找到 Redis/Valkey 可执行文件（redis-server/valkey-server）。请将便携版放到安装目录 runtime/redis/bin，" +
+                "或用 --redis-bin / 环境变量 HOMEAV_REDIS_BIN 指定目录；也可使用 --no-managed-redis 连接外部 Redis。");
+        _redisBinDir = bin;
+
+        var port = _config.Redis.Port;
+        if (ProcessHelpers.IsPortOpen("127.0.0.1", port))
+        {
+            LauncherLog.Warn($"Redis 端口 {port} 已被占用，视为已有服务运行中，跳过启动");
+            return;
+        }
+
+        var server = ProcessHelpers.FindInDir(bin, "redis-server") ?? ProcessHelpers.FindInDir(bin, "valkey-server")!;
+        _redisData = string.IsNullOrWhiteSpace(_config.Redis.DataDir) ? Path.Combine(_dataDir, "data", "redis") : _config.Redis.DataDir;
+        Directory.CreateDirectory(_redisData);
+        var args = new[]
+        {
+            "--port", port.ToString(), "--bind", "127.0.0.1", "--dir", _redisData,
+            "--appendonly", "yes", "--save", ""
+        };
+        _redis = ProcessHelpers.StartLogged("redis", server, args, null, _redisData, Path.Combine(_logsDir, "redis.log"));
+        if (!await ProcessHelpers.WaitTcpAsync("127.0.0.1", port, TimeSpan.FromSeconds(15), _redis))
+        {
+            var tail = ReadLogTail(Path.Combine(_logsDir, "redis.log"));
+            throw new InvalidOperationException($"Redis 启动失败或超时（端口 {port}）。{tail}");
+        }
+        LauncherLog.Info($"Redis 已就绪：127.0.0.1:{port}");
+    }
+
+    // ───────────────────────── 引擎 ─────────────────────────
+
+    private async Task StartEngineAsync()
+    {
+        var engine = ResolveEnginePath()
+            ?? throw new InvalidOperationException(
+                "未找到 HomeAvServerHeadless 引擎。请将引擎发布到安装目录 engine/ 下，" +
+                "或用 --engine / 环境变量 HOMEAV_ENGINE 指定 HomeAvServerHeadless 可执行文件或 .dll。");
+
+        string exe;
+        var args = new List<string>();
+        if (engine.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            var dotnet = ResolveDotnet()
+                ?? throw new InvalidOperationException("引擎是 .dll，但未找到 dotnet 运行时。请使用自包含发布，或设置 HOMEAV_DOTNET / 安装 .NET 运行时。");
+            exe = dotnet;
+            args.Add(engine);
+        }
+        else
+        {
+            exe = engine;
+        }
+
+        var env = new Dictionary<string, string>
+        {
+            ["HOMEAV_CONFIG_DIR"] = _configDir,
+            ["HOMEAV_DATA_DIR"] = _dataDir,
+            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+            ["ASPNETCORE_ENVIRONMENT"] = "Production"
+        };
+        var workDir = Path.GetDirectoryName(engine)!;
+        _engine = ProcessHelpers.StartLogged("engine", exe, args, env, workDir, Path.Combine(_logsDir, "engine.log"));
+        LauncherLog.Info($"正在启动引擎：{engine}");
+
+        var mgmt = $"http://127.0.0.1:{_config.ManagementPort}/api/auth/status";
+        if (!await ProcessHelpers.WaitHttpAsync(mgmt, TimeSpan.FromSeconds(90), _engine))
+        {
+            var tail = ReadLogTail(Path.Combine(_logsDir, "engine.log"));
+            throw new InvalidOperationException($"引擎启动失败或超时（{mgmt}）。{tail}");
+        }
+        var portal = $"http://127.0.0.1:{_config.PortalPort}/";
+        if (!await ProcessHelpers.WaitHttpAsync(portal, TimeSpan.FromSeconds(30), _engine))
+            LauncherLog.Warn($"门户 {portal} 暂未响应，请稍后手动刷新；日志：{Path.Combine(_logsDir, "engine.log")}");
+        LauncherLog.Info("引擎已就绪");
+    }
+
+    private string? ResolveEnginePath()
+    {
+        var candidates = new List<string>();
+        void AddCandidate(string? p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return;
+            p = p.Trim();
+            if (p.StartsWith("~/"))
+                p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), p[2..]);
+            if (Directory.Exists(p))
+            {
+                var names = OperatingSystem.IsWindows()
+                    ? new[] { "HomeAvServerHeadless.exe", "HomeAvServerHeadless.dll" }
+                    : new[] { "HomeAvServerHeadless", "HomeAvServerHeadless.dll" };
+                foreach (var n in names) candidates.Add(Path.Combine(p, n));
+            }
+            else
+            {
+                candidates.Add(p);
+            }
+        }
+
+        AddCandidate(_config.EnginePath);
+        AddCandidate(Environment.GetEnvironmentVariable("HOMEAV_ENGINE"));
+
+        var launcherDir = AppContext.BaseDirectory;
+        var engineNames = OperatingSystem.IsWindows()
+            ? new[] { "HomeAvServerHeadless.exe", "HomeAvServerHeadless.dll" }
+            : new[] { "HomeAvServerHeadless", "HomeAvServerHeadless.dll" };
+        foreach (var baseDir in new[]
+                 {
+                     Path.Combine(launcherDir, "engine"),
+                     launcherDir,
+                     Path.Combine(launcherDir, "..", "engine"),
+                     Path.GetFullPath(Path.Combine(launcherDir, "..", "..", "..", "publish", "osx-arm64")),
+                     Path.GetFullPath(Path.Combine(launcherDir, "..", "..", "..", "publish", "win-x64")),
+                     Path.GetFullPath(Path.Combine(launcherDir, "..", "..", "..", "HomeAvServerHeadless", "bin", "Release", "net10.0"))
+                 })
+        {
+            foreach (var n in engineNames) candidates.Add(Path.Combine(baseDir, n));
+        }
+
+        foreach (var c in candidates.Distinct())
+        {
+            if (File.Exists(c)) return Path.GetFullPath(c);
+        }
+        return null;
+    }
+
+    private static string? ResolveDotnet()
+    {
+        var env = Environment.GetEnvironmentVariable("HOMEAV_DOTNET");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return env;
+        var homeDotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet",
+            OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        if (File.Exists(homeDotnet)) return homeDotnet;
+        return ProcessHelpers.FindOnPath("dotnet");
+    }
+
+    // ───────────────────────── 停止 ─────────────────────────
+
+    private async Task StopAllAsync()
+    {
+        if (_engine != null)
+        {
+            LauncherLog.Info("停止引擎…");
+            await ProcessHelpers.StopProcessAsync(_engine, 10_000);
+            _engine = null;
+        }
+        await StopRedisAsync();
+        await StopPostgresAsync();
+        LauncherLog.Info("已停止全部服务");
+    }
+
+    private async Task StopRedisAsync()
+    {
+        if (_redis == null) return;
+        try
+        {
+            if (!_redis.HasExited)
+            {
+                LauncherLog.Info("停止 Redis…");
+                var cli = _redisBinDir != null
+                    ? (ProcessHelpers.FindInDir(_redisBinDir, "redis-cli") ?? ProcessHelpers.FindInDir(_redisBinDir, "valkey-cli"))
+                    : (ProcessHelpers.FindOnPath("redis-cli") ?? ProcessHelpers.FindOnPath("valkey-cli"));
+                if (cli != null)
+                {
+                    await ProcessHelpers.RunCaptureAsync(cli, new[] { "-h", "127.0.0.1", "-p", _config.Redis.Port.ToString(), "shutdown" }, null, 5_000);
+                }
+                await ProcessHelpers.StopProcessAsync(_redis, 5_000);
+            }
+        }
+        finally
+        {
+            _redis = null;
+        }
+    }
+
+    private async Task StopPostgresAsync()
+    {
+        if (_postgres == null) return;
+        try
+        {
+            if (!_postgres.HasExited)
+            {
+                LauncherLog.Info("停止 PostgreSQL…");
+                var pgCtl = _pgBinDir != null ? ProcessHelpers.FindInDir(_pgBinDir, "pg_ctl") : null;
+                if (pgCtl != null && !string.IsNullOrEmpty(_pgData))
+                {
+                    await ProcessHelpers.RunCaptureAsync(pgCtl, new[] { "-D", _pgData, "stop", "-m", "fast", "-w", "-t", "30" }, null, 35_000);
+                }
+                await ProcessHelpers.StopProcessAsync(_postgres, 8_000);
+            }
+        }
+        finally
+        {
+            _postgres = null;
+        }
+    }
+
+    private static string ReadLogTail(string path, int maxChars = 1200)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var len = (int)Math.Min(fs.Length, 8192);
+            fs.Seek(-len, SeekOrigin.End);
+            using var sr = new StreamReader(fs);
+            var text = sr.ReadToEnd();
+            if (text.Length > maxChars) text = text[^maxChars..];
+            return "日志尾部：\n" + text.Trim();
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static string Tail(string text, int max = 800)
+    {
+        text = (text ?? "").Trim();
+        return text.Length <= max ? text : text[^max..];
+    }
+}

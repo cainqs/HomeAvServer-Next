@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
+using Npgsql;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http;
@@ -31,6 +32,9 @@ public class ManagementApi
 
     // 全库备份互斥：同一时刻只允许一个备份在跑
     private static readonly SemaphoreSlim _dbBackupLock = new(1, 1);
+
+    // 全库恢复互斥：同一时刻只允许一个导入在跑
+    private static int _dbRestoreRunning;
 
     // Cover hotlink proxy: fetch remote images with a Referer header (JavBus/JavLibrary 防盗链)
     private static readonly HttpClient _imageClient = new()
@@ -869,7 +873,7 @@ public class ManagementApi
                 var result = await DbBackupService.RunAsync(
                     CrawlerSetting.DbConnectionString,
                     CrawlerSetting.DbDatabase,
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "HomeAvServer", "Backups"),
+                    DbBackupService.DefaultOutputDir,
                     8,
                     msg => logger?.LogInformation("[db-backup] {Msg}", msg));
                 return Results.Json(new
@@ -897,6 +901,171 @@ public class ManagementApi
         .WithName("RunDbBackup")
         .WithSummary("立即执行一次全库备份")
         .WithDescription("导出 PostgreSQL 全部表结构与数据 → ~/HomeAvServer/Backups，保留最近 8 份；返回生成文件路径与大小。");
+
+        // ── 初始化向导：状态检查 + 从备份 zip 导入数据库 ──
+        app.MapGet("/api/setup/status", async () =>
+        {
+            var dbHost = CrawlerSetting.DbHost;
+            var dbPort = CrawlerSetting.DbPort;
+            var database = CrawlerSetting.DbDatabase;
+            bool connected = false;
+            string? dbError = null;
+            long tableCount = 0;
+            long videoCount = 0;
+            bool hasAnyRows = false;
+            try
+            {
+                var cs = CrawlerSetting.DbConnectionString;
+                if (string.IsNullOrWhiteSpace(cs))
+                    throw new InvalidOperationException("数据库未配置（Crawler:DbHost 为空）");
+                await using var conn = new NpgsqlConnection(cs);
+                await conn.OpenAsync();
+                connected = true;
+                var tables = new List<string>();
+                await using (var cmd = new NpgsqlCommand(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name", conn))
+                await using (var r = await cmd.ExecuteReaderAsync())
+                {
+                    while (await r.ReadAsync()) tables.Add(r.GetString(0));
+                }
+                tableCount = tables.Count;
+                if (tables.Contains("videos"))
+                {
+                    await using var cmd = new NpgsqlCommand("SELECT count(*) FROM public.videos", conn);
+                    videoCount = Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0L);
+                    hasAnyRows = videoCount > 0;
+                }
+                if (!hasAnyRows)
+                {
+                    foreach (var t in tables)
+                    {
+                        var quoted = "\"" + t.Replace("\"", "\"\"") + "\"";
+                        await using var cmd = new NpgsqlCommand($"SELECT EXISTS (SELECT 1 FROM public.{quoted} LIMIT 1)", conn);
+                        if (Convert.ToBoolean(await cmd.ExecuteScalarAsync() ?? false)) { hasAnyRows = true; break; }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                dbError = ex.Message;
+            }
+
+            var envDir = Environment.GetEnvironmentVariable("HOMEAV_CONFIG_DIR");
+            var configDir = string.IsNullOrWhiteSpace(envDir) ? AppContext.BaseDirectory : envDir;
+            var envData = Environment.GetEnvironmentVariable("HOMEAV_DATA_DIR");
+            return Results.Json(new
+            {
+                dbConnected = connected,
+                dbError,
+                dbHost,
+                dbPort,
+                database,
+                tableCount,
+                videoCount,
+                hasData = hasAnyRows,
+                configDir,
+                dataDir = string.IsNullOrWhiteSpace(envData) ? configDir : envData,
+                backupDir = DbBackupService.DefaultOutputDir,
+                authRequired = !string.IsNullOrEmpty(AvPlayerSetting.AuthToken),
+                engine = "HomeAvServerHeadless"
+            });
+        })
+        .WithOpenApi()
+        .WithName("GetSetupStatus")
+        .WithSummary("初始化向导状态：数据库连通性、表数量、影片数量、配置/备份目录");
+
+        app.MapPost("/api/setup/restore", async (HttpContext context) =>
+        {
+            string? zipPath = null;
+            bool uploadedTemp = false;
+            bool replace = false;
+            try
+            {
+                if (context.Request.HasFormContentType)
+                {
+                    var form = await context.Request.ReadFormAsync();
+                    replace = string.Equals(form["replace"].ToString(), "true", StringComparison.OrdinalIgnoreCase)
+                              || form["replace"].ToString() == "1";
+                    var file = form.Files.FirstOrDefault();
+                    if (file == null || file.Length == 0)
+                        return ErrorResults.BadRequest("缺少备份 zip 文件");
+                    if (file.Length > 2L * 1024 * 1024 * 1024)
+                        return ErrorResults.BadRequest("备份文件过大（上限 2GB）");
+                    var envDir = Environment.GetEnvironmentVariable("HOMEAV_CONFIG_DIR");
+                    var uploadDir = Path.Combine(string.IsNullOrWhiteSpace(envDir) ? AppContext.BaseDirectory : envDir, "uploads");
+                    Directory.CreateDirectory(uploadDir);
+                    var safeName = Path.GetFileName(file.FileName ?? "backup.zip");
+                    zipPath = Path.Combine(uploadDir, $"restore-{DateTime.Now:yyyyMMdd_HHmmss}-{Guid.NewGuid().ToString("N")[..6]}-{safeName}");
+                    await using (var fs = new FileStream(zipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20, useAsync: true))
+                    {
+                        await file.CopyToAsync(fs);
+                    }
+                    uploadedTemp = true;
+                }
+                else
+                {
+                    var req = await context.Request.ReadFromJsonAsync<DbRestoreRequest>();
+                    zipPath = req?.Path;
+                    replace = req?.Replace ?? false;
+                }
+
+                if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+                    return ErrorResults.BadRequest("备份文件不存在");
+
+                if (string.IsNullOrWhiteSpace(CrawlerSetting.DbHost) || string.IsNullOrWhiteSpace(CrawlerSetting.DbConnectionString))
+                    return ErrorResults.BadRequest("数据库未配置（Crawler:DbHost 为空）");
+
+                if (Interlocked.CompareExchange(ref _dbRestoreRunning, 1, 0) != 0)
+                    return Results.Json(new { ok = false, error = "已有数据库导入任务在运行中" }, statusCode: StatusCodes.Status409Conflict);
+
+                var replaceFlag = replace;
+                var restorePath = zipPath;
+                var isTemp = uploadedTemp;
+                var (opId, _) = OperationRunner.StartBackground("db-restore", "开始导入数据库备份…", async op =>
+                {
+                    try
+                    {
+                        var result = await DbRestoreService.RunAsync(
+                            CrawlerSetting.DbConnectionString,
+                            CrawlerSetting.DbDatabase,
+                            restorePath,
+                            replaceFlag,
+                            msg => op.Logs.Add($"[{DateTime.Now:HH:mm:ss}] {msg}"));
+                        op.Result = new
+                        {
+                            result.TableCount,
+                            result.TotalRows,
+                            result.CopyBlocks,
+                            result.ElapsedMs,
+                            backup = Path.GetFileName(restorePath)
+                        };
+                        op.CurrentInfo = $"导入完成：{result.CopyBlocks} 个数据块 / {result.TotalRows} 行";
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _dbRestoreRunning, 0);
+                        if (isTemp)
+                        {
+                            try { if (File.Exists(restorePath)) File.Delete(restorePath); } catch { }
+                        }
+                    }
+                });
+
+                return Results.Json(new { ok = true, opId });
+            }
+            catch (Exception ex)
+            {
+                if (uploadedTemp && zipPath != null)
+                {
+                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                }
+                return ErrorResults.BadRequest(ex.Message);
+            }
+        })
+        .WithOpenApi()
+        .WithName("RestoreDatabaseBackup")
+        .WithSummary("从备份 zip 导入数据库（multipart 上传 file，或 JSON path）；返回 opId 供轮询进度")
+        .WithDescription("支持 DbBackupService 生成的 zip（backup.sql + manifest.json）。目标库已有数据时需传 replace=true（会先重置 public schema）。");
 
         // ── PlayTab: delete a local file ──
         app.MapPost("/api/playtab/delete", async (HttpContext context) =>
@@ -2547,6 +2716,12 @@ public class ManagementApi
 public class PathRequest
 {
     public string? Path { get; set; }
+}
+
+public class DbRestoreRequest
+{
+    public string? Path { get; set; }
+    public bool Replace { get; set; }
 }
 
 public class SubtitleRequest

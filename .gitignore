@@ -375,3 +375,9 @@ JavLibraryScrapling/data/
 *.pyc
 __pycache__/
 HomeAvMacOS/.build/
+
+# Local test data
+.tmp-*/
+
+# TS incremental build info
+*.tsbuildinfo

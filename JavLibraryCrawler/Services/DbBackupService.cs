@@ -34,6 +34,10 @@ public static class DbBackupService
         public List<BackupTableInfo> Tables { get; set; } = new();
     }
 
+    /// <summary>默认备份输出目录：~/HomeAvServer/Backups（跨平台，用户主目录推导）。</summary>
+    public static string DefaultOutputDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "HomeAvServer", "Backups");
+
     public sealed class BackupResult
     {
         public string FilePath { get; set; } = "";
@@ -349,7 +353,7 @@ public static class DbBackupService
                         foreach (var (seq, table, column) in seqOwners)
                         {
                             await writer.WriteLineAsync(
-                                $"SELECT pg_catalog.setval('public.{QuoteIdent(seq)}', COALESCE((SELECT MAX({QuoteIdent(column)}) FROM public.{QuoteIdent(table)}), 0), true);");
+                                $"SELECT pg_catalog.setval('public.{QuoteIdent(seq)}', GREATEST(COALESCE((SELECT MAX({QuoteIdent(column)}) FROM public.{QuoteIdent(table)}), 0), 1), COALESCE((SELECT MAX({QuoteIdent(column)}) FROM public.{QuoteIdent(table)}), 0) > 0);");
                         }
                         await writer.WriteLineAsync();
                         await writer.WriteLineAsync("-- Backup complete");

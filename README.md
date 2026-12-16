@@ -94,6 +94,8 @@ dotnet run --project Playground/Playground.csproj
 
 ## 部署
 
+- **单机启动器（MVP，推荐新用户）**：`HomeAvServerLauncher` 首次运行选择「本机运行服务 / 连接外部服务器」；本机服务自动拉起 PostgreSQL、Redis 与 Headless 引擎，门户「初始化向导」可在空库时导入备份 zip。详见 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)。
+
 - **AI / 新环境从零部署（推荐入口）**：[`AGENTS.md`](AGENTS.md) + [`docs/AI-DEPLOYMENT.md`](docs/AI-DEPLOYMENT.md)（三机拓扑与单机部署、PostgreSQL/Redis/Bark/Everything/115 浏览器与扩展、WinForms/Headless/Mac 构建发布、验证与排障）
 - **现网三机运维**：[`INFRA-RUNBOOK.md`](INFRA-RUNBOOK.md)
 - **Windows 桌面部署**：见 [`DEPLOY-WINDOWS.md`](DEPLOY-WINDOWS.md)（历史路径以 `docs/AI-DEPLOYMENT.md` / `docs/MEMORY.md` 为准）
@@ -105,7 +107,8 @@ dotnet run --project Playground/Playground.csproj
 
 ```
 HomeAvServer/               WinForms 桌面 UI（Main.cs，tab 界面）；AvPlayer/*.cs 源链接共享
-HomeAvServerHeadless/       无头控制台服务（3000/3100/3200/3400 + 爬虫 + 索引 + 备份）
+HomeAvServerHeadless/       无头控制台服务（3000/3100/3200/3400 + 爬虫 + 索引 + 备份 + DB 恢复 CLI）
+HomeAvServerLauncher/       单机启动器（server/client 模式、托管本机 PostgreSQL/Redis/引擎、首次向导）
 Managers/                   业务逻辑类库（设置 / 文件管理 / 驱动器 / Redis 缓存 / 报表）
 JavLibraryCrawler/          爬虫库（JavLibrary / JavBus + DB / Redis / Bark / Everything / 代理 / AV 索引 / DB 备份）
 Playground/                 手工验证用控制台

@@ -14,6 +14,7 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 | 路径 | 说明 |
 |---|---|
 | `HomeAvServer/` | WinForms 桌面端（`net10.0-windows`）。local 模式自带 3100/3200/爬虫后台；remote 模式只当客户端。`AvPlayer/*.cs` 是共享后端源码 |
+| `HomeAvServerLauncher/` | 单机启动器（MVP）：server/client 模式、托管本机 PostgreSQL/Redis/引擎、生成数据目录配置；详见 `docs/LAUNCHER.md` |
 | `HomeAvServerHeadless/` | 跨平台无头服务（`net10.0`，控制台/自包含）。3000 门户 + 3100 AvPlayer + 3200 Management + 3400 Jellyfin + 爬虫 + AV 文件索引 + DB 备份入口 |
 | `Managers/` | 业务逻辑类库（static/async，无 DI、禁用 nullable） |
 | `JavLibraryCrawler/` | 爬虫库（JavLibrary/JavBus、DB、Redis、Bark、Everything、代理、AV 索引、备份） |
@@ -63,6 +64,7 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 - **爬虫任务**：`CrawlBackgroundService` 按 `Crawler:CrawlHours`（默认 `[6,18]`，北京时间）每天两次抓取 JavLibrary + JavBus；启动/重启不立即抓取；爬虫任务**只读 Redis** 判断本地/115 是否存在（`/api/d115/exists` 已改为只查 Redis 索引），不触发文件同步。
 - **报表**：`/api/report/library`（本地索引）与 `/api/report/115`（115 索引）只读 Redis + DB 元数据聚合，不扫描文件。
 - **DB 备份**：`DbBackupService` 用 Npgsql 直接导出全部 public 表为 zip（`backup.sql` + `manifest.json`）；CLI `HomeAvServerHeadless --db-backup [--out dir] [--keep N]`；HTTP `POST /api/db-backup/run`（并发返回 409）；现网由 launchd `com.homeavserver.db-backup` 每周日 21:00 用 curl 调 HTTP 接口。
+- **DB 恢复/首次向导**：`DbRestoreService` 流式执行 `backup.sql`（COPY 文本导入，事务内完成，空表 setval 兼容）；CLI `HomeAvServerHeadless --db-restore <zip> [--replace] [--config-dir dir]`；HTTP `GET /api/setup/status`、`POST /api/setup/restore`（multipart 上传或 JSON path，后台 op）；门户 `/setup`「初始化向导」；启动器通过 `HOMEAV_CONFIG_DIR` 让引擎读取 `<dataDir>/config/appsettings.json`。
 - **115**：`D115Service` 先探本机 CDP（`D115:Port=9300`），失败回退 Redis 会话；`D115SessionRefreshService` 已不被任何宿主启动（保留参考）；Windows remote 模式不驱动 115，全部走 m4 API。
 - **双端一致性**：`HomeAvServer/AvPlayer/*.cs` 通过 csproj 源码链接编进 WinForms 与 Headless，改后必须两端同行为。
 

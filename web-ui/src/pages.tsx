@@ -18,6 +18,7 @@ import {
   Download,
   ImagePlus,
   Subtitles,
+  Settings,
 } from 'lucide-react'
 import { DashboardPage } from './pages/DashboardPage'
 import { DrivesPage } from './pages/DrivesPage'
@@ -37,6 +38,7 @@ import { D115Page } from './pages/D115Page'
 import { CoverSyncPage } from './pages/CoverSyncPage'
 import { DisplaySwitchPage } from './pages/DisplaySwitchPage'
 import { SubtitlePage } from './pages/SubtitlePage'
+import { SetupPage } from './pages/SetupPage'
 
 export interface PageDef {
   path: string
@@ -64,4 +66,5 @@ export const pages: PageDef[] = [
   { path: '/cover-sync', title: '补封面', icon: <ImagePlus size={17} />, element: <CoverSyncPage /> },
   { path: '/display', title: '显示器切换', icon: <Monitor size={17} />, element: <DisplaySwitchPage /> },
   { path: '/subtitle', title: '字幕生成', icon: <Subtitles size={17} />, element: <SubtitlePage /> },
+  { path: '/setup', title: '初始化向导', icon: <Settings size={17} />, element: <SetupPage /> },
 ]
