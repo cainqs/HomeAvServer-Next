@@ -55,7 +55,7 @@ public class JavBusController : ControllerBase
     {
         try
         {
-            var videos = await _crawlService.SearchCodeAcrossSources(code);
+            var videos = await _javBusService.SearchByCode(code);
             if (videos.Count == 0)
             {
                 return NotFound(new { message = $"Video {code} not found" });
@@ -78,7 +78,7 @@ public class JavBusController : ControllerBase
     {
         try
         {
-            var video = await _crawlService.VideoByUrlAcrossSources(url);
+            var video = await _javBusService.GetVideoByUrl(url);
             if (video == null)
             {
                 return NotFound(new { message = "Video not found" });

@@ -46,15 +46,19 @@ public class FlareSolverrClient
                     {
                         ["cmd"] = "request.get",
                         ["url"] = url,
-                        ["maxTimeout"] = 60000
+                        ["maxTimeout"] = 120000
                     };
-                    if (!string.IsNullOrEmpty(session)) payload["session"] = session;
+                    if (!string.IsNullOrEmpty(session))
+                    {
+                        payload["session"] = session;
+                        payload["session_ttl_minutes"] = 30; // 防止异常退出后浏览器 session 永久泄漏
+                    }
 
                     var json = JsonConvert.SerializeObject(payload);
                     using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
                     var client = _httpClientFactory.CreateClient();
-                    client.Timeout = TimeSpan.FromMinutes(2);
+                    client.Timeout = TimeSpan.FromMinutes(3);
                     using var response = await client.PostAsync(endpoint, content, ct);
                     var responseBody = await response.Content.ReadAsStringAsync(ct);
 
@@ -62,7 +66,11 @@ public class FlareSolverrClient
                     if (result?["status"]?.ToString() != "ok")
                     {
                         var error = result?["message"]?.ToString() ?? $"HTTP {(int)response.StatusCode}";
-                        if (!string.IsNullOrEmpty(session)) _sessionId = null; // 下次重试重建会话，避免卡死在失效浏览器上
+                        if (!string.IsNullOrEmpty(session))
+                        {
+                            _sessionId = null; // 下次重试重建会话，避免卡死在失效浏览器上
+                            await DestroySessionAsync(endpoint, session, ct);
+                        }
                         throw new Exception($"FlareSolverr error: {error}");
                     }
 
@@ -77,6 +85,12 @@ public class FlareSolverrClient
                 catch (Exception ex)
                 {
                     lastEx = ex;
+                    var staleSession = _sessionId;
+                    if (!string.IsNullOrEmpty(staleSession))
+                    {
+                        _sessionId = null;
+                        await DestroySessionAsync(endpoint, staleSession, CancellationToken.None);
+                    }
                     if (attempt >= maxRetries) break;
                     _logger.LogWarning(ex, "FlareSolverr attempt {Attempt} failed, retrying...", attempt);
                     await Task.Delay(2000 * attempt, ct);
@@ -88,6 +102,23 @@ public class FlareSolverrClient
         finally
         {
             _sessionGate.Release();
+        }
+    }
+
+    private async Task DestroySessionAsync(string endpoint, string session, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(session)) return;
+        try
+        {
+            using var content = new StringContent(JsonConvert.SerializeObject(new { cmd = "sessions.destroy", session }), Encoding.UTF8, "application/json");
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(5);
+            using var _ = await client.PostAsync(endpoint, content, ct);
+            _logger.LogInformation("FlareSolverr session destroyed: {Session}", session);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to destroy FlareSolverr session {Session}", session);
         }
     }
 

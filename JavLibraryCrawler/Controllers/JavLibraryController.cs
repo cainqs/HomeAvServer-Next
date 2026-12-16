@@ -55,8 +55,8 @@ public class JavLibraryController : ControllerBase
             return BadRequest("Code cannot be empty");
         }
 
-        _logger.LogInformation("Searching by code across sources: {Code}", code);
-        var videos = await _crawlService.SearchCodeAcrossSources(code);
+        _logger.LogInformation("Searching by code (JavLibrary): {Code}", code);
+        var videos = await _javLibraryService.SearchByCode(code);
 
         if (videos.Count == 0)
         {

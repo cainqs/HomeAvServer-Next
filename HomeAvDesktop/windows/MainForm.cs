@@ -22,6 +22,7 @@ public sealed class MainForm : Form
     private bool _didInitialLoad;
     private bool _trayHintShown;
     private bool _initialized;
+    private CoreWebView2Environment _webViewEnv;
 
     public MainForm()
     {
@@ -213,6 +214,7 @@ public sealed class MainForm : Form
         var userDataDir = Path.Combine(_store.DataDir, "webview2");
         Directory.CreateDirectory(userDataDir);
         var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
+        _webViewEnv = env;
         await _webView.EnsureCoreWebView2Async(env);
         _bridgeScript = LoadEmbeddedBridgeScript();
 
@@ -230,7 +232,8 @@ public sealed class MainForm : Form
         core.NewWindowRequested += (_, ev) =>
         {
             ev.Handled = true;
-            OpenProtocol(ev.Uri);
+            if (IsInternalPortalUrl(ev.Uri)) OpenInternalWindow(ev.Uri);
+            else OpenProtocol(ev.Uri);
         };
         core.NavigationStarting += (_, ev) =>
         {
@@ -359,6 +362,76 @@ public sealed class MainForm : Form
             Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
         }
         catch { }
+    }
+
+    private bool IsInternalPortalUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return false;
+        Uri baseUri = _webView?.Source;
+        if (baseUri == null || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            var cfg = _store.Read();
+            var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
+            if (!Uri.TryCreate(portal, UriKind.Absolute, out baseUri)) return false;
+        }
+        return uri.Host.Equals(baseUri.Host, StringComparison.OrdinalIgnoreCase) && uri.Port == baseUri.Port;
+    }
+
+    private void OpenInternalWindow(string url)
+    {
+        if (_webViewEnv == null) return;
+        var form = new Form
+        {
+            Text = "HomeAV Next - 任务详情",
+            Width = 1280,
+            Height = 820,
+            MinimumSize = new Size(900, 600),
+            StartPosition = FormStartPosition.CenterParent,
+            Icon = SystemIcons.Application,
+            BackColor = Color.FromArgb(20, 22, 26),
+        };
+        var wv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 26) };
+        form.Controls.Add(wv);
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                await wv.EnsureCoreWebView2Async(_webViewEnv);
+                var c = wv.CoreWebView2;
+                if (c == null) return;
+                c.Settings.IsStatusBarEnabled = false;
+                c.Settings.AreDefaultContextMenusEnabled = true;
+                c.Settings.AreDevToolsEnabled = true;
+                c.Settings.IsSwipeNavigationEnabled = false;
+                if (!string.IsNullOrEmpty(_bridgeScript))
+                    await c.AddScriptToExecuteOnDocumentCreatedAsync(_bridgeScript);
+                c.NewWindowRequested += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    if (IsInternalPortalUrl(ev.Uri)) OpenInternalWindow(ev.Uri);
+                    else OpenProtocol(ev.Uri);
+                };
+                c.NavigationStarting += (_, ev) =>
+                {
+                    if (Uri.TryCreate(ev.Uri, UriKind.Absolute, out var uri))
+                    {
+                        var scheme = uri.Scheme.ToLowerInvariant();
+                        if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob")
+                        {
+                            if (new[] { "iina", "potplayer", "vlc", "magnet", "file" }.Contains(scheme))
+                            {
+                                ev.Cancel = true;
+                                OpenProtocol(ev.Uri);
+                            }
+                        }
+                    }
+                };
+                c.Navigate(url);
+            }
+            catch { }
+        };
+        form.Show(this);
     }
 
     private void OpenProtocol(string url)

@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var bridgeScriptSource: String = ""
     private var lastServiceError: String = ""
     private var didInitialLoad = false
+    private var childWindows: [NSWindow] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         service = ServiceManager(store: store)
@@ -642,8 +643,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
     }
 
+    /// 判断 URL 是否属于当前门户站点（同 host + 同 port），用于把任务详情等站内链接多开为新窗口。
+    private func isInternalPortalURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        var base = webView?.url
+        if base == nil || base?.scheme != "http" && base?.scheme != "https" {
+            let cfg = store.read()
+            base = URL(string: normalizedPortalUrl(cfg))
+        }
+        guard let b = base, let bHost = b.host, let uHost = url.host else { return false }
+        return uHost.lowercased() == bHost.lowercased() && url.port == b.port
+    }
+
+    private func openChildWindow(configuration: WKWebViewConfiguration, url: URL) -> WKWebView {
+        let child = WKWebView(frame: .zero, configuration: configuration)
+        child.uiDelegate = self
+        child.navigationDelegate = self
+        child.allowsBackForwardNavigationGestures = true
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "HomeAV - 任务详情"
+        win.minSize = NSSize(width: 900, height: 600)
+        win.isReleasedWhenClosed = false
+        win.contentView = child
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        childWindows.append(win)
+
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self, weak win] _ in
+            guard let self = self, let win = win else { return }
+            self.childWindows.removeAll { $0 === win }
+        }
+        // WebKit 会把 navigationAction 的请求加载到返回的 WKWebView 中
+        return child
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
+            if isInternalPortalURL(url) {
+                return openChildWindow(configuration: configuration, url: url)
+            }
             let scheme = url.scheme?.lowercased() ?? ""
             if scheme == "http" || scheme == "https" || ["iina", "potplayer", "vlc", "magnet", "file"].contains(scheme) {
                 NSWorkspace.shared.open(url)
@@ -673,6 +717,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            if isInternalPortalURL(url) {
+                decisionHandler(.allow)
+                return
+            }
             // 仅当不是当前站点时才当作外部链接（某些页面用 target=_blank 打开下载直链）
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
