@@ -7,7 +7,8 @@ import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { usePlayer } from '../components/player/PlayerProvider'
 import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
-import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
+import { buildPlaylist, playListLocal, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
+import { deleteLocal, isLocalClient } from '../lib/localFileOps'
 import { useHotkeys } from '../lib/useHotkeys'
 import { copyText } from '../lib/clipboard'
 
@@ -103,6 +104,11 @@ export function PlayRecentPage() {
     if (list.length === 0) return
     // 多选：走后端生成 .m3u，IINA/PotPlayer 精确按选中清单播放（不再把整个同目录塞进播放列表）。
     if (list.length > 1) {
+      const local = await playListLocal(list)
+      if (local.handled) {
+        setMsg(local.ok ? `已按选中顺序在本地播放（${list.length} 个）` : localPlayFailMessage())
+        return
+      }
       const target = await buildPlaylist(list)
       if (target) {
         const ok = playLocal(target.link)
@@ -128,6 +134,14 @@ export function PlayRecentPage() {
     setBusy(true)
     setMsg('')
     try {
+      if (isLocalClient()) {
+        const r = await deleteLocal(list)
+        setMsg(`已在本机删除 ${r.deleted} 个文件${r.failed.length ? `，失败 ${r.failed.length} 个` : ''}`)
+        setFiles((prev) => prev.filter((f) => !selected.has(f.fullName)))
+        setSelected(new Set())
+        setAnchor(null)
+        return
+      }
       const res = await post<{ deleted: number; failed: string[] }>('/api/playrecent/delete', { files: list })
       setMsg(`已删除 ${res.deleted} 个文件${res.failed?.length ? `，失败 ${res.failed.length} 个` : ''}`)
       setFiles((prev) => prev.filter((f) => !selected.has(f.fullName)))
