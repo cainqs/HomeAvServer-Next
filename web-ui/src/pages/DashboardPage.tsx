@@ -78,6 +78,46 @@ interface D115Session {
   updatedAt?: number | null
 }
 
+function isLoopbackHost(host?: string): boolean {
+  if (!host) return true
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase()
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1'
+}
+
+function serverDisplayHost(): string {
+  return window.location.hostname || '127.0.0.1'
+}
+
+// Client 模式下后端返回的是 server 本机地址（127.0.0.1:端口）；展示时替换为当前访问的 server 主机名，
+// 这样客户端只配置 server 地址，仪表盘即可看到 server 实际 host:端口。
+function displayHostPort(host?: string, port?: number | string): string {
+  if (!host) return ''
+  let h = host.trim()
+  let p = port != null ? String(port) : ''
+  const m = h.match(/^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/)
+  if (m) {
+    h = m[1]
+    if (m[2] && !p) p = m[2]
+  }
+  if (isLoopbackHost(h)) h = serverDisplayHost()
+  return p ? `${h}:${p}` : h
+}
+
+function displayUrl(url?: string): string {
+  if (!url) return ''
+  try {
+    const u = new URL(url)
+    if (isLoopbackHost(u.hostname)) {
+      const host = serverDisplayHost()
+      u.hostname = host.includes(':') ? `[${host}]` : host
+      return u.toString().replace(/\/$/, '')
+    }
+    return url
+  } catch {
+    return url
+  }
+}
+
 function StatusDot({ ok }: { ok: boolean }) {
   return (
     <span className="inline-flex h-2.5 w-2.5 shrink-0 items-center justify-center">
@@ -274,7 +314,7 @@ export function DashboardPage() {
                 <StatusDot ok={status.redis.connected} />
               </CardHeader>
               <CardContent className="space-y-1.5">
-                <Row label="地址" value={status.redis.host} />
+                <Row label="地址" value={displayHostPort(status.redis.host)} />
                 <Row label="状态" value={status.redis.connected ? '已连接' : '断开'} />
                 <Row
                   label="内存使用"
@@ -300,7 +340,7 @@ export function DashboardPage() {
                 <StatusDot ok={status.db.connected} />
               </CardHeader>
               <CardContent className="space-y-1.5">
-                <Row label="地址" value={status.db.port ? `${status.db.host}:${status.db.port}` : status.db.host} />
+                <Row label="地址" value={displayHostPort(status.db.host, status.db.port)} />
                 <Row label="数据库" value={status.db.database} />
                 <Row label="状态" value={status.db.connected ? '已连接' : '断开'} />
                 <Row label="影片数" value={status.db.videoCount?.toLocaleString()} />
@@ -317,7 +357,7 @@ export function DashboardPage() {
                 <StatusDot ok={status.bark.reachable} />
               </CardHeader>
               <CardContent className="space-y-1.5">
-                <Row label="地址" value={status.bark.url} />
+                <Row label="地址" value={displayUrl(status.bark.url)} />
                 <Row label="状态" value={status.bark.reachable ? '可达' : '不可达'} />
                 {status.bark.error && <p className="text-xs text-[var(--danger)]">{status.bark.error}</p>}
                 {(status.bark.targets?.length ?? 0) > 0 && (
@@ -393,7 +433,7 @@ export function DashboardPage() {
                   label="FlareSolverr"
                   value={!status.flareSolverr?.configured ? '未配置' : status.flareSolverr.reachable ? `可达${status.flareSolverr.status ? ` (HTTP ${status.flareSolverr.status})` : ''}` : '不可达'}
                 />
-                <Row label="地址" value={status.flareSolverr?.url} />
+                <Row label="地址" value={displayUrl(status.flareSolverr?.url)} />
                 {status.flareSolverr?.error && <p className="text-xs text-[var(--danger)]">{status.flareSolverr.error}</p>}
               </CardContent>
             </Card>
