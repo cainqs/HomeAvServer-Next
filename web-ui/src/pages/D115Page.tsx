@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { get, post } from '../api/client'
+import { getDesktopNative } from '../lib/desktop'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -182,6 +183,15 @@ export function D115Page() {
     setExtError('')
     setExtNotice('')
     try {
+      const native = getDesktopNative()
+      if (native?.platform === 'windows') {
+        const res = await native.prepareExtension()
+        if (res.ok && res.path) {
+          setPreparedPath(res.path)
+          setExtNotice(`已在客户端解压扩展文件夹：${res.path}（复制该路径，在客户端 Chrome「加载已解压的扩展程序」中选择它）`)
+        } else setExtError(res.error || '准备扩展文件夹失败')
+        return
+      }
       const res = await post<{ ok: boolean; path?: string; error?: string }>('/api/d115/extension/prepare')
       if (res.ok && res.path) {
         setPreparedPath(res.path)
@@ -199,6 +209,13 @@ export function D115Page() {
     setExtError('')
     setExtNotice('')
     try {
+      const native = getDesktopNative()
+      if (native?.platform === 'windows') {
+        const res = await native.openChromeExtensions()
+        if (res.ok) setExtNotice(`已在客户端浏览器打开扩展程序页（chrome://extensions/）`)
+        else setExtError(res.error || '打开失败')
+        return
+      }
       const res = await post<{ ok: boolean; browser?: string; msg?: string }>('/api/d115/extension/open-chrome-extensions')
       if (res.ok) setExtNotice(`已在 ${res.browser || '浏览器'} 打开扩展程序页（chrome://extensions/）`)
       else setExtError(res.msg || '打开失败')

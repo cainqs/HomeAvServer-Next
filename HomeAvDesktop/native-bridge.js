@@ -68,6 +68,8 @@
     openExternal: function (url) { return send('openExternal', { url: url }); },
     openLogs: function () { return send('openLogs', {}); },
     reload: function () { return send('reload', {}); },
-    showWindow: function () { return send('showWindow', {}); }
+    showWindow: function () { return send('showWindow', {}); },
+    prepareExtension: function () { return send('prepareExtension', {}); },
+    openChromeExtensions: function () { return send('openChromeExtensions', {}); }
   };
 })();

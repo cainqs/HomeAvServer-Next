@@ -45,6 +45,8 @@ export interface HomeAvNative {
   openLogs: () => Promise<string>
   reload: () => Promise<boolean>
   showWindow: () => Promise<boolean>
+  prepareExtension: () => Promise<{ ok: boolean; path?: string; error?: string }>
+  openChromeExtensions: () => Promise<{ ok: boolean; browser?: string; error?: string }>
 }
 
 export function getDesktopNative(): HomeAvNative | null {

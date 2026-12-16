@@ -1,6 +1,7 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -247,6 +248,18 @@ public sealed class MainForm : Form
                     }
                 }
             }
+        };
+        core.DownloadStarting += (_, ev) =>
+        {
+            try
+            {
+                var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                Directory.CreateDirectory(downloads);
+                var name = Path.GetFileName(ev.ResultFilePath);
+                if (string.IsNullOrWhiteSpace(name)) name = "download";
+                ev.ResultFilePath = UniquePath(Path.Combine(downloads, name));
+            }
+            catch { }
         };
     }
 
@@ -771,9 +784,117 @@ public sealed class MainForm : Form
                 Reply(id, true, JsonValue.Create(true));
                 break;
 
+            case "prepareExtension":
+                Task.Run(() => PrepareExtension(id));
+                break;
+
+            case "openChromeExtensions":
+                Task.Run(() => OpenChromeExtensions(id));
+                break;
+
             default:
                 Reply(id, false, error: "未知的原生方法：" + method);
                 break;
+        }
+    }
+
+    private void PrepareExtension(long id)
+    {
+        try
+        {
+            var cfg = _store.Read();
+            var origin = DesktopConfigStore.NormalizePortalUrl(cfg);
+            if (string.IsNullOrWhiteSpace(origin))
+            {
+                Reply(id, false, error: "未配置服务器地址");
+                return;
+            }
+            var zipUrl = origin.TrimEnd('/') + "/api/d115/extension/zip";
+            var target = Path.Combine(_store.DataDir, "115-extension", "115-session-uploader");
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.CreateDirectory(target);
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
+            using var resp = http.GetAsync(zipUrl).GetAwaiter().GetResult();
+            if (!resp.IsSuccessStatusCode)
+            {
+                Reply(id, false, error: $"下载扩展失败（HTTP {(int)resp.StatusCode}）");
+                return;
+            }
+            using var ms = new MemoryStream();
+            resp.Content.CopyToAsync(ms).GetAwaiter().GetResult();
+            ms.Position = 0;
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+            foreach (var entry in zip.Entries)
+            {
+                if (string.IsNullOrEmpty(entry.Name)) continue;
+                var full = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                var rel = full;
+                var sep = full.IndexOf(Path.DirectorySeparatorChar);
+                if (sep >= 0 && sep + 1 < full.Length) rel = full.Substring(sep + 1);
+                var dest = Path.Combine(target, rel);
+                var parent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                entry.ExtractToFile(dest, true);
+            }
+            Reply(id, true, new JsonObject { ["ok"] = true, ["path"] = target });
+        }
+        catch (Exception ex)
+        {
+            Reply(id, false, error: "准备扩展失败：" + ex.Message);
+        }
+    }
+
+    private void OpenChromeExtensions(long id)
+    {
+        try
+        {
+            var browser = ResolveChromiumBrowser();
+            if (browser == null)
+            {
+                Reply(id, false, error: "未找到 Chrome / Edge / Chromium，请先安装浏览器");
+                return;
+            }
+            var isEdge = Path.GetFileNameWithoutExtension(browser).Equals("msedge", StringComparison.OrdinalIgnoreCase);
+            var psi = new ProcessStartInfo { FileName = browser, UseShellExecute = false };
+            psi.ArgumentList.Add(isEdge ? "edge://extensions/" : "chrome://extensions/");
+            Process.Start(psi);
+            Reply(id, true, new JsonObject { ["ok"] = true, ["browser"] = browser });
+        }
+        catch (Exception ex)
+        {
+            Reply(id, false, error: "打开扩展页失败：" + ex.Message);
+        }
+    }
+
+    private static string ResolveChromiumBrowser()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pfx = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new[]
+        {
+            Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pfx, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pfx, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pf, "Chromium", "Application", "chrome.exe"),
+        };
+        foreach (var p in candidates)
+            if (File.Exists(p)) return p;
+        return null;
+    }
+
+    private static string UniquePath(string path)
+    {
+        if (!File.Exists(path)) return path;
+        var dir = Path.GetDirectoryName(path) ?? "";
+        var name = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (var i = 1; ; i++)
+        {
+            var candidate = Path.Combine(dir, $"{name} ({i}){ext}");
+            if (!File.Exists(candidate)) return candidate;
         }
     }
 }
