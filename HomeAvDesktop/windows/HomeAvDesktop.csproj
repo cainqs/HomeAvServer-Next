@@ -20,4 +20,13 @@
     <EmbeddedResource Include="..\native-bridge.js" Link="native-bridge.js" LogicalName="HomeAvDesktop.native-bridge.js" />
   </ItemGroup>
 
+  <!-- WinForms 壳用不到 WebView2 的 WPF 程序集；但 WebView2 包对所有 .NET 5+ 工程无条件引用
+       lib_manual\net5.0\Microsoft.Web.WebView2.Wpf.dll，其依赖 WindowsBase 5.0.0.0，与框架的
+       WindowsBase 4.0.0.0 冲突（MSB3277）。这里移除该 WPF 引用以消除冲突告警。 -->
+  <Target Name="RemoveWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+
 </Project>

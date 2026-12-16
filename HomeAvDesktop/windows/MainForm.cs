@@ -19,7 +19,6 @@ public sealed class MainForm : Form
     private string _bridgeScript = "";
     private string _lastServiceError = "";
     private bool _exiting;
-    private bool _didInitialLoad;
     private bool _trayHintShown;
     private bool _initialized;
     private CoreWebView2Environment _webViewEnv;
@@ -204,7 +203,6 @@ public sealed class MainForm : Form
             _lastServiceError = err;
         });
 
-        _didInitialLoad = true;
         if (_store.Read().Desktop.StartMinimized) HideToTray();
         LoadTargetUrl();
     }
