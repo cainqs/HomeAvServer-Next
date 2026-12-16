@@ -1,0 +1,366 @@
+using System.Diagnostics;
+
+namespace JavLibraryCrawler.Services;
+
+/// <summary>一次来源扫描的结果（供日志 / API 返回）。</summary>
+public class ScanOutcome
+{
+    public string Source { get; set; } = "";
+    public bool Success { get; set; }
+    public bool Skipped { get; set; }
+    public string Message { get; set; } = "";
+    public int Scanned { get; set; }
+    public int Added { get; set; }
+    public int Updated { get; set; }
+    public int Removed { get; set; }
+    public int Unchanged { get; set; }
+    public long DurationMs { get; set; }
+}
+
+/// <summary>
+/// AV 文件索引同步（替代旧的 LocalSyncService / local_videos 表）：
+///   - 爬虫启动时立即扫描一次；之后每 2 小时一次；
+///   - 本地：Everything 扫描 G–P 盘的 keep/fin/removefolder/renamed/download（递归）；
+///     Windows 未开机 / Everything 不可达时跳过，不修改 Redis 旧数据；
+///   - 115：扫描根目录 av 文件夹下所有 AV；115 不可用时跳过/失败，不阻塞其它任务，保留 Redis 旧数据；
+///   - 两部分结果写入 <see cref="AvFileIndexService"/>（Redis，无过期时间，按来源区分）。
+/// </summary>
+public class AvFileSyncService : BackgroundService
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromHours(2);
+    private static readonly TimeSpan CloudScanTimeout = TimeSpan.FromMinutes(60);
+
+    private readonly EverythingService _everything;
+    private readonly AvFileIndexService _index;
+    private readonly IEnumerable<ICloudAvScanner> _scanners;
+    private readonly ILogger<AvFileSyncService> _logger;
+    private readonly SemaphoreSlim _everythingLock = new(1, 1);
+    private readonly SemaphoreSlim _cloudLock = new(1, 1);
+
+    public AvFileSyncService(
+        EverythingService everything,
+        AvFileIndexService index,
+        IEnumerable<ICloudAvScanner> scanners,
+        ILogger<AvFileSyncService> logger)
+    {
+        _everything = everything;
+        _index = index;
+        _scanners = scanners ?? Enumerable.Empty<ICloudAvScanner>();
+        _logger = logger;
+    }
+
+    public bool IsScanning(string source)
+    {
+        return source.ToLowerInvariant() switch
+        {
+            AvFileSources.Everything => _everythingLock.CurrentCount == 0,
+            AvFileSources.D115 => _cloudLock.CurrentCount == 0,
+            _ => false
+        };
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _logger.LogInformation("AV 文件索引同步服务启动：启动扫描一次，之后每 {Hours} 小时一次", Interval.TotalHours);
+        if (stoppingToken.IsCancellationRequested) return;
+
+        await RunCycleAsync("启动", stoppingToken);
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(Interval, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            await RunCycleAsync("定时", stoppingToken);
+        }
+    }
+
+    private async Task RunCycleAsync(string reason, CancellationToken ct)
+    {
+        try
+        {
+            // 两个来源并发、互不阻塞：任一失败（或长时间扫描）都不影响另一个
+            await Task.WhenAll(
+                RunEverythingScanAsync(reason, ct),
+                Run115ScanAsync(reason, ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AV 文件索引同步周期异常（{Reason}）", reason);
+        }
+    }
+
+    /// <summary>按来源执行一次扫描（供 API 手动触发）。</summary>
+    public async Task<ScanOutcome> ScanSourceAsync(string source, string reason, CancellationToken ct = default)
+    {
+        return source.ToLowerInvariant() switch
+        {
+            AvFileSources.Everything => await RunEverythingScanAsync(reason, ct),
+            AvFileSources.D115 => await Run115ScanAsync(reason, ct),
+            _ => new ScanOutcome { Source = source, Success = false, Message = $"未知来源 {source}" }
+        };
+    }
+
+    private async Task<ScanOutcome> RunEverythingScanAsync(string reason, CancellationToken ct)
+    {
+        if (!await _everythingLock.WaitAsync(0, ct))
+        {
+            return new ScanOutcome { Source = AvFileSources.Everything, Skipped = true, Message = "Everything 扫描已在进行中" };
+        }
+        var sw = Stopwatch.StartNew();
+        var prev = await _index.GetMetaAsync(AvFileSources.Everything);
+        try
+        {
+            var baseUrl = CrawlerSetting.EverythingBaseUrl;
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                var msg = "Everything 未配置（Crawler:EverythingBaseUrl 为空）";
+                await SaveFailureMetaAsync(AvFileSources.Everything, prev, msg, sw.ElapsedMilliseconds);
+                _logger.LogWarning("Everything 扫描跳过（{Reason}）：{Message}，保留 Redis 旧数据", reason, msg);
+                return new ScanOutcome { Source = AvFileSources.Everything, Skipped = true, Message = msg, DurationMs = sw.ElapsedMilliseconds };
+            }
+
+            if (!await _everything.IsServiceAvailable())
+            {
+                var msg = $"Everything 不可达（{baseUrl}，Windows 可能未开机）";
+                await SaveFailureMetaAsync(AvFileSources.Everything, prev, msg, sw.ElapsedMilliseconds);
+                _logger.LogInformation("Everything 扫描跳过（{Reason}）：{Message}，保留 Redis 旧数据", reason, msg);
+                return new ScanOutcome { Source = AvFileSources.Everything, Skipped = true, Message = msg, DurationMs = sw.ElapsedMilliseconds };
+            }
+
+            var drives = CrawlerSetting.EverythingTargetDrives
+                .Where(d => !string.IsNullOrWhiteSpace(d))
+                .Select(d => d.Trim()[0])
+                .Distinct()
+                .ToArray();
+            var folders = CrawlerSetting.EverythingTargetFolders
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Select(f => f.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (drives.Length == 0 || folders.Length == 0)
+            {
+                throw new InvalidOperationException("Everything 目标盘符/文件夹未配置");
+            }
+
+            var scanned = new Dictionary<string, AvFileEntry>(StringComparer.OrdinalIgnoreCase);
+            // 扫描前的每盘条目数：用于识别「盘未挂载/Everything 索引异常返回 0 条」，
+            // 避免把整盘旧数据误当成已删除清空（只有成功扫描且确实为空才允许删）。
+            var previousDriveCounts = await _index.GetDriveCountsAsync(AvFileSources.Everything);
+            var scannedDriveCounts = new Dictionary<char, int>();
+            foreach (var drive in drives)
+            {
+                int driveFileCount = 0;
+                foreach (var folder in folders)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    // 严格模式：任一查询失败即抛异常 → 整次扫描作废，保留 Redis 旧数据
+                    var files = await _everything.SearchVideosInFolderStrictAsync(drive, folder);
+                    foreach (var f in files)
+                    {
+                        var id = f.FilePath;
+                        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(f.FileName)) continue;
+                        driveFileCount++;
+                        scanned[id] = new AvFileEntry
+                        {
+                            Code = AvFileCode.ExtractCode(f.FileName),
+                            FileName = f.FileName,
+                            FileSize = f.FileSize,
+                            Source = AvFileSources.Everything,
+                            Path = f.FilePath,
+                            Id = id,
+                            DriveLetter = f.DriveLetter.ToString(),
+                            FolderName = folder
+                        };
+                    }
+                }
+                scannedDriveCounts[drive] = driveFileCount;
+                if (driveFileCount == 0 && previousDriveCounts != null &&
+                    previousDriveCounts.TryGetValue(drive, out var prevCount) && prevCount > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"盘 {drive}: 扫描结果为 0 条（之前有 {prevCount} 条），疑似盘未挂载或索引异常，已放弃本次更新并保留 Redis 旧数据");
+                }
+            }
+
+            var applied = await _index.ApplyScanResultAsync(AvFileSources.Everything, scanned, ct);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var meta = new AvFileSyncMeta
+            {
+                Source = AvFileSources.Everything,
+                LastAttemptAt = now,
+                LastSuccessAt = now,
+                Ok = true,
+                Count = scanned.Count,
+                WithCode = scanned.Values.Count(e => e.Code.Length > 0),
+                Added = applied.Added,
+                Updated = applied.Updated,
+                Removed = applied.Removed,
+                Unchanged = applied.Unchanged,
+                DurationMs = sw.ElapsedMilliseconds,
+                Error = null
+            };
+            await _index.UpdateMetaAsync(meta);
+            _logger.LogInformation(
+                "Everything 扫描完成（{Reason}）：共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，耗时 {Ms}ms",
+                reason, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, meta.DurationMs);
+            return new ScanOutcome
+            {
+                Source = AvFileSources.Everything,
+                Success = true,
+                Message = "Everything 扫描完成",
+                Scanned = applied.Scanned,
+                Added = applied.Added,
+                Updated = applied.Updated,
+                Removed = applied.Removed,
+                Unchanged = applied.Unchanged,
+                DurationMs = meta.DurationMs
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await SaveFailureMetaAsync(AvFileSources.Everything, prev, ex.Message, sw.ElapsedMilliseconds);
+            _logger.LogWarning(ex, "Everything 扫描失败（{Reason}），保留 Redis 旧数据", reason);
+            return new ScanOutcome
+            {
+                Source = AvFileSources.Everything,
+                Success = false,
+                Message = ex.Message,
+                DurationMs = sw.ElapsedMilliseconds
+            };
+        }
+        finally
+        {
+            _everythingLock.Release();
+        }
+    }
+
+    private async Task<ScanOutcome> Run115ScanAsync(string reason, CancellationToken ct)
+    {
+        var scanner = _scanners.FirstOrDefault(s =>
+            string.Equals(s.SourceName, AvFileSources.D115, StringComparison.OrdinalIgnoreCase));
+        if (scanner == null)
+        {
+            // 宿主未注册 115 扫描器（例如 WinForms remote 模式只注册本地服务）——安静跳过
+            return new ScanOutcome { Source = AvFileSources.D115, Skipped = true, Message = "未注册 115 扫描器" };
+        }
+        if (!await _cloudLock.WaitAsync(0, ct))
+        {
+            return new ScanOutcome { Source = AvFileSources.D115, Skipped = true, Message = "115 扫描已在进行中" };
+        }
+        var sw = Stopwatch.StartNew();
+        var prev = await _index.GetMetaAsync(AvFileSources.D115);
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(CloudScanTimeout);
+
+            var files = await scanner.ScanAsync(msg => _logger.LogInformation("[115 扫描] {Message}", msg), timeoutCts.Token);
+            var scanned = new Dictionary<string, AvFileEntry>(StringComparer.Ordinal);
+            foreach (var f in files)
+            {
+                if (string.IsNullOrWhiteSpace(f.Id)) continue;
+                scanned[f.Id] = new AvFileEntry
+                {
+                    Code = AvFileCode.ExtractCode(f.FileName),
+                    FileName = f.FileName,
+                    FileSize = f.FileSize,
+                    Source = AvFileSources.D115,
+                    Path = f.FolderPath,
+                    Id = f.Id
+                };
+            }
+
+            // 空结果保护：之前有数据但这次扫到 0 条（文件夹被改名/接口异常等），不当作全部删除
+            if (scanned.Count == 0 && prev != null && prev.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"115 扫描结果为 0 条（之前有 {prev.Count} 条），疑似接口异常或 AV 文件夹被移动，已放弃本次更新并保留 Redis 旧数据");
+            }
+
+            var applied = await _index.ApplyScanResultAsync(AvFileSources.D115, scanned, ct);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var meta = new AvFileSyncMeta
+            {
+                Source = AvFileSources.D115,
+                LastAttemptAt = now,
+                LastSuccessAt = now,
+                Ok = true,
+                Count = scanned.Count,
+                WithCode = scanned.Values.Count(e => e.Code.Length > 0),
+                Added = applied.Added,
+                Updated = applied.Updated,
+                Removed = applied.Removed,
+                Unchanged = applied.Unchanged,
+                DurationMs = sw.ElapsedMilliseconds,
+                Error = null
+            };
+            await _index.UpdateMetaAsync(meta);
+            _logger.LogInformation(
+                "115 扫描完成（{Reason}）：共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，耗时 {Ms}ms",
+                reason, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, meta.DurationMs);
+            return new ScanOutcome
+            {
+                Source = AvFileSources.D115,
+                Success = true,
+                Message = "115 扫描完成",
+                Scanned = applied.Scanned,
+                Added = applied.Added,
+                Updated = applied.Updated,
+                Removed = applied.Removed,
+                Unchanged = applied.Unchanged,
+                DurationMs = meta.DurationMs
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await SaveFailureMetaAsync(AvFileSources.D115, prev, ex.Message, sw.ElapsedMilliseconds);
+            _logger.LogWarning(ex, "115 扫描失败/不可用（{Reason}），保留 Redis 旧数据", reason);
+            return new ScanOutcome
+            {
+                Source = AvFileSources.D115,
+                Success = false,
+                Message = ex.Message,
+                DurationMs = sw.ElapsedMilliseconds
+            };
+        }
+        finally
+        {
+            _cloudLock.Release();
+        }
+    }
+
+    /// <summary>失败时只更新 meta（保留上次成功时间与数量），不触碰 entries / byCode。</summary>
+    private async Task SaveFailureMetaAsync(string source, AvFileSyncMeta? prev, string error, long durationMs)
+    {
+        try
+        {
+            await _index.UpdateMetaAsync(new AvFileSyncMeta
+            {
+                Source = source,
+                LastAttemptAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                LastSuccessAt = prev?.LastSuccessAt,
+                Ok = false,
+                Count = prev?.Count ?? 0,
+                WithCode = prev?.WithCode ?? 0,
+                DurationMs = durationMs,
+                Error = error
+            });
+        }
+        catch { /* meta 写失败不影响保留旧数据 */ }
+    }
+}

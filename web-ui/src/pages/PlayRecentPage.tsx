@@ -1,0 +1,278 @@
+import { useState } from 'react'
+import { ExternalLink, Play, RotateCcw, Trash2 } from 'lucide-react'
+import { post } from '../api/client'
+import { FolderPicker } from '../components/FolderPicker'
+import { Button } from '../components/ui/button'
+import { Card, CardContent } from '../components/ui/card'
+import { Spinner } from '../components/ui/spinner'
+import { usePlayer } from '../components/player/PlayerProvider'
+import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
+import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
+import { useHotkeys } from '../lib/useHotkeys'
+import { copyText } from '../lib/clipboard'
+
+interface RecentFile {
+  fullName: string
+  name: string
+  folder: string
+  size: number
+  sizeFormatted: string
+  lastWrite: string
+  playCount: number
+}
+
+export function PlayRecentPage() {
+  const { playLocal } = usePlayer()
+  const [path, setPath] = useState('')
+  const [files, setFiles] = useState<RecentFile[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  // Shift 连续选择的起点；普通单击和 Ctrl 散选会更新 anchor。
+  const [anchor, setAnchor] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function onLoad() {
+    if (!path) return
+    setLoading(true)
+    setError('')
+    setMsg('')
+    setSelected(new Set())
+    setAnchor(null)
+    try {
+      const res = await post<{ total: number; files: RecentFile[]; mountRoot?: string | null }>(
+        '/api/playrecent/list',
+        { path },
+      )
+      setFiles(res.files ?? [])
+      setMountRoot(res.mountRoot)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function toggle(fullName: string) {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(fullName)) next.delete(fullName)
+      else next.add(fullName)
+      return next
+    })
+  }
+
+  // 普通 / Shift / Ctrl 区分处理
+  function handleRowClick(target: string, e: React.MouseEvent) {
+    if (e.shiftKey && anchor) {
+      const a = files.findIndex((f) => f.fullName === anchor)
+      const b = files.findIndex((f) => f.fullName === target)
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a]
+        setSelected((prev) => {
+          const next = new Set(prev)
+          for (let i = lo; i <= hi; i++) next.add(files[i].fullName)
+          return next
+        })
+      }
+    } else if (e.ctrlKey || e.metaKey) {
+      toggle(target)
+      setAnchor(target)
+    } else {
+      setSelected(new Set([target]))
+      setAnchor(target)
+    }
+  }
+
+  function selectedList(): string[] {
+    const list = files.filter((f) => selected.has(f.fullName)).map((f) => f.fullName)
+    return list.length > 0 ? list : files.map((f) => f.fullName)
+  }
+
+  // 播放范围与删除/重置一致：显式选中（≥1 个）按选中播放，一个都没选才播放整个列表。
+  function playList(): string[] {
+    if (selected.size > 0) {
+      return files.filter((f) => selected.has(f.fullName)).map((f) => f.fullName)
+    }
+    return files.map((f) => f.fullName)
+  }
+
+  async function onPlay() {
+    const list = playList()
+    if (list.length === 0) return
+    // 多选：走后端生成 .m3u，IINA/PotPlayer 精确按选中清单播放（不再把整个同目录塞进播放列表）。
+    if (list.length > 1) {
+      const target = await buildPlaylist(list)
+      if (target) {
+        const ok = playLocal(target.link)
+        setMsg(ok
+          ? `已按选中顺序创建播放列表并打开（${target.count} 个）`
+          : localPlayFailMessage())
+        return
+      }
+    }
+    const ok = await playSingleLocal(list[0])
+    if (list.length > 1) {
+      const rest = toClipboardPaths(list.slice(1)).join('\n')
+      copyText(rest)
+      setMsg(`已在本地打开第 1 个，剩余 ${list.length - 1} 个路径已复制到剪贴板${ok ? '' : `（${localPlayFailMessage()}）`}`)
+    } else {
+      setMsg(ok ? '已在本地打开播放器' : localPlayFailMessage())
+    }
+  }
+
+  async function onDelete() {
+    const list = selectedList()
+    if (list.length === 0) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const res = await post<{ deleted: number; failed: string[] }>('/api/playrecent/delete', { files: list })
+      setMsg(`已删除 ${res.deleted} 个文件${res.failed?.length ? `，失败 ${res.failed.length} 个` : ''}`)
+      setFiles((prev) => prev.filter((f) => !selected.has(f.fullName)))
+      setSelected(new Set())
+      setAnchor(null)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onReset() {
+    const list = selectedList()
+    if (list.length === 0) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const res = await post<{ success: boolean }>('/api/playrecent/reset', { files: list })
+      setMsg(res.success ? `已重置 ${list.length} 个文件的播放次数` : '重置失败')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useHotkeys(
+    {
+      ' ': () => onPlay(),
+      Delete: () => onDelete(),
+      Backspace: () => onReset(),
+    },
+    files.length > 0,
+  )
+
+  const selArr = files.filter((f) => selected.has(f.fullName))
+
+  return (
+    <div className="p-6">
+      <h1 className="text-xl font-semibold">最近播放</h1>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">
+        最近修改的视频文件 · 单击选择 / Shift 连续 / Ctrl 散选 · 空格本地播放（有选中播放选中，未选中播放全部）/ Delete 删除 / Backspace 重置
+      </p>
+
+      <Card className="mt-6">
+        <CardContent className="flex gap-3 pt-5">
+          <FolderPicker value={path} onChange={setPath} />
+          <Button onClick={onLoad} disabled={loading || !path}>
+            {loading ? '加载中...' : '加载'}
+          </Button>
+          <Button variant="secondary" onClick={onPlay} disabled={files.length === 0}>
+            <ExternalLink size={15} /> 本地播放
+          </Button>
+          <Button variant="danger" onClick={onDelete} disabled={busy || files.length === 0}>
+            <Trash2 size={15} /> 删除
+          </Button>
+          <Button variant="outline" onClick={onReset} disabled={busy || files.length === 0}>
+            <RotateCcw size={15} /> 重置
+          </Button>
+        </CardContent>
+      </Card>
+
+      {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
+      {msg && <p className="mt-3 text-sm text-[var(--text)]">{msg}</p>}
+      {loading && (
+        <div className="mt-4 flex justify-center">
+          <Spinner className="h-6 w-6" />
+        </div>
+      )}
+
+      {files.length > 0 && (
+        <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
+          <table className="w-full text-sm">
+            <thead className="bg-[var(--bg-hover)] text-left text-xs text-[var(--text-muted)]">
+              <tr>
+                <th className="w-10 px-3 py-2">
+                  <input
+                    type="checkbox"
+                    checked={selected.size > 0 && selected.size === files.length}
+                    onChange={() => {
+                      if (selected.size === files.length) {
+                        setSelected(new Set())
+                        setAnchor(null)
+                      } else {
+                        setSelected(new Set(files.map((f) => f.fullName)))
+                      }
+                    }}
+                    className="accent-[var(--accent)]"
+                  />
+                </th>
+                <th className="px-3 py-2">文件</th>
+                <th className="px-3 py-2">目录</th>
+                <th className="px-3 py-2 text-right">大小</th>
+                <th className="px-3 py-2 text-right">播放次数</th>
+                <th className="px-3 py-2 text-right">修改时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              {files.map((f) => {
+                const isSelected = selected.has(f.fullName)
+                const played = f.playCount > 0
+                return (
+                  <tr
+                    key={f.fullName}
+                    onClick={(e) => handleRowClick(f.fullName, e)}
+                    onDoubleClick={() => void playSingleLocal(f.fullName)}
+                    className={[
+                      'cursor-pointer border-t border-[var(--border)]',
+                      played && !isSelected ? 'bg-amber-500/5' : '',
+                      isSelected ? 'bg-[var(--accent)]/10' : 'hover:bg-[var(--bg-hover)]',
+                    ].join(' ')}
+                  >
+                    <td className="px-3 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={(e) => {
+                          e.stopPropagation()
+                          toggle(f.fullName)
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="accent-[var(--accent)]"
+                      />
+                    </td>
+                    <td className={['max-w-0 truncate px-3 py-1.5', played ? 'font-medium' : ''].join(' ')}>{f.name}</td>
+                    <td className="max-w-0 truncate px-3 py-1.5 text-[var(--text-muted)]">{f.folder}</td>
+                    <td className="px-3 py-1.5 text-right">{f.sizeFormatted}</td>
+                    <td className="px-3 py-1.5 text-right">
+                      {played ? (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                          {f.playCount}
+                        </span>
+                      ) : (
+                        <span className="text-[var(--text-muted)]">0</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-[var(--text-muted)]">{f.lastWrite}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}

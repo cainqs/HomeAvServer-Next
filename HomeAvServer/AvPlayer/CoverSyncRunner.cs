@@ -1,0 +1,349 @@
+using JavLibraryCrawler;
+using Managers;
+using Managers.Helper;
+using Managers.Settings;
+using System.Net.Http;
+using System.Text.RegularExpressions;
+
+namespace HomeAvServer.AvPlayer;
+
+/// <summary>
+/// 「补封面」作业：扫描所有受管驱动挂载根下的 keep / fin 文件夹（名称大小写不敏感），
+/// 找出「缺封面」的视频（同目录下没有与视频同名的 .jpg/.jpeg/.png）作为分母；
+/// 按文件名里的番号查 DB 封面 URL（cover_image 优先、pic_url 兜底），下载到视频所在目录，
+/// 以「与视频同名 .jpg」落盘，播放器 / Infuse 可自动加载为封面。每完成一个更新一次进度。
+/// 由 ManagementApi 经 OperationRunner 后台运行，进度经 GET /api/operation/{opId} 轮询。
+/// </summary>
+public static class CoverSyncRunner
+{
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(25) };
+    private const int MaxParallel = 12;
+    private const string UserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36";
+
+    /// <summary>视为「已有封面」的扩展名（大小写不敏感）。</summary>
+    private static readonly HashSet<string> CoverExts = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png" };
+
+    // 联网兜底（DB 无封面URL 时搜 JavBus/JavLibrary）：限并发避免打爆站点；缓存 code→URL（空串=确认没有）
+    private static readonly SemaphoreSlim SiteSearchGate = new(2);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> SiteCoverCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class CoverTask
+    {
+        public string VideoPath = "";
+        public string JpgPath = "";
+        public string Code = "";
+    }
+
+    /// <summary>单个封面任务的结果：ok / skip / fail + 原因（用于写日志）。</summary>
+    private readonly record struct CoverResult(string Outcome, string Reason);
+
+    public static async Task RunAsync(OperationStatus op, CancellationToken ct)
+    {
+        // 1) 扫描：keep/fin 下缺封面的视频（分母）
+        var tasks = ScanMissingCovers();
+        op.Total = tasks.Count;
+        op.Current = 0;
+        op.CurrentInfo = $"扫描完成：keep/fin 下共 {tasks.Count} 个缺封面的视频";
+        op.Logs.Add(op.CurrentInfo);
+        if (tasks.Count == 0) return;
+
+        // 2) 番号 → 封面 URL
+        var db = JavLibraryServices.Database;
+        if (db == null) throw new InvalidOperationException("数据库不可用（JavLibraryServices.Database 未初始化）");
+        op.CurrentInfo = "正在读取数据库封面…";
+        var map = await db.GetAllCodeCovers();
+        op.Logs.Add($"DB 中可用封面 {map.Count} 个番号");
+
+        // 3) 并发下载：每完成一个推进进度；失败/跳过原因先收集到并发队列，结束后写入 op.Logs（List 非线程安全）
+        int ok = 0, skip = 0, fail = 0, processed = 0;
+        var issues = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        try
+        {
+            await Parallel.ForEachAsync(
+                tasks,
+                new ParallelOptions { MaxDegreeOfParallelism = MaxParallel, CancellationToken = ct },
+                async (t, token) =>
+                {
+                    var r = await DownloadOneAsync(t, map, token);
+                    if (r.Outcome == "ok") Interlocked.Increment(ref ok);
+                    else if (r.Outcome == "skip") Interlocked.Increment(ref skip);
+                    else Interlocked.Increment(ref fail);
+
+                    var codeLabel = t.Code.Length == 0 ? "无番号" : t.Code;
+                    if (r.Outcome == "fail")
+                        issues.Enqueue($"❌ 失败：{Path.GetFileName(t.VideoPath)}（{codeLabel}）— {r.Reason}");
+                    else if (r.Outcome == "skip" && r.Reason != "已存在")
+                        issues.Enqueue($"⚠️ 跳过：{Path.GetFileName(t.VideoPath)}（{codeLabel}）— {r.Reason}");
+
+                    var done = Interlocked.Increment(ref processed);
+                    op.Current = done;
+                    op.CurrentInfo = $"已处理 {done}/{tasks.Count}：成功 {Volatile.Read(ref ok)}，跳过 {Volatile.Read(ref skip)}，失败 {Volatile.Read(ref fail)}";
+                });
+        }
+        catch (OperationCanceledException)
+        {
+            DrainIssues(op, issues);
+            op.CurrentInfo = $"已停止（已处理 {Volatile.Read(ref processed)}/{tasks.Count}）";
+            op.Logs.Add(op.CurrentInfo);
+            return;
+        }
+
+        DrainIssues(op, issues);
+        op.CurrentInfo = $"完成：成功 {ok}，跳过(无URL/已存在) {skip}，失败 {fail}";
+        op.Logs.Add(op.CurrentInfo);
+    }
+
+    /// <summary>把收集到的失败/跳过逐条写入日志（上限 1000 条，避免日志爆炸）。</summary>
+    private static void DrainIssues(OperationStatus op, System.Collections.Concurrent.ConcurrentQueue<string> issues)
+    {
+        const int cap = 1000;
+        var total = issues.Count;
+        var n = 0;
+        foreach (var line in issues)
+        {
+            if (n >= cap) break;
+            op.Logs.Add(line);
+            n++;
+        }
+        if (total > cap) op.Logs.Add($"…另有 {total - cap} 条失败/跳过未列出（日志上限 {cap}）");
+    }
+
+    /// <summary>枚举每个受管挂载根下名为 keep/fin 的直接子目录（大小写不敏感），收集缺封面的视频。</summary>
+    private static List<CoverTask> ScanMissingCovers()
+    {
+        var list = new List<CoverTask>();
+        foreach (var drive in DriveConfigStore.Drives)
+        {
+            var mount = drive.MountPath;
+            if (string.IsNullOrWhiteSpace(mount)) continue;
+
+            string[] subdirs;
+            try
+            {
+                if (!Directory.Exists(mount)) continue;
+                subdirs = Directory.GetDirectories(mount);
+            }
+            catch { continue; }
+
+            foreach (var dir in subdirs)
+            {
+                var folderName = Path.GetFileName(dir);
+                if (!folderName.Equals("keep", StringComparison.OrdinalIgnoreCase)
+                    && !folderName.Equals("fin", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string[] files;
+                try { files = Directory.GetFiles(dir); }
+                catch { continue; }
+
+                foreach (var file in files)
+                {
+                    var ext = Path.GetExtension(file).TrimStart('.');
+                    if (ext.Length == 0 || !Utility.VideoExtensionSet.Contains(ext)) continue;
+
+                    var stem = Path.GetFileNameWithoutExtension(file);
+                    if (HasCover(dir, stem)) continue;
+
+                    list.Add(new CoverTask
+                    {
+                        VideoPath = file,
+                        JpgPath = Path.Combine(dir, stem + ".jpg"),
+                        Code = ExtractCode(Path.GetFileName(file)),
+                    });
+                }
+            }
+        }
+        return list;
+    }
+
+    // 文件名开头的番号（KAAD-85 / XMOM-77 / MURIKURI-006 / T-28583 / UD-815R / T28-572 等）
+    // 前缀允许字母后带数字（T28/T38 类），也允许单个字母（T-28583）。
+    private static readonly Regex LeadingCode = new(@"^([A-Za-z]{1,10}\d{0,5}-\d{1,6}[A-Za-z]?)", RegexOptions.Compiled);
+
+    private static string ExtractCode(string fileName)
+    {
+        var m = LeadingCode.Match(fileName);
+        if (m.Success) return m.Groups[1].Value.ToUpperInvariant();
+        var m2 = Utility.AvCodeRegex.Match(fileName); // 兜底：文件名中段出现番号
+        return m2.Success ? m2.Value.ToUpperInvariant() : "";
+    }
+
+    /// <summary>番号变体：NEOB-001 ↔ NEOB-0001、GCF-0004 ↔ GCF-004 等（数字位宽 1..5）。</summary>
+    private static IEnumerable<string> CodeVariants(string code)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(code) && seen.Add(code)) yield return code;
+
+        var m = Regex.Match(code, @"^(.*)-(\d+)([A-Za-z]*)$");
+        if (!m.Success) yield break;
+        var prefix = m.Groups[1].Value;
+        var suffix = m.Groups[3].Value;
+        if (!int.TryParse(m.Groups[2].Value, out var n)) yield break;
+
+        foreach (var width in new[] { 1, 2, 3, 4, 5 })
+        {
+            var cand = $"{prefix}-{n.ToString("D" + width)}{suffix}";
+            if (seen.Add(cand)) yield return cand;
+        }
+    }
+
+    private static string LookupCoverFromMap(string code, Dictionary<string, string> map)
+    {
+        foreach (var v in CodeVariants(code))
+        {
+            if (map.TryGetValue(v, out var u) && !string.IsNullOrWhiteSpace(u)) return u;
+        }
+        return null;
+    }
+
+    /// <summary>DB 无封面URL 时联网搜 JavBus/JavLibrary（限并发 2，结果缓存，含「确认没搜到」）。</summary>
+    private static async Task<string> ResolveCoverFromSitesAsync(string code, CancellationToken ct)
+    {
+        if (SiteCoverCache.TryGetValue(code, out var cached))
+            return string.IsNullOrEmpty(cached) ? null : cached;
+
+        await SiteSearchGate.WaitAsync(ct);
+        try
+        {
+            var candidates = CodeVariants(code).Take(4).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var v in candidates)
+            {
+                foreach (var bus in new[] { true, false })
+                {
+                    try
+                    {
+                        var list = bus
+                            ? await FileManager.SearchJavBusByCodeAsync(v)
+                            : await FileManager.SearchJavLibraryByCodeAsync(v);
+                        var hit = list?.FirstOrDefault(x =>
+                            !string.IsNullOrWhiteSpace(x.PicUrl ?? x.CoverImage) &&
+                            (string.Equals(x.Code, v, StringComparison.OrdinalIgnoreCase)
+                             || (x.Code ?? "").Contains(v, StringComparison.OrdinalIgnoreCase)));
+                        var cover = hit?.PicUrl ?? hit?.CoverImage;
+                        if (!string.IsNullOrWhiteSpace(cover))
+                        {
+                            SiteCoverCache[code] = cover;
+                            return cover;
+                        }
+                    }
+                    catch { /* 站点搜索失败则继续尝试下一个 */ }
+                }
+            }
+        }
+        finally
+        {
+            SiteSearchGate.Release();
+        }
+
+        SiteCoverCache[code] = ""; // 标记「确认没搜到」，同一番号不再重复搜
+        return null;
+    }
+
+    private static bool HasCover(string dir, string stem)
+    {
+        foreach (var ext in CoverExts)
+        {
+            try
+            {
+                var p = Path.Combine(dir, stem + ext);
+                if (File.Exists(p) && new FileInfo(p).Length > 0) return true;
+            }
+            catch { /* 忽略单个文件探测异常 */ }
+        }
+        return false;
+    }
+
+    /// <summary>下载单个封面：无番号/DB 无 URL/已存在 → skip；成功 → ok；重试 3 次仍失败 → fail（带原因）。</summary>
+    private static async Task<CoverResult> DownloadOneAsync(CoverTask t, Dictionary<string, string> map, CancellationToken ct)
+    {
+        if (t.Code.Length == 0) return new("skip", "无法识别番号");
+
+        // 1) DB 封面表：精确 + 编号位数变体（NEOB-001↔NEOB-0001、GCF-0004↔GCF-004 等）
+        var url = LookupCoverFromMap(t.Code, map);
+        // 2) DB 没有 → 联网搜 JavBus/JavLibrary 兜底（限并发 + 缓存）
+        if (string.IsNullOrWhiteSpace(url))
+            url = await ResolveCoverFromSitesAsync(t.Code, ct);
+        if (string.IsNullOrWhiteSpace(url))
+            return new("skip", "DB 与 JavLibrary/JavBus 均无封面URL");
+
+        try
+        {
+            if (File.Exists(t.JpgPath) && new FileInfo(t.JpgPath).Length > 0) return new("skip", "已存在");
+        }
+        catch { /* 探测失败则继续尝试下载 */ }
+
+        // 防盗链：用封面 URL 的源站作 Referer（与 cover-sync.py 一致）
+        var referer = "";
+        var host = "";
+        try
+        {
+            var u = new Uri(url);
+            referer = $"{u.Scheme}://{u.Authority}/";
+            host = u.Host;
+        }
+        catch { /* URL 异常则不带 Referer */ }
+
+        var lastReason = "未知错误";
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+                if (referer.Length > 0) req.Headers.TryAddWithoutValidation("Referer", referer);
+                using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    lastReason = $"下载失败 HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}（{host}）";
+                    await BackoffAsync(attempt, ct);
+                    continue;
+                }
+
+                var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                if (bytes.Length < 200)
+                {
+                    lastReason = $"下载内容过小（{bytes.Length} 字节，{host}）";
+                    await BackoffAsync(attempt, ct);
+                    continue;
+                }
+
+                try
+                {
+                    // 直接写目标 .jpg：File.Move 在超长文件名（SMB + 长 Unicode）上会 EINVAL；直写可成功。
+                    await File.WriteAllBytesAsync(t.JpgPath, bytes, ct);
+                    return new("ok", "");
+                }
+                catch (Exception ex)
+                {
+                    // 兜底：短临时名写入后 Copy 覆盖（避免部分写的原子性问题）
+                    try
+                    {
+                        var tmp = Path.Combine(Path.GetDirectoryName(t.JpgPath) ?? "",
+                                               ".cover_" + Guid.NewGuid().ToString("N") + ".part");
+                        await File.WriteAllBytesAsync(tmp, bytes, ct);
+                        File.Copy(tmp, t.JpgPath, true);
+                        File.Delete(tmp);
+                        return new("ok", "");
+                    }
+                    catch { }
+                    var nameBytes = System.Text.Encoding.UTF8.GetByteCount(Path.GetFileName(t.JpgPath));
+                    var reason = (ex.Message.Contains("Invalid argument", StringComparison.OrdinalIgnoreCase) || nameBytes > 255)
+                        ? $"目标封面文件名过长（{nameBytes} 字节，超过 255），SMB/文件系统拒绝创建；请在 Windows 端补封面或缩短文件名"
+                        : $"写入封面失败：{ex.Message}";
+                    return new("fail", reason);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                lastReason = $"下载异常：{ex.Message}";
+                await BackoffAsync(attempt, ct);
+            }
+        }
+        return new("fail", lastReason);
+    }
+
+    private static Task BackoffAsync(int attempt, CancellationToken ct) => Task.Delay(500 * (attempt + 1), ct);
+}

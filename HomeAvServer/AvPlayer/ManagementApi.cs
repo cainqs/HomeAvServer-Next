@@ -1,0 +1,2759 @@
+using JavLibraryCrawler;
+using JavLibraryCrawler.Services;
+using Managers;
+using Managers.Helper;
+using Managers.Models;
+using Managers.Settings;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net.Http;
+
+namespace HomeAvServer.AvPlayer;
+
+public class ManagementApi
+{
+    // Track running operations for status reporting
+    private static readonly ConcurrentDictionary<string, OperationStatus> _operations = new();
+
+    // 「补封面」作业互斥：同一时刻只允许一个在跑；CTS 供 /api/cover-sync/stop 取消
+    private static int _coverSyncRunning;
+    private static CancellationTokenSource? _coverSyncCts;
+
+    // 「字幕生成」作业互斥：同一时刻只允许一个在跑（SSD/转写/模型都吃资源）
+    private static int _subtitleRunning;
+    private static CancellationTokenSource? _subtitleCts;
+
+    // 全库备份互斥：同一时刻只允许一个备份在跑
+    private static readonly SemaphoreSlim _dbBackupLock = new(1, 1);
+
+    // Cover hotlink proxy: fetch remote images with a Referer header (JavBus/JavLibrary 防盗链)
+    private static readonly HttpClient _imageClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(15)
+    };
+
+    // PlayTab 播放列表：内存暂存生成的 .m3u 内容，供 Windows 端 PotPlayer 经 HTTP 拉取
+    // （Mac 上的临时文件在 Windows 机器不可达）。条目 15 分钟 TTL，GET 消费 + POST 时顺带清理。
+    private static readonly ConcurrentDictionary<string, PlaylistEntry> _playlists = new();
+
+    // Windows 播放清单条目的流式回源（/api/playtab/stream）用：按扩展名给 Content-Type
+    private static readonly FileExtensionContentTypeProvider _contentTypeProvider = new();
+
+    private sealed class PlaylistEntry
+    {
+        public string Content { get; init; } = "";
+        public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
+    }
+
+    /// <summary>清理过期（>15 分钟）的播放列表内容，避免无限累积。</summary>
+    private static void PrunePlaylists()
+    {
+        var cutoff = DateTime.UtcNow.AddMinutes(-15);
+        foreach (var kv in _playlists)
+        {
+            if (kv.Value.CreatedUtc < cutoff)
+            {
+                _playlists.TryRemove(kv.Key, out _);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 破坏性端点的路径白名单守卫：路径不在任一受管盘（drives-config 挂载点）下时返回 403 IResult，
+    /// 在/无法界定（盘配置为空）时返回 null（放行）。防止 LAN 调用者把服务器任意路径 POST 来删除/覆盖。
+    /// 调用方式：<c>var block = GuardPath(p); if (block != null) return block;</c>
+    /// </summary>
+    private static IResult? GuardPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null; // 空路径交由各端点自行校验；这里只挡「明确越界」的路径
+        }
+
+        return DriveConfigStore.IsPathUnderManagedDrives(path)
+            ? null
+            : ErrorResults.Forbidden("路径不在受管盘内，已拒绝该操作");
+    }
+
+    /// <summary>解析展示源别名 → LG input-alt 编码。返回 -1 表示未知别名。</summary>
+    private static int MonitorInputCode(string source)
+    {
+        switch (source)
+        {
+            case "hdmi1":
+            case "win":
+            case "windows":
+                return 144;          // 已实测：HDMI1 (Windows)
+            case "typec":
+            case "usb-c":
+            case "usb_c":
+            case "mac":
+            case "m":
+                return 209;          // 已实测 2026-12-14：USB-C 码值 0xD1（非 210/0xD2）
+            case "hdmi2":
+                return 145;          // 候选码（接口暂无设备，未实测）
+            case "dp":
+                return 208;          // 候选码（接口暂无设备，未实测）
+            default:
+                return -1;
+        }
+    }
+
+    /// <summary>定位 m1ddc 可执行文件；找不到（含非 macOS 场景）返回 null。</summary>
+    private static string MonitorInputToolPath()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return null;
+        }
+
+        var configured = Environment.GetEnvironmentVariable("M1DDC_PATH");
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
+        {
+            return configured;
+        }
+
+        foreach (var candidate in new[] { "/opt/homebrew/bin/m1ddc", "/usr/local/bin/m1ddc" })
+        {
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null; // 未安装 m1ddc
+    }
+
+    public void MapEndpoints(WebApplication app)
+    {
+        // ── 公开端点：SPA 探测本部署是否需要访问令牌（只回布尔，不回令牌本体）──
+        app.MapGet("/api/auth/status", () => Results.Json(new
+        {
+            authEnabled = !string.IsNullOrEmpty(AvPlayerSetting.AuthToken)
+        }));
+
+        // ── 显示器输入源切换（LG UltraFine Ergo 32UN880）──
+        // 通过本机 m1ddc 走 LG 的 input-alt 通道切换输入源。仅本机为 macOS 且装有 m1ddc 时可用；
+        // 标准 0x60 通道在这台型号实测不可用（get input 恒 0），故统一走 input-alt。
+        // 已实测: hdmi1=144(Windows), typec=209(Mac, 0xD1)；hdmi2=145 / dp=208 为候选码（接口暂无设备，未实测）。
+        app.MapGet("/api/monitor/input", () => Results.Json(new
+        {
+            available = MonitorInputToolPath() != null,
+            sources = new[] { "hdmi1", "hdmi2", "dp", "typec" }
+        }))
+        .WithOpenApi()
+        .WithName("MonitorInputInfo")
+        .WithSummary("查询本机是否能切换显示器输入源")
+        .WithDescription("返回本机是否装有 m1ddc（available，非 macOS 或未安装时为 false）以及支持的目标输入源列表。仅查询，不动作。");
+
+        app.MapPost("/api/monitor/input", async (MonitorInputRequest? req) =>
+        {
+            var source = (req?.Source ?? "").Trim().ToLowerInvariant();
+            var code = MonitorInputCode(source);
+            if (code < 0)
+            {
+                return ErrorResults.BadRequest($"未知输入源 '{source}'，支持: hdmi1 | hdmi2 | dp | typec（别名 windows / mac）");
+            }
+
+            var tool = MonitorInputToolPath();
+            if (tool == null)
+            {
+                return Results.Json(new { ok = false, error = "本机非 macOS 或未安装 m1ddc（brew install m1ddc），无法切换显示器输入源" },
+                    statusCode: StatusCodes.Status501NotImplemented);
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = tool,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                };
+                psi.ArgumentList.Add("set");
+                psi.ArgumentList.Add("input-alt");
+                psi.ArgumentList.Add(code.ToString());
+
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null)
+                    {
+                        return Results.Json(new { ok = false, error = "无法启动 m1ddc" }, statusCode: StatusCodes.Status500InternalServerError);
+                    }
+
+                    var stdout = p.StandardOutput.ReadToEndAsync();
+                    var stderr = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(5000))
+                    {
+                        p.Kill(entireProcessTree: true);
+                        return Results.Json(new { ok = false, error = "m1ddc 执行超时" }, statusCode: StatusCodes.Status500InternalServerError);
+                    }
+
+                    var err = (await stderr).Trim();
+                    var outp = (await stdout).Trim();
+                    if (p.ExitCode != 0)
+                    {
+                        return Results.Json(new { ok = false, error = string.IsNullOrEmpty(err) ? outp : err }, statusCode: StatusCodes.Status500InternalServerError);
+                    }
+                }
+
+                return Results.Json(new { ok = true, input = source, code = code });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { ok = false, error = ex.Message }, statusCode: StatusCodes.Status500InternalServerError);
+            }
+        })
+        .WithOpenApi()
+        .WithName("SetMonitorInput")
+        .WithSummary("切换显示器输入源（显示器）")
+        .WithDescription("POST JSON body {\"source\":\"hdmi1|hdmi2|dp|typec\"}；本机须为 macOS 且装有 m1ddc，显示器接本机。别名：windows/win→hdmi1，mac/m→typec。source 无对应编码或环境不满足时返回 4xx/5xx。");
+
+        // ── 测试功能：115 网盘（驱动本机运行中的 115Chrome）──
+        // GET /api/d115/files?cid=0&limit=50   列出网盘文件（返回 115 原始 JSON）
+        // POST /api/d115/offline { url, wpPathId? }  用磁力/HTTP 链接发起离线下载任务
+        app.MapGet("/api/d115/files", async (string? cid, int? limit) =>
+        {
+            try
+            {
+                var svc = new D115Service();
+                return Results.Text(await svc.ListFilesAsync(cid ?? "0", limit ?? 50));
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("ListD115Files")
+        .WithSummary("列出 115 网盘文件（测试功能）")
+        .WithDescription("通过 CDP 驱动本机运行中的 115Chrome，读取登录 Cookie 后调用 webapi.115.com/files 返回 115 原始 JSON。cid=0 为根目录，limit 控制条数。");
+
+        app.MapPost("/api/d115/offline", async (D115OfflineRequest req) =>
+        {
+            try
+            {
+                // 兼容两种调用：urls 数组批量；或单条 url
+                var urls = (req.Urls?.Where(u => !string.IsNullOrWhiteSpace(u)) ?? Enumerable.Empty<string>()).ToList();
+                if (urls.Count == 0 && !string.IsNullOrWhiteSpace(req.Url)) urls.Add(req.Url);
+                if (urls.Count == 0) return Results.Json(new { ok = false, msg = "urls is required" });
+
+                var svc = new D115Service();
+                var result = await svc.AddOfflineTasksAsync(urls, req.WpPathId);
+                return Results.Json(Newtonsoft.Json.JsonConvert.DeserializeObject<object>(result) ?? new { ok = false, msg = "parse error" });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("CreateD115OfflineTask")
+        .WithSummary("用磁力/HTTP 链接批量发起 115 离线下载任务（测试功能）")
+        .WithDescription("通过 CDP 驱动本机运行中的 115Chrome 的「添加云下载」对话框提交，一次可填多个磁力/HTTP 链接（换行逐行解析），sign 及保存目录由 115 页面自身生成。任务会真实进入网盘离线列表。");
+
+        // GET /api/d115/search?kw=关键字&limit=500   在 115 网盘内按关键字搜索（跨全盘）
+        app.MapGet("/api/d115/search", async (string kw, int? limit) =>
+        {
+            if (string.IsNullOrWhiteSpace(kw)) return Results.Json(new { ok = false, msg = "kw is required" });
+            try
+            {
+                var svc = new D115Service();
+                return Results.Text(await svc.SearchFilesAsync(kw, "0", limit ?? 500));
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("SearchD115Files")
+        .WithSummary("在 115 网盘内按关键字搜索文件（测试功能）")
+        .WithDescription("通过 CDP 驱动本机运行中的 115Chrome，读取登录 Cookie 后调用 webapi.115.com/files/search 全盘搜索。\n" +
+                         "返回结构化结果：name 文件名、path 可读路径（含父目录层级）、type 类型、size 大小(字节)、sizeText 格式化大小、created/createdText 创建时间、modified/modifiedText 修改时间、id 文件id。\n" +
+                         "kw 必填；limit 控制返回条数（默认 500）。注意：115 搜索接口按全盘索引，结果可能不含离线任务区。");
+
+        // POST /api/d115/exists { codes: ["ABP-001", ...] }   批量判断哪些番号已存在于 115
+        // 爬虫任务只读 Redis avfiles 索引（source=115，由 AvFileSyncService 后台定时扫描写入），
+        // 不触发任何文件同步/实时搜索 115。
+        app.MapPost("/api/d115/exists", async (HttpContext context, D115ExistsRequest req) =>
+        {
+            try
+            {
+                var index = context.RequestServices.GetService<AvFileIndexService>();
+                if (index == null)
+                    return Results.Json(new { ok = false, msg = "avfiles 索引服务未注册" });
+
+                var existing = await index.FilterExistingAsync(req.Codes ?? new List<string>(), AvFileSources.D115);
+                return Results.Json(new { ok = true, existing });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("CheckD115CodesExist")
+        .WithSummary("批量判断一批 AV 番号是否已存在于 115 网盘")
+        .WithDescription("只读 Redis avfiles 索引（source=115，由后台 AvFileSyncService 启动时 + 每 2 小时扫描写入），按规范化完整番号匹配；不实时请求 115，也不触发同步。返回请求中已存在的番号集合（保留传入写法）。");
+
+        // GET /api/d115/session   读取当前缓存的 115 登录会话（过期/未获取则为空）
+        app.MapGet("/api/d115/session", async () =>
+        {
+            var (cookie, ua, updatedAt) = await D115RedisSessionStore.ReadWithMetaAsync();
+            return Results.Json(new { ok = true, cookie = cookie ?? "", userAgent = ua ?? "", updatedAt });
+        })
+        .WithOpenApi()
+        .WithName("GetD115Session")
+        .WithSummary("读取缓存的 115 登录会话（测试功能）")
+        .WithDescription("从共享 Redis 读回周期保鲜或手动保存的 d115:cookie / d115:useragent / d115:updated；过期或未获取则返回空。供 WinForms 面板与网页端观察。");
+
+        // POST /api/d115/session { cookie, userAgent }  手动保存 / 清空
+        app.MapPost("/api/d115/session", async (D115SessionSaveRequest req) =>
+        {
+            try
+            {
+                var ok = await D115RedisSessionStore.SaveManualAsync(req.Cookie, req.UserAgent);
+                return Results.Json(new { ok });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("SaveD115Session")
+        .WithSummary("手动保存 115 登录会话到 Redis（cookie+userAgent 均空 = 清空）")
+        .WithDescription("可直接填写从 115 浏览器/Network 面板拿到的 Cookie 串与 UA 保存；两者均空则清空缓存。");
+
+        // GET /api/d115/status   实时探测当前能否取得 115 会话（本地 CDP 或共享 Redis）
+        app.MapGet("/api/d115/status", async () =>
+        {
+            try
+            {
+                var svc = new D115Service();
+                return Results.Text(await svc.CheckSessionAsync());
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("CheckD115Session")
+        .WithSummary("实时探测 115 会话可用性")
+        .WithDescription("返回 { ok, cookieLength, userAgentLength } 或 { ok:false, msg }。与 /api/d115/session（读 Redis 缓存）不同，此端点会实际尝试本地 CDP 或共享 Redis 取会话。");
+
+        // GET /api/d115/offline-tasks?cid=0&limit=50   列出 115 离线（云下载）任务
+        app.MapGet("/api/d115/offline-tasks", async (string? cid, int? limit) =>
+        {
+            try
+            {
+                var svc = new D115Service();
+                var raw = await svc.GetOfflineTasksAsync(cid ?? "0", limit ?? 50);
+                // 与 files/search 一致：GetOfflineTasksAsync 已返回完整 JSON 字符串，直接原文返回，
+                // 避免 DeserializeObject<object> 再经 System.Text.Json 序列化产生错乱结构。
+                return Results.Text(raw);
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("GetD115OfflineTasks")
+        .WithSummary("列出 115 离线（云下载）任务")
+        .WithDescription("通过 CDP 读取登录 Cookie 后调用 clouddownload.115.com/web/?ac=task_lists（stat=0 全部状态）。返回结构化任务列表（name/type/size/status/percentDone/progress/pickCode/time/raw），字段不稳定时保留 raw 供排查。");
+
+        // POST /api/d115/download-url { pickCode }   取文件下载直链，浏览器/下载器直接拉取
+        app.MapPost("/api/d115/download-url", async (D115DownloadUrlRequest req) =>
+        {
+            try
+            {
+                var svc = new D115Service();
+                var info = await svc.ResolveDownloadUrlAsync(req.PickCode ?? "");
+                return Results.Json(new
+                {
+                    ok = info.Ok,
+                    url = info.Url,
+                    fileName = info.FileName,
+                    size = info.Size,
+                    msg = info.Msg,
+                    errno = info.Errno,
+                    raw = info.Raw
+                });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("GetD115DownloadUrl")
+        .WithSummary("取 115 文件下载直链")
+        .WithDescription("用 webapi.115.com/files/download 换取文件直链（web 登录态 + UA，无签名端点，先 GET 后 POST 双保险）。返回 { ok, url, fileName, size, msg, errno }；url 可在浏览器/下载器直接拉取，下载落到发起请求的那台机器。");
+
+        // ── List managed drives ──
+        app.MapGet("/api/drives", () =>
+        {
+            var drives = new List<object>();
+            foreach (var drive in ManagementSetting.ManagedDrives)
+            {
+                var removeFolder = Path.Combine(drive, FolderSetting.RemoveFolder);
+                var exists = Directory.Exists(removeFolder);
+                drives.Add(new
+                {
+                    path = drive,
+                    removeFolder = removeFolder,
+                    removeFolderExists = exists
+                });
+            }
+            return Results.Json(drives);
+        });
+
+        // ── Browse folders (directory tree for folder picker) ──
+        app.MapGet("/api/browse", HandleBrowse);
+
+        // ── Scan for small files in a folder ──
+        app.MapPost("/api/remove-folder/scan", (Delegate)HandleRemoveFolderScan);
+
+        // ── Execute remove-folder (move small files) ──
+        app.MapPost("/api/remove-folder/execute", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            var blocked = GuardPath(body.Path);
+            if (blocked != null) return blocked;
+
+            var opId = Guid.NewGuid().ToString("N")[..8];
+            _operations[opId] = new OperationStatus { Type = "move", Status = "running" };
+
+            try
+            {
+                var progress = new Progress<(int total, int current, string info)>(report =>
+                {
+                    _operations[opId].Total = report.total;
+                    _operations[opId].Current = report.current;
+                    _operations[opId].CurrentInfo = report.info;
+                    _operations[opId].Logs.Add(report.info);
+                });
+
+                await FileManager.RemoveFolders(body.Path, ManagementSetting.RemoveFolderSizeGB, progress);
+
+                _operations[opId].Status = "done";
+                return Results.Json(new { opId, status = "done" });
+            }
+            catch (Exception ex)
+            {
+                _operations[opId].Status = "error";
+                _operations[opId].Error = ex.Message;
+                _operations[opId].Logs.Add("❌ 错误: " + ex.Message);
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Rename (batch rename AV files by code, move to {drive}\Renamed) ──
+        app.MapPost("/api/rename/execute", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            var blocked = GuardPath(body.Path);
+            if (blocked != null) return blocked;
+
+            var (opId, response) = OperationRunner.StartBackground("rename", "",
+                async op =>
+                {
+                    // remote 客户端可能把「本机浏览器选出的路径」发给服务器，而服务器视角不一定能解析 →
+                    // 先校验路径归属，不在则直接报错，避免静默「找到 0 个文件」
+                    if (!Directory.Exists(body.Path))
+                    {
+                        op.Status = "error";
+                        op.Error = $@"服务器找不到该路径: {body.Path}";
+                        op.Logs.Add($"❌ 服务器找不到该路径: {body.Path}");
+                        op.Logs.Add("（remote 模式请填服务器视角的路径，客户端本机文件浏览器选出的盘符不一定被服务器解析）");
+                        return;
+                    }
+
+                    var progress = new Progress<(int total, int current, string info)>(report =>
+                    {
+                        op.Total = report.total;
+                        op.Current = report.current;
+                        op.CurrentInfo = report.info;
+                        op.Logs.Add(report.info);
+                    });
+
+                    await FileManager.RenameAvs(body.Path, progress);
+                    op.Logs.Add("✅ 重命名完成");
+                });
+
+            return response;
+        });
+
+        // ── Rename: 逐文件解析目标名（供 remote-客户端本机扫描时调用）。
+        // 只凭「文件名里的番号 + 本机 DB/搜索」产出一个 RenameTarget，不访问文件本体。
+        // 因此 remote 客户端可以把自己本机的路径字符串发来，拿到解析结果后在本机做移动。
+        app.MapPost("/api/rename/resolve", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            var target = await FileManager.ResolveRenameTargetAsync(body.Path);
+            return Results.Json(target);
+        });
+
+        // ── Duplicate scan (find duplicate AV files in a folder, with pre-check) ──
+        app.MapPost("/api/duplicate/scan", (Delegate)HandleDuplicateScan);
+
+        // ── Duplicate clean (delete checked files, rename marked files) ──
+        app.MapPost("/api/duplicate/clean", (Delegate)HandleDuplicateClean);
+
+        // ── Global duplicate scan (all drives × keep/Renamed/fin) ──
+        // 改异步 op 模式：立刻返回 opId，扫描在后台运行；客户端轮询 /api/operation/{opId}。
+        // 原因：冷缓存同步扫描可超 100s，会被 PortalService 兜底 504；改成 async 后立刻 ack。
+        app.MapPost("/api/duplicate/global-scan", (Delegate)HandleGlobalScan);
+
+        // ── Manual rename: list files in a folder (top-level videos) ──
+        app.MapPost("/api/manual-rename/list", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            try
+            {
+                var files = await Utility.GetFiles(folder: body.Path, sizeLimitGB: 0m, allDirectory: false, onlyVideo: true);
+                var list = files
+                    .OrderBy(f => f.Name)
+                    .Select(f => (object)new
+                    {
+                        fullName = f.FullName,
+                        name = f.Name,
+                        nameWithoutExt = Path.GetFileNameWithoutExtension(f.Name),
+                        extension = f.Extension,
+                        sizeFormatted = Utility.GetAutoSizeString(f.Length, 1)
+                    }).ToList();
+
+                return Results.Json(new { path = body.Path, files = list });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Manual rename: suggest code + candidates for a file ──
+        app.MapPost("/api/manual-rename/match", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            try
+            {
+                var (matchedCode, hasSubtitle) = await FileManager.GetPossibleNameWithInfo(body.Path);
+
+                var videos = await FileManager.QueryVideosAsync(avId: matchedCode);
+                if (videos == null || videos.Count == 0)
+                {
+                    videos = await FileManager.SearchJav(matchedCode);
+                }
+
+                var candidates = (videos ?? new List<VideoResult>())
+                    .Where(v => !string.IsNullOrEmpty(v.Title))
+                    .Select(v => (object)new
+                    {
+                        code = v.Code ?? "",
+                        title = v.Title,
+                        cover = v.PicUrl ?? v.CoverImage
+                    }).ToList();
+
+                return Results.Json(new { suggestedCode = matchedCode, hasSubtitle, candidates });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Manual rename: search candidates by query ──
+        app.MapPost("/api/manual-rename/search", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<SearchQueryRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Query))
+            {
+                return ErrorResults.BadRequest("Query is required");
+            }
+
+            try
+            {
+                var videos = await FileManager.SearchJav(body.Query);
+                var candidates = (videos ?? new List<VideoResult>())
+                    .Where(v => !string.IsNullOrEmpty(v.Title))
+                    .Select(v => (object)new
+                    {
+                        code = v.Code ?? "",
+                        title = v.Title,
+                        cover = v.PicUrl ?? v.CoverImage
+                    }).ToList();
+
+                return Results.Json(new { candidates });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Manual rename: execute move+rename ──
+        app.MapPost("/api/manual-rename/execute", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<ManualRenameRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.MoveFile) || string.IsNullOrWhiteSpace(body.FinalName))
+            {
+                return ErrorResults.BadRequest("moveFile and finalName are required");
+            }
+
+            var blocked = GuardPath(body.MoveFile);
+            if (blocked != null) return blocked;
+
+            try
+            {
+                var (ok, message) = FileManager.ExecuteManualRename(body.MoveFile, body.FinalName, body.Location);
+                return Results.Json(ok
+                    ? new { success = true, target = message }
+                    : new { success = false, error = message });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── ChooseKeep: recursively list all video files in a folder ──
+        app.MapPost("/api/choosekeep/load", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            try
+            {
+                var files = await Utility.GetFiles(folder: body.Path, sizeLimitGB: 0m, onlyVideo: true, allDirectory: true);
+                var list = files
+                    .Select(MyFileInfoWin.FromFileInfo)
+                    .OrderBy(f => f.Name)
+                    .Select(f => (object)new
+                    {
+                        fullName = f.FullName,
+                        name = f.Name,
+                        avId = f.AvId,
+                        size = f.Length,
+                        sizeFormatted = Utility.GetAutoSizeString(f.Length, 1)
+                    }).ToList();
+
+                return Results.Json(new { path = body.Path, total = list.Count, files = list });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── ChooseKeep: enrich a page of files with cover/title/code ──
+        app.MapPost("/api/choosekeep/page", (Delegate)HandleChooseKeepPage);
+
+        // ── ChooseKeep: delete the given files from disk ──
+        app.MapPost("/api/choosekeep/delete", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<ChooseKeepDeleteRequest>();
+            if (body == null || body.Files == null || body.Files.Count == 0)
+            {
+                return ErrorResults.BadRequest("No files");
+            }
+
+            // 整批做路径白名单校验：任一文件不在受管盘内，整请求拒绝，避免部分删除。
+            foreach (var p in body.Files.Where(p => !string.IsNullOrWhiteSpace(p)))
+            {
+                var blocked = GuardPath(p);
+                if (blocked != null) return blocked;
+            }
+
+            long deletedSize = 0;
+            int deletedCount = 0;
+            var failed = new List<string>();
+
+            foreach (var path in body.Files.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct())
+            {
+                try
+                {
+                    var fi = new FileInfo(path);
+                    if (fi.Exists)
+                    {
+                        deletedSize += fi.Length;
+                        fi.Delete();
+                        deletedCount++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{path}: {ex.Message}");
+                }
+            }
+
+            return Results.Json(new
+            {
+                deletedCount,
+                deletedSize,
+                deletedSizeFormatted = Utility.GetAutoSizeString(deletedSize, 1),
+                failed
+            });
+        });
+
+        // ── Play local files with PotPlayer (server-side, equals WinForms space key) ──
+        app.MapPost("/api/play", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PlayRequest>();
+            var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+            if (files.Count == 0)
+            {
+                return ErrorResults.BadRequest("No files");
+            }
+
+            foreach (var f in files)
+            {
+                var blocked = GuardPath(f);
+                if (blocked != null) return blocked;
+            }
+
+            try
+            {
+                var played = FileManager.PlayWithPotPlayer(files);
+                return Results.Json(new { played, count = files.Count });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── PlayRecent: list video files in a folder (sorted by last write desc) ──
+        app.MapPost("/api/playrecent/list", (Delegate)HandlePlayRecentList);
+
+        // ── PlayRecent: move selected files to a destination folder ──
+        app.MapPost("/api/playrecent/move", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PlayRecentMoveRequest>();
+            var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+            if (files.Count == 0 || string.IsNullOrWhiteSpace(body?.Dest))
+            {
+                return ErrorResults.BadRequest("files and dest are required");
+            }
+
+            // 目标目录必须在受管盘内，防止把文件批量移出受管区覆盖任意位置
+            var destBlocked = GuardPath(body.Dest);
+            if (destBlocked != null) return destBlocked;
+            foreach (var f in files)
+            {
+                var blocked = GuardPath(f);
+                if (blocked != null) return blocked;
+            }
+
+            int moved = 0;
+            var failed = new List<string>();
+            foreach (var f in files)
+            {
+                try
+                {
+                    var result = Utility.MoveFileIfExistsAddNumber(f, body.Dest);
+                    if (result.Contains("Exception", StringComparison.OrdinalIgnoreCase) || result.Contains("System.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        failed.Add($"{f}: {result}");
+                    }
+                    else
+                    {
+                        moved++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{f}: {ex.Message}");
+                }
+            }
+
+            return Results.Json(new { moved, failed });
+        });
+
+        // ── PlayRecent: delete selected files from disk ──
+        app.MapPost("/api/playrecent/delete", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PlayRecentDeleteRequest>();
+            var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+            if (files.Count == 0)
+            {
+                return ErrorResults.BadRequest("No files");
+            }
+
+            foreach (var f in files)
+            {
+                var blocked = GuardPath(f);
+                if (blocked != null) return blocked;
+            }
+
+            int deleted = 0;
+            var failed = new List<string>();
+            foreach (var f in files)
+            {
+                try
+                {
+                    var fi = new FileInfo(f);
+                    if (fi.Exists)
+                    {
+                        fi.Delete();
+                        deleted++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{f}: {ex.Message}");
+                }
+            }
+
+            return Results.Json(new { deleted, failed });
+        });
+
+        // ── PlayRecent: reset play history (Backspace in WinForms) ──
+        app.MapPost("/api/playrecent/reset", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PlayRecentResetRequest>();
+            var names = (body?.Files ?? new List<string>())
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Select(Path.GetFileName)
+                .ToList();
+            if (names.Count == 0)
+            {
+                return ErrorResults.BadRequest("No files");
+            }
+
+            try
+            {
+                var ok = await FileManager.ResetPlayHistory(names);
+                return Results.Json(new { success = ok });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── PlayTab: load card library (files matched with DB metadata) ──
+        // 改异步 op 模式：冷启动时 GetPlayTabFiles + GetAllDatabaseVideosAsync 一起跑会超过 100s
+        // （被 PortalService 兜底 504/500），立刻返回 opId 后台跑，客户端轮询。
+        app.MapPost("/api/playtab/load", (Delegate)HandlePlayTabLoad);
+
+        // ── 本地报表：Redis avfiles（everything 来源）+ DB 元数据聚合（后台 op 生成） ──
+        app.MapPost("/api/report/library", (Delegate)HandleReportLibrary);
+
+        // ── 115 网盘报表：Redis avfiles（115 来源）+ DB 元数据聚合（后台 op 生成） ──
+        app.MapPost("/api/report/115", (Delegate)HandleReport115);
+
+        // ── 全库备份：导出全部表结构与数据 → ~/HomeAvServer/Backups（保留 8 份） ──
+        // launchd 每周日 21:00 调 curl 触发（经已运行且可访问 DB 的 headless 进程执行）。
+        app.MapPost("/api/db-backup/run", async (HttpContext context) =>
+        {
+            if (!await _dbBackupLock.WaitAsync(0))
+                return Results.Json(new { ok = false, msg = "备份正在进行中" }, statusCode: StatusCodes.Status409Conflict);
+            var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("DbBackup");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var result = await DbBackupService.RunAsync(
+                    CrawlerSetting.DbConnectionString,
+                    CrawlerSetting.DbDatabase,
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "HomeAvServer", "Backups"),
+                    8,
+                    msg => logger?.LogInformation("[db-backup] {Msg}", msg));
+                return Results.Json(new
+                {
+                    ok = true,
+                    file = result.FilePath,
+                    sizeBytes = result.FileSizeBytes,
+                    tables = result.Manifest.TableCount,
+                    totalRows = result.Manifest.TotalRows,
+                    elapsedMs = sw.ElapsedMilliseconds,
+                    deletedOldFiles = result.DeletedOldFiles
+                });
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "db-backup failed");
+                return Results.Json(new { ok = false, msg = ex.Message, elapsedMs = sw.ElapsedMilliseconds }, statusCode: 500);
+            }
+            finally
+            {
+                _dbBackupLock.Release();
+            }
+        })
+        .WithOpenApi()
+        .WithName("RunDbBackup")
+        .WithSummary("立即执行一次全库备份")
+        .WithDescription("导出 PostgreSQL 全部表结构与数据 → ~/HomeAvServer/Backups，保留最近 8 份；返回生成文件路径与大小。");
+
+        // ── PlayTab: delete a local file ──
+        app.MapPost("/api/playtab/delete", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<FileRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.File))
+            {
+                return ErrorResults.BadRequest("file is required");
+            }
+
+            var blocked = GuardPath(body.File);
+            if (blocked != null) return blocked;
+
+            try
+            {
+                if (File.Exists(body.File))
+                {
+                    File.Delete(body.File);
+                    return Results.Json(new { success = true });
+                }
+                return Results.Json(new { success = false, error = "文件不存在" });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── PlayTab: refresh cover from JavBus by code derived from filename ──
+        app.MapPost("/api/playtab/refresh-cover", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<FileRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.File))
+            {
+                return ErrorResults.BadRequest("file is required");
+            }
+
+            var name = Path.GetFileNameWithoutExtension(body.File);
+            var code = Utility.AvCodeRegex.Match(name).Value.ToUpperInvariant();
+            if (string.IsNullOrEmpty(code))
+            {
+                return ErrorResults.BadRequest("无法识别番号，无法刷新封面");
+            }
+
+            try
+            {
+                var newCover = await FileManager.RefreshCoverFromJavBusAsync(new VideoResult { Code = code });
+                return Results.Json(new { cover = newCover });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── PlayTab: build an exact .m3u playlist of the selected files for the local player ──
+        // IINA / PotPlayer 打开单个文件默认会把同目录所有视频自动加进播放列表（playlistAutoAdd），
+        // 但对 .m3u 是例外——播放列表精确等于清单内容。多选（或单文件）播放时前端把文件列表发来，
+        // 后端按客户端 OS 生成条目：
+        //   - mac：条目 = 服务器本地路径，写成本地临时 .m3u，前端 iina:// 打开文件本身；
+        //   - win：条目 = 反解后的 Windows 盘符路径（G:\Keep\file.mp4，Windows 机器上的 PotPlayer
+        //     才能访问），内容存内存并经 HTTP 提供（Mac 上的临时文件在 Windows 机器不可达）。
+        app.MapPost("/api/playtab/playlist", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PlaylistRequest>();
+            var files = (body?.Files ?? new List<string>())
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Distinct()
+                .ToList();
+            if (files.Count == 0)
+            {
+                return ErrorResults.BadRequest("files are required");
+            }
+
+            try
+            {
+                var forWindows = string.Equals(body?.Os, "win", StringComparison.OrdinalIgnoreCase);
+                // Windows 端 PotPlayer 实测：对「http 清单里的本地盘符路径（G:\Keep\...）」不认，
+                // 对 http 流地址可靠（potplayer://http://.../x.m3u → 逐条拉 http 流可播，Test B 验证）。
+                // 且必须直连 Management 端口（3200）：经门户代理（3000）的大文件流是 chunked、无
+                // Content-Length，PotPlayer 不认；Kestrel 直连才有 Content-Length（Test B 走 3100 直连可播）。
+                // 因此 Windows 条目 = http://<主机名>:3200/api/playtab/stream?file=<服务器本地路径>，
+                // 文件名不进 m3u（只进 query 且 URL 编码），彻底避开盘符路径解析。
+                // 每条流地址前加 #EXTINF 标题：PotPlayer 拿 URL 末段当显示名（否则全部显示 "stream"），
+                // 带标题才能在播放列表里看到真实文件名。标题 = 文件路径的文件名（兼容 / 与 \ 分隔）。
+                var m3uHost = $"{context.Request.Host.Host}:{ManagementSetting.Port}";
+                List<string> entries;
+                if (forWindows)
+                {
+                    entries = files.Select(f =>
+                    {
+                        var idx = Math.Max(f.LastIndexOf('/'), f.LastIndexOf('\\'));
+                        var title = idx < 0 ? f : f.Substring(idx + 1);
+                        return $"#EXTINF:-1,{title}\nhttp://{m3uHost}/api/playtab/stream?file={Uri.EscapeDataString(f)}";
+                    }).ToList();
+                }
+                else
+                {
+                    entries = files;
+                }
+                // #EXTM3U UTF8 标记：mac 本地临时 .m3u 条目是服务器本地路径，常含日/中文。
+                // 不标 UTF8 时播放器按系统 GBK 代码页解析，名字看着对但字节不对 → 报「文件可能不存在」。
+                var content = "#EXTM3U UTF8\n" + string.Join("\n", entries) + "\n";
+
+                if (forWindows)
+                {
+                    PrunePlaylists();
+                    var id = Guid.NewGuid().ToString("N");
+                    _playlists[id] = new PlaylistEntry { Content = content };
+                    return Results.Json(new
+                    {
+                        playlistId = id,
+                        mountRoot = ManagementSetting.MountRoot,
+                        // 直连 Management 端口拉取 m3u（不经门户代理），与清单内流地址同源同端口。
+                        m3uBaseUrl = $"http://{m3uHost}"
+                    });
+                }
+
+                var filePath = Path.Combine(Path.GetTempPath(), $"iina-playlist-{Guid.NewGuid():N}.m3u");
+                await File.WriteAllTextAsync(filePath, content);
+                return Results.Json(new { playlistPath = filePath });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // Windows 端 PotPlayer 经 HTTP 拉取刚才生成的播放列表内容（3000 门户已把 /api/* 反代到 3200）。
+        app.MapGet("/api/playtab/playlist/{id}.m3u", (string id) =>
+        {
+            if (_playlists.TryGetValue(id, out var entry))
+            {
+                return Results.Text(entry.Content, "audio/x-mpegurl; charset=utf-8");
+            }
+            return Results.NotFound();
+        });
+
+        // Windows 端 PotPlayer 播放清单条目的流式回源：按服务器本地路径读文件（Mac 上经 SMB 可读）。
+        // 与 AvPlayer /stream/{id} 一致用 Results.File + range（浏览器/PotPlayer 拖动进度条走 206）。
+        app.MapGet("/api/playtab/stream", (HttpContext context, string? file) =>
+        {
+            if (string.IsNullOrWhiteSpace(file))
+            {
+                return ErrorResults.BadRequest("file is required");
+            }
+
+            // 文件读取接口也只允许受管盘内路径：杜绝把服务器任意文件（如 /etc/passwd）经此流出来
+            var blocked = GuardPath(file);
+            if (blocked != null) return blocked;
+
+            string path;
+            try
+            {
+                path = Path.GetFullPath(file);
+            }
+            catch
+            {
+                return ErrorResults.BadRequest("invalid path");
+            }
+            if (!File.Exists(path))
+            {
+                return Results.NotFound();
+            }
+            if (!_contentTypeProvider.TryGetContentType(path, out var contentType))
+            {
+                contentType = "application/octet-stream";
+            }
+            return Results.File(path, contentType, enableRangeProcessing: true);
+        });
+
+        // ── CodePlay: find local files matching codes (no side effects) ──
+        // 改用 EverythingService 索引查询：原实现每次都遍历所有 drive × folder 重扫 SMB，
+        // 10+ 盘时可超 30s；Everything 一次查询 ms 级返回。
+        app.MapPost("/api/codeplay/find", (Delegate)HandleCodePlayFind);
+
+        // ── DB: search database videos by code/prefix ──
+        app.MapPost("/api/db/search", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<DbSearchRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Keyword))
+            {
+                return ErrorResults.BadRequest("keyword is required");
+            }
+
+            try
+            {
+                var results = await FileManager.SearchDatabaseVideosAsync(body.Keyword);
+                var sorted = results.OrderBy(v => v.Code ?? "").ToList();
+                return Results.Json(new { keyword = body.Keyword, total = sorted.Count, videos = sorted.Select(ProjectVideo).ToList() });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── DB: refresh a video's cover from JavBus ──
+        app.MapPost("/api/db/refresh-cover", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<RefreshCoverRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Code))
+            {
+                return ErrorResults.BadRequest("code is required");
+            }
+
+            try
+            {
+                var video = new VideoResult
+                {
+                    Code = body.Code,
+                    Title = body.Title ?? "",
+                    Url = body.Url ?? "",
+                    CoverImage = body.CoverImage ?? "",
+                    Uuid = body.Uuid ?? "",
+                    Infos = body.Infos ?? "",
+                    Site = body.Site,
+                    ReleaseDate = body.ReleaseDate,
+                    FileNameWithoutExtension = body.FileNameWithoutExtension ?? ""
+                };
+                var newCover = await FileManager.RefreshCoverFromJavBusAsync(video);
+                return Results.Json(new { cover = newCover });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── OpenClash: list switchable proxy groups ──
+        app.MapGet("/api/openclash/proxies", HandleOpenClashProxies);
+
+        // ── OpenClash: switch a group to a node ──
+        app.MapPost("/api/openclash/switch", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<OpenClashSwitchRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Group) || string.IsNullOrWhiteSpace(body.Node))
+            {
+                return ErrorResults.BadRequest("group and node are required");
+            }
+
+            var success = await OpenClashManager.SwitchProxyAsync(body.Group, body.Node);
+            return Results.Json(new { success });
+        });
+
+        // ── OpenClash: test a node's latency ──
+        app.MapPost("/api/openclash/delay", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<OpenClashDelayRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Node))
+            {
+                return ErrorResults.BadRequest("node is required");
+            }
+
+            var delay = await OpenClashManager.TestDelayAsync(body.Node);
+            return Results.Json(new { delay });
+        });
+
+        // ── OpenClash: one-click toggle DIRECT / fastest route on the main group ──
+        app.MapPost("/api/openclash/toggle-direct", async () =>
+        {
+            try
+            {
+                var groupName = AppSetting.OpenClashGroupName;
+                var proxies = await OpenClashManager.GetProxiesAsync();
+                if (!proxies.TryGetValue(groupName, out var group))
+                {
+                    return Results.Json(new { success = false, error = $"未找到分组 {groupName}" });
+                }
+
+                var (directNode, fastNode) = OpenClashManager.ResolveDirectAndFastNodes(group);
+
+                var isDirect = group.Now == directNode;
+                var target = isDirect ? fastNode : directNode;
+                if (string.IsNullOrEmpty(target))
+                {
+                    return Results.Json(new { success = false, error = "无法确定切换目标节点" });
+                }
+
+                var success = await OpenClashManager.SwitchProxyAsync(groupName, target);
+                return Results.Json(new { success, now = target });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Duplicate: generate auto-combine (.txt) files from checked groups ──
+        app.MapPost("/api/duplicate/generate", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<DuplicateGenerateRequest>();
+            var groups = (body?.Groups ?? new List<DuplicateGenerateGroup>())
+                .Where(g => !string.IsNullOrWhiteSpace(g.Code) && g.Files is { Count: > 0 })
+                .ToList();
+            if (groups.Count == 0)
+            {
+                return ErrorResults.BadRequest("No groups");
+            }
+
+            try
+            {
+                var data = groups.ToDictionary(
+                    g => g.Code,
+                    g => g.Files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList());
+
+                var ret = FileManager.RealGenerateAutoCombineFile(data, FolderSetting.MergeFile);
+                return Results.Json(new { success = string.IsNullOrEmpty(ret), error = ret });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Manual rename: fix missing code prefixes (补番号, long-running op) ──
+        app.MapPost("/api/manual-rename/fixcode", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+            if (body == null || string.IsNullOrWhiteSpace(body.Path))
+            {
+                return ErrorResults.BadRequest("Path is required");
+            }
+
+            var (opId, response) = OperationRunner.StartBackground("fixcode", "",
+                async op =>
+                {
+                    var progress = new Progress<(int total, int current, string message)>(report =>
+                    {
+                        op.Total = report.total;
+                        op.Current = report.current;
+                        op.CurrentInfo = report.message;
+                        op.Logs.Add(report.message);
+                    });
+
+                    var result = await FileManager.FixMissingCodePrefixes(body.Path, progress);
+                    op.Result = new
+                    {
+                        fixedCount = result.fixedCount,
+                        skippedCount = result.skippedCount,
+                        failedCount = result.failedCount,
+                        details = result.details
+                    };
+                    op.Logs.Add("✅ 补番号完成");
+                });
+
+            return response;
+        });
+
+        // ── Duplicate: generate ffmpeg thumbnails for a group of files ──
+        app.MapPost("/api/thumbnail", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<ThumbnailRequest>();
+            var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+            if (files.Count == 0)
+            {
+                return ErrorResults.BadRequest("No files");
+            }
+
+            try
+            {
+                var items = new List<object>();
+                foreach (var file in files)
+                {
+                    var name = Path.GetFileName(file);
+                    var thumbs = await Utility.GetThumbnails(
+                        file, FolderSetting.FfmpegLocation, FolderSetting.ThumbnailLocation,
+                        name, 5, false);
+
+                    items.Add(new
+                    {
+                        file,
+                        name,
+                        thumbs = thumbs.Select(t => "/thumbs/" + Uri.EscapeDataString(name) + "/" + Path.GetFileName(t)).ToList()
+                    });
+                }
+
+                return Results.Json(new { items });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Cover hotlink proxy ──
+        app.MapGet("/api/image", async (HttpContext context) =>
+        {
+            var url = context.Request.Query["url"].ToString();
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return ErrorResults.BadRequest("url is required");
+            }
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                try
+                {
+                    var uri = new Uri(url);
+                    request.Headers.Referrer = new Uri($"{uri.Scheme}://{uri.Host}/");
+                }
+                catch
+                {
+                    // 无法解析 URL 时忽略 Referer
+                }
+
+                using var response = await _imageClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return Results.Json(new { error = $"upstream {(int)response.StatusCode}" }, statusCode: 502);
+                }
+
+                var bytes = await response.Content.ReadAsByteArrayAsync();
+                var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
+                return Results.Bytes(bytes, contentType);
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── Get operation status ──
+        app.MapGet("/api/operation/{opId}", (string opId) =>
+        {
+            if (_operations.TryGetValue(opId, out var status))
+            {
+                return Results.Json(status);
+            }
+            return Results.Json(new { error = "Operation not found" }, statusCode: 404);
+        });
+
+        // ── List recent operations ──
+        // 每项带 opId，供前端刷新后找回正在运行/最近的任务（如字幕生成）。
+        app.MapGet("/api/operations", () =>
+        {
+            var list = _operations
+                .OrderByDescending(kv => kv.Value.CreatedAt)
+                .Take(20)
+                .Select(kv => new
+                {
+                    opId = kv.Key,
+                    kv.Value.CreatedAt,
+                    kv.Value.Type,
+                    kv.Value.Status,
+                    kv.Value.Total,
+                    kv.Value.Current,
+                    kv.Value.CurrentInfo,
+                    kv.Value.Error,
+                    kv.Value.Files,
+                    kv.Value.Result,
+                    kv.Value.Logs,
+                });
+            return Results.Json(list);
+        });
+
+        // ── 补封面：keep/fin 下缺封面的 AV → 按番号查 DB 封面 → 下载为同名 .jpg ──
+        // 进度经 GET /api/operation/{opId} 轮询（total=缺封面视频数，current=已处理数）。
+        app.MapPost("/api/cover-sync/start", () =>
+        {
+            if (Interlocked.CompareExchange(ref _coverSyncRunning, 1, 0) != 0)
+                return Results.Json(new { ok = false, msg = "已有补封面任务在运行中" }, statusCode: 409);
+
+            var cts = new CancellationTokenSource();
+            _coverSyncCts = cts;
+            var (opId, _) = OperationRunner.StartBackground("cover-sync", "开始扫描 keep/fin 中缺封面的 AV…", async op =>
+            {
+                try
+                {
+                    await CoverSyncRunner.RunAsync(op, cts.Token);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _coverSyncRunning, 0);
+                    _coverSyncCts = null;
+                    cts.Dispose();
+                }
+            });
+            return Results.Json(new { ok = true, opId });
+        })
+        .WithOpenApi()
+        .WithName("StartCoverSync")
+        .WithSummary("补封面：为 keep/fin 下缺封面的 AV 下载 DB 封面为同名 .jpg");
+
+        app.MapPost("/api/cover-sync/stop", () =>
+        {
+            _coverSyncCts?.Cancel();
+            return Results.Json(new { ok = true });
+        })
+        .WithOpenApi()
+        .WithName("StopCoverSync")
+        .WithSummary("停止正在运行的补封面任务");
+
+        // ── 字幕生成：对一部 AV 走本地链路产出 -C.mkv（ffmpeg 提音轨 → mw 转写 ja → qwen 本地译中 → ffmpeg 封装）──
+        app.MapPost("/api/subtitle/generate", (SubtitleRequest? req) =>
+        {
+            var videoPath = (req?.Path ?? req?.VideoPath ?? "").Trim();
+            if (videoPath.Length == 0)
+                return ErrorResults.BadRequest("缺少视频路径（body: {\"path\":\"/挂载/xx.mp4\"}）");
+            if (!File.Exists(videoPath))
+                return ErrorResults.BadRequest($"视频不存在: {videoPath}");
+
+            if (Interlocked.CompareExchange(ref _subtitleRunning, 1, 0) != 0)
+                return Results.Json(new { ok = false, error = "已有字幕生成任务在运行中", msg = "已有字幕生成任务在运行中" }, statusCode: 409);
+
+            var cts = new CancellationTokenSource();
+            _subtitleCts = cts;
+            var (opId, _) = OperationRunner.StartBackground("subtitle", $"开始为 {Path.GetFileName(videoPath)} 生成本地中文字幕…", async op =>
+            {
+                try
+                {
+                    await SubtitleRunner.RunAsync(op, videoPath, cts.Token, string.IsNullOrWhiteSpace(req?.Engine) ? "whisperjav" : req!.Engine);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _subtitleRunning, 0);
+                    _subtitleCts = null;
+                    cts.Dispose();
+                }
+            });
+            return Results.Json(new { ok = true, opId, video = Path.GetFileName(videoPath) });
+        })
+        .WithOpenApi()
+        .WithName("StartSubtitleGenerate")
+        .WithSummary("字幕生成：对一部 AV 生成带中文字幕的 -C.mkv（WhisperJAV 转写 + 本地 Qwen 译中，内容不出机）");
+
+        app.MapPost("/api/subtitle/stop", () =>
+        {
+            _subtitleCts?.Cancel();
+            return Results.Json(new { ok = true });
+        })
+        .WithOpenApi()
+        .WithName("StopSubtitleGenerate")
+        .WithSummary("停止正在运行的字幕生成任务");
+
+        // ── 字幕选片辅助：列目录下的视频文件（前端用于定位到具体 AV 文件）──
+        app.MapGet("/api/subtitle/videos", (string? dir) =>
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                return ErrorResults.BadRequest($"目录不存在: {dir}");
+            var files = Directory.GetFiles(dir)
+                .Where(f => Utility.VideoExtensionSet.Contains(Path.GetExtension(f).TrimStart('.').ToLowerInvariant()))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .Select(f => new { name = Path.GetFileName(f), path = f, size = new FileInfo(f).Length })
+                .ToList();
+            return Results.Json(new { dir = Path.GetFullPath(dir), files });
+        })
+        .WithOpenApi()
+        .WithName("ListSubtitleVideos")
+        .WithSummary("列出目录下的视频文件（供字幕生成选片）");
+
+        // ── Settings ──
+        app.MapGet("/api/settings", () =>
+        {
+            return Results.Json(new
+            {
+                removeFolderSizeGB = ManagementSetting.RemoveFolderSizeGB,
+                port = ManagementSetting.Port,
+                managedDrives = ManagementSetting.ManagedDrives
+            });
+        });
+
+        // ── 统一运行时配置中心（DB/Redis/Bark/Jellyfin/定时任务；明文，局域网自用） ──
+        app.MapGet("/api/config", () => Results.Json(RuntimeConfigStore.Current()));
+
+        app.MapPut("/api/config", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<RuntimeConfigSnapshot>();
+            if (body == null) return ErrorResults.BadRequest("config required");
+
+            // 记录旧值，判断是否需要热重连/热重启
+            var oldDb = CrawlerSetting.DbConnectionString;
+            var oldRedis = CrawlerSetting.RedisConnection;
+            var oldJelly = (JellyfinSetting.Enabled, JellyfinSetting.Host, JellyfinSetting.Port,
+                            JellyfinSetting.Username, JellyfinSetting.Password);
+
+            RuntimeConfigStore.ApplyAndSave(body);
+
+            if (CrawlerSetting.DbConnectionString != oldDb)
+            {
+                try { JavLibraryServices.Database?.Reconfigure(); } catch { }
+            }
+            if (CrawlerSetting.RedisConnection != oldRedis)
+            {
+                try { JavLibraryServices.Redis?.Reconfigure(); } catch { }
+                try { context.RequestServices.GetService<AvFileIndexService>()?.Reconfigure(); } catch { }
+            }
+
+            var newJelly = (JellyfinSetting.Enabled, JellyfinSetting.Host, JellyfinSetting.Port,
+                            JellyfinSetting.Username, JellyfinSetting.Password);
+            if (oldJelly != newJelly && JellyfinService.Current != null)
+            {
+                try { await JellyfinService.Current.RestartAsync(); } catch { }
+            }
+
+            try { CrawlBackgroundService.WakeSignal.Release(); } catch { }
+
+            return Results.Json(new { ok = true });
+        });
+
+        // ── Bark 发送（配置页测试/通知；支持多 key 目标：targets 为空=默认 device1，"all"=全部） ──
+        app.MapPost("/api/bark/send", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<BarkSendRequest>();
+            var title = string.IsNullOrWhiteSpace(body?.Title) ? "HomeAvServer" : body!.Title;
+            var results = await BarkPushService.SendDirectAsync(title, body?.Body ?? "", body?.Targets);
+            if (results.Count == 0)
+                return ErrorResults.BadRequest("Bark 未配置（BarkUrl/BarkKeys 为空）");
+
+            var ok = results.Any(r => r.Ok);
+            return Results.Json(new
+            {
+                ok,
+                status = results.FirstOrDefault(r => r.Ok)?.Status ?? results.FirstOrDefault()?.Status ?? 0,
+                results = results.Select(r => new { target = r.Target, ok = r.Ok, status = r.Status, error = r.Error })
+            });
+        });
+
+        // ── 喜爱（favorite_codes 表，全局共享，按规范化完整番号保存，如 vdd-100） ──
+        app.MapGet("/api/favorites", async () =>
+        {
+            var db = JavLibraryServices.Database;
+            var codes = db != null ? await db.GetFavoriteCodesAsync() : new List<string>();
+            return Results.Json(new { codes });
+        });
+
+        app.MapPost("/api/favorites/toggle", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<FavoriteRequest>();
+            var code = FavoriteCode.Normalize(body?.Code);
+            if (code.Length == 0) return ErrorResults.BadRequest("code is required");
+            var db = JavLibraryServices.Database;
+            if (db == null) return ErrorResults.BadRequest("数据库未配置");
+            var favorited = await db.ToggleFavoriteAsync(code);
+            var codes = await db.GetFavoriteCodesAsync();
+            return Results.Json(new { ok = true, code, favorited, codes });
+        });
+
+        app.MapPost("/api/favorites/add", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<FavoriteRequest>();
+            var input = new List<string>();
+            if (body?.Codes != null) input.AddRange(body.Codes);
+            if (!string.IsNullOrWhiteSpace(body?.Code)) input.Add(body.Code);
+            var db = JavLibraryServices.Database;
+            if (db == null) return ErrorResults.BadRequest("数据库未配置");
+            var normalized = FavoriteCode.NormalizeMany(input);
+            var codes = await db.AddFavoriteCodesAsync(normalized);
+            return Results.Json(new { ok = true, added = normalized, codes });
+        });
+
+        app.MapPost("/api/favorites/remove", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<FavoriteRequest>();
+            var input = new List<string>();
+            if (body?.Codes != null) input.AddRange(body.Codes);
+            if (!string.IsNullOrWhiteSpace(body?.Code)) input.Add(body.Code);
+            var db = JavLibraryServices.Database;
+            if (db == null) return ErrorResults.BadRequest("数据库未配置");
+            var codes = await db.RemoveFavoriteCodesAsync(input);
+            return Results.Json(new { ok = true, codes });
+        });
+
+        // ── Jellyfin：诊断 + 手动重建 catalog（文件改名/新增后可立即刷新） ──
+        app.MapGet("/api/jellyfin/stats", () => Results.Json(new
+        {
+            enabled = JellyfinSetting.Enabled,
+            dirs = JellyfinSetting.Directories?.Count ?? -1,
+            scannerFolders = AvPlayerService.CurrentScanner?.GetFolders().Count ?? -1,
+            scannerVideos = AvPlayerService.CurrentScanner?.GetVideos().Count ?? -1,
+            catalogFolders = JellyfinCatalog.Current?.Folders.Count ?? -1,
+            catalogMovies = JellyfinCatalog.Current?.AllMovies.Count ?? -1
+        }));
+
+        app.MapPost("/api/jellyfin/reload", async () =>
+        {
+            try
+            {
+                await JellyfinCatalog.BuildAsync(reloadMetadata: true, CancellationToken.None);
+                return Results.Json(new
+                {
+                    ok = true,
+                    folders = JellyfinCatalog.Current?.Folders.Count ?? -1,
+                    movies = JellyfinCatalog.Current?.AllMovies.Count ?? -1
+                });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        });
+
+        // ── AvPlayer config: VideoDirectories（只读，值由 DriveConfigStore 派生） ──
+        app.MapGet("/api/avplayer/config", () =>
+        {
+            return Results.Json(new
+            {
+                directories = AvPlayerSetting.VideoDirectories.Select(d => new { path = d.Path, label = d.Label }).ToList(),
+                configFile = DriveConfigStore.ConfigFilePath
+            });
+        });
+
+        // ── 驱动器/文件夹统一配置（读/写） ──
+        app.MapGet("/api/drives-config", () =>
+        {
+            return Results.Json(new
+            {
+                // 附上每个挂载路径是否真实存在（随符号链接解析）：盘被重新挂载/链接失效时，
+                // 前端据此提示「挂载路径不存在」，引导重指 ~/mnt/{盘符}。
+                drives = DriveConfigStore.Drives.Select(d => new
+                {
+                    letter = d.Letter,
+                    mountPath = d.MountPath,
+                    folders = d.Folders,
+                    mountPathExists = Directory.Exists(d.MountPath)
+                }).ToList(),
+                configFile = DriveConfigStore.ConfigFilePath
+            });
+        });
+
+        app.MapPut("/api/drives-config", (Delegate)HandleDrivesConfigPut);
+
+        app.MapPost("/api/avplayer/rescan", () =>
+        {
+            var scanner = AvPlayerService.CurrentScanner;
+            if (scanner == null)
+            {
+                return Results.Json(new { error = "AvPlayer 未启动" }, statusCode: 503);
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await scanner.ScanAsync();
+                    var v = scanner.GetVideos();
+                    Log.Debug($"AvPlayer manual rescan: {v.Count} videos");
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug($"AvPlayer manual rescan error: {ex.Message}");
+                }
+            });
+            return Results.Json(new { message = "重扫已启动" });
+        });
+    }
+
+    /// <summary>
+    /// 目录树浏览（§2.3-5 拆 lambda）：从 MapEndpoints 抽出，行为不变。
+    /// </summary>
+    private static IResult HandleBrowse(HttpContext context)
+    {
+        var path = context.Request.Query["path"].ToString();
+        var items = new List<object>();
+        string? current = null;
+        string? parent = null;
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                // Root level: list every mount point under the mount root (all symlinks),
+                // NOT just the already-configured drives. Otherwise once you delete all
+                // drives you can no longer browse to pick a new mount path.
+                var mountRoot = ManagementSetting.MountRoot;
+                if (!string.IsNullOrWhiteSpace(mountRoot) && Directory.Exists(mountRoot))
+                {
+                    foreach (var dir in Directory.GetDirectories(mountRoot)
+                                 .OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                    {
+                        items.Add(new
+                        {
+                            name = dir,
+                            path = dir,
+                            hasChildren = SafeHasChildren(dir)
+                        });
+                    }
+                }
+                else
+                {
+                    foreach (var drive in ManagementSetting.ManagedDrives)
+                    {
+                        items.Add(new
+                        {
+                            name = drive,
+                            path = drive,
+                            hasChildren = Directory.Exists(drive)
+                        });
+                    }
+                }
+            }
+            else
+            {
+                current = Path.GetFullPath(path);
+                if (!Directory.Exists(current))
+                {
+                    return Results.Json(new { error = "目录不存在" }, statusCode: 404);
+                }
+
+                var root = Path.GetPathRoot(current);
+                parent = !string.Equals(current, root, StringComparison.OrdinalIgnoreCase)
+                    ? Directory.GetParent(current)?.FullName
+                    : null;
+
+                foreach (var dir in Directory.GetDirectories(current))
+                {
+                    items.Add(new
+                    {
+                        name = Path.GetFileName(dir),
+                        path = dir,
+                        hasChildren = SafeHasChildren(dir)
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return ErrorResults.Internal(ex);
+        }
+
+        return Results.Json(new { current, parent, items });
+    }
+
+    /// <summary>
+    /// 扫描小文件（§2.3-5 拆 lambda）：同步 op 模式，返回已扫描列表。
+    /// </summary>
+    private static async Task<IResult> HandleRemoveFolderScan(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+        if (body == null || string.IsNullOrWhiteSpace(body.Path))
+        {
+            return ErrorResults.BadRequest("Path is required");
+        }
+
+        var opId = Guid.NewGuid().ToString("N")[..8];
+        _operations[opId] = new OperationStatus { Type = "scan", Status = "running" };
+
+        try
+        {
+            // 与 execute 侧一致：扫「大于（含等于）阈值」的视频文件（GetFiles 的 sizeLimitGB 是下限）。
+            var files = await Utility.GetFiles(
+                folder: body.Path,
+                sizeLimitGB: ManagementSetting.RemoveFolderSizeGB,
+                allDirectory: true,
+                onlyVideo: true);
+
+            _operations[opId] = new OperationStatus
+            {
+                Type = "scan",
+                Status = "done",
+                Total = files.Count,
+                Files = files.Select(f => (object)new
+                {
+                    name = f.Name,
+                    path = f.FullName,
+                    size = f.Length,
+                    sizeFormatted = Utility.GetAutoSizeString(f.Length, 1),
+                    dir = f.DirectoryName
+                }).ToList()
+            };
+
+            return Results.Json(new
+            {
+                opId,
+                total = files.Count,
+                files = _operations[opId].Files,
+                sizeGB = ManagementSetting.RemoveFolderSizeGB
+            });
+        }
+        catch (Exception ex)
+        {
+            _operations[opId] = new OperationStatus { Type = "scan", Status = "error", Error = ex.Message };
+            return ErrorResults.Internal(ex);
+        }
+    }
+
+    /// <summary>
+    /// 重复文件扫描（§2.3-5 拆 lambda）：行为不变。
+    /// </summary>
+    private static async Task<IResult> HandleDuplicateScan(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+        if (body == null || string.IsNullOrWhiteSpace(body.Path))
+        {
+            return ErrorResults.BadRequest("Path is required");
+        }
+
+        try
+        {
+            var dict = await FileManager.GetDuplicatedFilesForMerge(body.Path);
+            var filtered = dict.Where(x => x.Value.Count > 1).ToDictionary(x => x.Key, x => x.Value);
+
+            var groups = new List<object>();
+            int totalFiles = 0;
+            foreach (var g in filtered)
+            {
+                ApplyPreCheck(g.Value, g.Key);
+                totalFiles += g.Value.Count;
+                groups.Add(new
+                {
+                    code = g.Key,
+                    files = g.Value.Select(ProjectDupFile).ToList()
+                });
+            }
+
+            return Results.Json(new
+            {
+                path = body.Path,
+                totalGroups = groups.Count,
+                totalFiles,
+                groups
+            });
+        }
+        catch (Exception ex)
+        {
+            return ErrorResults.Internal(ex);
+        }
+    }
+
+    /// <summary>
+    /// 重复文件清理（§2.3-5 拆 lambda）：异步 op 模式。
+    /// </summary>
+    private static async Task<IResult> HandleDuplicateClean(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<DuplicateCleanRequest>();
+        if (body == null || body.Groups == null || body.Groups.Count == 0)
+        {
+            return ErrorResults.BadRequest("No data");
+        }
+
+        var files = body.Groups.SelectMany(g => g.Files)
+            .Select(f => new MyFileInfoWin
+            {
+                FullName = f.FullName ?? "",
+                NewFullName = f.NewFullName ?? "",
+                IsDelete = f.IsDelete,
+                ChangeName = f.ChangeName
+            })
+            .ToList();
+
+        // 去重清理 = 批量删除 + 批量移动，全部路径先在受管盘白名单内过一遍，任一越界整请求拒绝
+        foreach (var f in files)
+        {
+            var blocked = GuardPath(f.FullName) ?? GuardPath(f.NewFullName);
+            if (blocked != null) return blocked;
+        }
+
+        var (_, response) = OperationRunner.StartBackground("duplicate-clean", "",
+            op =>
+            {
+                var toDelete = files.Count(f => !f.ChangeName && f.IsDelete && !string.IsNullOrWhiteSpace(f.FullName));
+                var toRename = files.Count(f => f.ChangeName && !string.IsNullOrWhiteSpace(f.NewFullName) && !string.IsNullOrWhiteSpace(f.FullName));
+                op.Total = toDelete + toRename;
+                op.Logs.Add($"待删除 {toDelete} 个文件，待重命名 {toRename} 个文件");
+
+                var error = FileManager.DuplicateClear(files, log =>
+                {
+                    op.Current++;
+                    op.CurrentInfo = log;
+                    op.Logs.Add(log);
+                });
+
+                if (!string.IsNullOrEmpty(error))
+                {
+                    op.Logs.Add(error);
+                }
+
+                op.Logs.Add("✅ 清理完成");
+                return Task.CompletedTask;
+            });
+
+        return response;
+    }
+
+    /// <summary>
+    /// 全量重复扫描（§2.3-5 拆 lambda）：异步 op 模式 + onError 记日志。
+    /// </summary>
+    private static async Task<IResult> HandleGlobalScan(HttpContext context)
+    {
+        _ = await context.Request.ReadFromJsonAsync<GlobalDuplicateScanRequest>();
+        // 扫描目录统一由 DriveConfigStore.GetScanFolders() 决定；body.Folders 已废弃（保留兼容）。
+        var folders = DriveConfigStore.GetScanFolders();
+
+        var (_, response) = OperationRunner.StartBackground("global-dup-scan",
+            $"开始扫描：{string.Join(", ", folders)}",
+            async op =>
+            {
+                var progress = new Progress<(int total, int current, string message)>(report =>
+                {
+                    op.Total = report.total;
+                    op.Current = report.current;
+                    op.CurrentInfo = report.message ?? $"扫描中 {report.current}/{report.total}";
+                });
+
+                var dict = await FileManager.GetGlobalDuplicatedFilesForMerge(folders, progress);
+                var filtered = dict.Where(x => x.Value.Count > 1).ToDictionary(x => x.Key, x => x.Value);
+
+                var groups = new List<object>();
+                int totalFiles = 0;
+                foreach (var g in filtered)
+                {
+                    ApplyPreCheck(g.Value, g.Key);
+                    totalFiles += g.Value.Count;
+                    groups.Add(new
+                    {
+                        code = g.Key,
+                        files = g.Value.Select(ProjectDupFile).ToList()
+                    });
+                }
+
+                op.Result = new
+                {
+                    folders,
+                    totalGroups = groups.Count,
+                    totalFiles,
+                    groups
+                };
+                op.Logs.Add($"✅ 完成：{groups.Count} 组 / {totalFiles} 个文件");
+            },
+            onError: (op, ex) =>
+            {
+                var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("GlobalDupScan");
+                logger?.LogError(ex, "global-scan failed");
+            });
+
+        return response;
+    }
+
+    /// <summary>
+    /// ChooseKeep 翻页（§2.3-5 拆 lambda）：行为不变。
+    /// </summary>
+    private static async Task<IResult> HandleChooseKeepPage(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<ChooseKeepPageRequest>();
+        if (body == null || body.Files == null || body.Files.Count == 0)
+        {
+            return ErrorResults.BadRequest("No files");
+        }
+
+        try
+        {
+            var cards = new List<object>();
+            foreach (var f in body.Files)
+            {
+                if (string.IsNullOrWhiteSpace(f.FullName)) continue;
+
+                var info = new FileInfo(f.FullName);
+                var originalName = f.Name ?? info.Name;
+                var title = originalName;
+                var code = "";
+                var cover = "";
+
+                if (!string.IsNullOrWhiteSpace(f.AvId))
+                {
+                    (title, code, cover) = await FileManager.ResolveVideoMetaAsync(f.AvId, originalName);
+                    if (string.IsNullOrEmpty(code)) code = f.AvId;
+                }
+
+                cards.Add(new
+                {
+                    fullName = f.FullName,
+                    name = originalName,
+                    title,
+                    code,
+                    cover,
+                    sizeFormatted = Utility.GetAutoSizeString(info.Length, 1)
+                });
+            }
+
+            return Results.Json(new { cards });
+        }
+        catch (Exception ex)
+        {
+            return ErrorResults.Internal(ex);
+        }
+    }
+
+    /// <summary>
+    /// 最近播放列表（§2.3-5 拆 lambda）：行为不变。
+    /// </summary>
+    private static async Task<IResult> HandlePlayRecentList(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<PathRequest>();
+        if (body == null || string.IsNullOrWhiteSpace(body.Path))
+        {
+            return ErrorResults.BadRequest("Path is required");
+        }
+
+        try
+        {
+            var files = await Utility.GetFiles(folder: body.Path, sizeLimitGB: ManagementSetting.PlayRecentSizeGB, allDirectory: true, onlyVideo: true);
+            var ordered = files.OrderByDescending(x => x.LastWriteTime).ToList();
+
+            var playCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var semaphore = new SemaphoreSlim(4);
+            await Task.WhenAll(ordered.Select(async f =>
+            {
+                await semaphore.WaitAsync();
+                try
+                {
+                    var playTimes = await FileManager.GetPlayHistory(Path.GetFileName(f.FullName));
+                    if (playTimes > 0)
+                    {
+                        lock (playCounts)
+                        {
+                            playCounts[f.FullName] = playTimes;
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    semaphore.Release();
+                }
+            }));
+
+            var list = ordered.Select(f => (object)new
+            {
+                fullName = f.FullName,
+                name = f.Name,
+                folder = f.Directory?.Name ?? "",
+                size = f.Length,
+                sizeFormatted = Utility.GetAutoSizeString(f.Length, 1),
+                lastWrite = f.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                playCount = playCounts.TryGetValue(f.FullName, out var pc) ? pc : 0
+            }).ToList();
+
+            return Results.Json(new { path = body.Path, total = list.Count, files = list, mountRoot = ManagementSetting.MountRoot });
+        }
+        catch (Exception ex)
+        {
+            return ErrorResults.Internal(ex);
+        }
+    }
+
+    /// <summary>
+    /// PlayTab 卡片库加载（§2.3-5 拆 lambda）：缓存命中同步返回，否则异步 op 重算。
+    /// </summary>
+    private static async Task<IResult> HandlePlayTabLoad(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<PlayTabLoadRequest>();
+        var forceRefresh = body?.ForceRefresh ?? false;
+
+        // 缓存命中：直接同步返回（不进入异步 op，保留原来即时反馈体验）。
+        // 命中后仍按「文件是否存在」过滤：盘被重新挂载/路径失效时，不把死文件列表返回给用户；
+        // 过滤后为空则落入下方异步重扫，让列表自愈。
+        if (!forceRefresh)
+        {
+            try
+            {
+                var redisFast = new RedisClient();
+                var cachedItems = await redisFast.GetASync<List<PlayTabFileItem>>(FileManager.PlayTabFileItemsRedisKey);
+                // Redis 未过期就直接返回（不再逐条 File.Exists — 走 SMB 会拖到 ~8s，形同每次刷新）。
+                // 需要清理失效文件时点「刷新扫描」强制重算即可。
+                if (cachedItems != null && cachedItems.Count > 0)
+                {
+                    var cachedMetadata = await FileManager.GetDatabaseMetadata();
+                    return Results.Json(new
+                    {
+                        files = cachedItems.Select(ProjectPlayTabItem).ToList(),
+                        actors = cachedMetadata.Actors ?? new List<string>(),
+                        directors = cachedMetadata.Directors ?? new List<string>(),
+                        publishers = cachedMetadata.Publishers ?? new List<string>(),
+                        fromCache = true,
+                        mountRoot = ManagementSetting.MountRoot,
+                        drivesOffline = GetOfflineDrives()
+                    });
+                }
+            }
+            catch { /* 缓存读失败 → 走异步重算 */ }
+        }
+
+        var (_, response) = OperationRunner.StartBackground("playtab-load",
+            $"开始加载卡片库（forceRefresh={forceRefresh}）",
+            async op =>
+            {
+                var redis = new RedisClient();
+
+                var scanTask = FileManager.GetPlayTabFiles(forceRefresh);
+                var apiTask = FileManager.GetAllDatabaseVideosAsync();
+                await Task.WhenAll(scanTask, apiTask);
+
+                var allFiles = scanTask.Result;
+                var allVideos = apiTask.Result;
+
+                // 类型(genres)：只查「文件里实际出现的番号」，一次性取回供客户端按类型筛选。
+                var genresByCode = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    var db = JavLibraryServices.Database;
+                    if (db != null && allFiles.Count > 0)
+                    {
+                        var codes = allFiles.Select(f => f.AvId)
+                            .Where(c => !string.IsNullOrWhiteSpace(c))
+                            .Select(c => c.Trim().ToUpperInvariant())
+                            .Distinct()
+                            .ToList();
+                        if (codes.Count > 0)
+                        {
+                            var genreVideos = await db.GetVideosByCodes(codes);
+                            foreach (var g in genreVideos
+                                .Where(v => v.Genres != null && v.Genres.Count > 0)
+                                .GroupBy(v => (v.Code ?? "").ToUpperInvariant()))
+                            {
+                                genresByCode[g.Key] = g.First().Genres;
+                            }
+                        }
+                    }
+                }
+                catch { /* genres 失败不影响主流程 */ }
+
+                var items = allFiles.Count == 0
+                    ? new List<PlayTabFileItem>()
+                    : FileManager.MatchPlayTabFileItems(allFiles, allVideos, genresByCode);
+
+                if (items.Count > 0)
+                {
+                    // 结果保存到 Redis，TTL 24h（除非点「刷新扫描」强制重算）。
+                    await redis.SetASync(FileManager.PlayTabFileItemsRedisKey, JsonConvert.SerializeObject(items), 60 * 60 * 24);
+                }
+
+                var metadata = await FileManager.GetDatabaseMetadata();
+                var projected = items.Select(ProjectPlayTabItem).ToList();
+
+                op.Result = new
+                {
+                    files = projected,
+                    actors = metadata.Actors ?? new List<string>(),
+                    directors = metadata.Directors ?? new List<string>(),
+                    publishers = metadata.Publishers ?? new List<string>(),
+                    fromCache = false,
+                    mountRoot = ManagementSetting.MountRoot,
+                    drivesOffline = GetOfflineDrives()
+                };
+                op.Logs.Add($"✅ 完成：{projected.Count} 个文件");
+            },
+            onError: (op, ex) =>
+            {
+                var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("PlayTabLoad");
+                logger?.LogError(ex, "playtab/load failed");
+            });
+
+        return response;
+    }
+
+    /// <summary>
+    /// 当前不在线的挂载盘符列表（mountPath 目录不存在即视为离线）。
+    /// 前端据此在列表为空且存在离线盘时自动轮询重试，盘挂上后无需人工「强制刷新」。
+    /// </summary>
+    private static List<string> GetOfflineDrives()
+    {
+        var offline = new List<string>();
+        foreach (var drive in DriveConfigStore.Drives)
+        {
+            if (string.IsNullOrWhiteSpace(drive.Letter) || string.IsNullOrWhiteSpace(drive.MountPath)) continue;
+            if (!Directory.Exists(drive.MountPath)) offline.Add(drive.Letter);
+        }
+        return offline;
+    }
+
+    /// <summary>
+    /// 本地报表（Redis avfiles everything 来源 + DB 元数据聚合）：后台 op 生成。
+    /// </summary>
+    private static async Task<IResult> HandleReportLibrary(HttpContext context)
+    {
+        var (_, response) = OperationRunner.StartBackground(
+            "library-report",
+            "正在生成本地报表：读取 Redis 本地索引（everything）+ 数据库元数据…",
+            async op =>
+            {
+                op.Result = await LibraryReportService.ComputeAsync();
+                op.Logs.Add($"✅ 报表生成完成");
+            },
+            onError: (op, ex) =>
+            {
+                var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("LibraryReport");
+                logger?.LogError(ex, "library-report failed");
+            });
+        return response;
+    }
+
+    /// <summary>
+    /// 115 网盘报表（Redis avfiles 115 来源 + DB 元数据聚合）：后台 op 生成，不再上传 txt。
+    /// </summary>
+    private static IResult HandleReport115(HttpContext context)
+    {
+        var (_, response) = OperationRunner.StartBackground(
+            "report-115",
+            "正在生成 115 报表：读取 Redis 115 索引 + 数据库元数据…",
+            async op =>
+            {
+                op.Result = await LibraryReportService.Compute115Async();
+                op.Logs.Add($"✅ 115 报表生成完成");
+            },
+            onError: (op, ex) =>
+            {
+                var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("LibraryReport");
+                logger?.LogError(ex, "report-115 failed");
+            });
+        return response;
+    }
+
+    /// <summary>
+    /// Everything 番号定位（§2.3-5 拆 lambda）：行为不变。
+    /// </summary>
+    private static async Task<IResult> HandleCodePlayFind(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<CodePlayRequest>();
+        var codes = (body?.Codes ?? new List<string>())
+            .Select(c => c.Trim().ToUpperInvariant())
+            .Where(c => !string.IsNullOrEmpty(c))
+            .Distinct()
+            .ToList();
+        if (codes.Count == 0)
+        {
+            return ErrorResults.BadRequest("codes are required");
+        }
+
+        try
+        {
+            var everything = context.RequestServices.GetService<EverythingService>();
+            if (everything == null)
+            {
+                return Results.Json(new { error = "EverythingService not registered" }, statusCode: 503);
+            }
+
+            // 视频扩展名，用于过滤 Everything 结果
+            var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm", ".m4v",
+                ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".vob", ".ogm", ".rmvb",
+                ".3gp", ".3g2", ".f4v", ".iso", ".img"
+            };
+
+            var matches = new List<object>();
+            var notFound = new List<string>();
+
+            foreach (var code in codes)
+            {
+                // Everything 大小写不敏感；用空格分隔两个 token 提高匹配精度（VDD 100 也行）
+                var hits = await everything.Search(code, maxResults: 200);
+
+                // 过滤：视频文件 + 文件名以 {CODE}- 或 {CODE}. 开头 + 路径在目标 drive/folder
+                var (targetDrives, targetFolders) = EverythingService.GetSyncConfig();
+                var targetDriveSet = new HashSet<char>(targetDrives);
+
+                var matched = hits
+                    .Where(h => !h.IsFolder)
+                    .Where(h => videoExts.Contains(Path.GetExtension(h.Name)))
+                    .Where(h =>
+                    {
+                        // 文件名前缀必须匹配 {code}- 或 {code}.
+                        var n = Path.GetFileNameWithoutExtension(h.Name);
+                        if (n.StartsWith(code + "-", StringComparison.OrdinalIgnoreCase)) return true;
+                        if (n.StartsWith(code + ".", StringComparison.OrdinalIgnoreCase)) return true;
+                        if (n.Equals(code, StringComparison.OrdinalIgnoreCase)) return true;
+                        return false;
+                    })
+                    .Where(h =>
+                    {
+                        // 路径必须在 {drive}:\(fin|keep|download|removefolder) 下
+                        if (string.IsNullOrEmpty(h.Path) || h.Path.Length < 2 || h.Path[1] != ':') return false;
+                        var drive = h.Path[0];
+                        if (!targetDriveSet.Contains(drive)) return false;
+                        var parts = h.Path.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length < 2) return false;
+                        return targetFolders.Any(f => parts[1].Equals(f, StringComparison.OrdinalIgnoreCase));
+                    })
+                    .OrderByDescending(h => h.Size)
+                    .ToList();
+
+                if (matched.Count > 0)
+                {
+                    var fullPath = $"{matched[0].Path}\\{matched[0].Name}";
+                    matches.Add(new { code, file = fullPath });
+                }
+                else
+                {
+                    notFound.Add(code);
+                }
+            }
+
+            // mountPrefix：本机挂载点公共父目录（如 /path/to/mnt），
+            // 前端据此把 Windows 路径 O:\Keep\file.mkv 转成 /path/to/mnt/O/Keep/file.mkv。
+            return Results.Json(new { matches, notFound, mountPrefix = ManagementSetting.MountRoot });
+        }
+        catch (Exception ex)
+        {
+            return ErrorResults.Internal(ex);
+        }
+    }
+
+    /// <summary>
+    /// OpenClash 代理分组（§2.3-5 拆 lambda）：行为不变。
+    /// </summary>
+    private static async Task<IResult> HandleOpenClashProxies()
+    {
+        try
+        {
+            var proxies = await OpenClashManager.GetProxiesAsync();
+            var groups = proxies
+                .Where(p => p.Value.IsSwitchable && p.Value.All is { Count: > 0 })
+                .OrderBy(p => p.Key)
+                .Select(p => (object)new
+                {
+                    name = p.Value.Name,
+                    type = p.Value.Type,
+                    now = p.Value.Now,
+                    nodes = p.Value.All.Select(n => (object)new { name = n }).ToList()
+                })
+                .ToList();
+
+            // 主分组（漏网之鱼）的直连/最快状态，与 WinForms toggle 逻辑一致
+            var mainGroupName = AppSetting.OpenClashGroupName;
+            var directNode = AppSetting.OpenClashDirectNode;
+            var fastNode = "";
+            var mainNow = "";
+            if (proxies.TryGetValue(mainGroupName, out var mainGroup))
+            {
+                (directNode, fastNode) = OpenClashManager.ResolveDirectAndFastNodes(mainGroup);
+                mainNow = mainGroup.Now;
+            }
+
+            return Results.Json(new
+            {
+                groups,
+                main = new
+                {
+                    name = mainGroupName,
+                    directNode,
+                    fastNode,
+                    now = mainNow,
+                    isDirect = mainNow == directNode
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            return ErrorResults.Internal(ex);
+        }
+    }
+
+    /// <summary>
+    /// 保存 drives-config（§2.3-5 拆 lambda）：校验 + 规整 + 持久化 + 后台重扫。
+    /// </summary>
+    private static async Task<IResult> HandleDrivesConfigPut(HttpContext context)
+    {
+        var body = await context.Request.ReadFromJsonAsync<DriveConfigUpdate>();
+        if (body?.Drives == null)
+        {
+            return ErrorResults.BadRequest("drives is required");
+        }
+
+        // 校验：盘符非空 + 挂载路径存在 + 每个文件夹在该挂载路径下真实存在（防止误输入看不到的路径）
+        var invalid = new List<string>();
+        foreach (var d in body.Drives)
+        {
+            var letter = d.Letter?.Trim() ?? "";
+            var mountPath = d.MountPath?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(letter))
+            {
+                invalid.Add("盘符为空");
+            }
+            if (string.IsNullOrWhiteSpace(mountPath) || !Directory.Exists(mountPath))
+            {
+                invalid.Add($"{mountPath}（挂载路径不存在）");
+                continue;
+            }
+            foreach (var f in (d.Folders ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)))
+            {
+                var full = Path.Combine(mountPath, f.Trim());
+                if (!Directory.Exists(full))
+                {
+                    invalid.Add($"{mountPath}/{f.Trim()}（文件夹不存在）");
+                }
+            }
+        }
+        if (invalid.Count > 0)
+        {
+            var detail = string.Join("；", invalid.Distinct().Take(10));
+            return Results.Json(new { error = $"校验未通过：{detail}", invalid }, statusCode: 400);
+        }
+
+        // 规整：去空白 + 文件夹去空去重
+        var drives = body.Drives
+            .Select(d => new ManagedDrive
+            {
+                Letter = d.Letter.Trim(),
+                MountPath = d.MountPath.Trim(),
+                Folders = (d.Folders ?? new List<string>())
+                    .Where(f => !string.IsNullOrWhiteSpace(f))
+                    .Select(f => f.Trim())
+                    .Distinct()
+                    .ToList(),
+            })
+            .ToList();
+
+        // 持久化 + 同步派生字段
+        DriveConfigStore.Save(drives);
+
+        // 触发后台重扫，立即返回。前端无需等扫描完成。
+        var scanner = AvPlayerService.CurrentScanner;
+        if (scanner != null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await scanner.ScanAsync();
+                    var v = scanner.GetVideos();
+                    Log.Debug($"drives-config changed rescan: {v.Count} videos, {scanner.GetFolders().Count} folders");
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug($"drives-config changed rescan error: {ex.Message}");
+                }
+            });
+        }
+
+        return Results.Json(new { message = "已保存，后台重扫中", count = drives.Count });
+    }
+
+    // DTO: PUT /api/drives-config body
+    private class DriveConfigUpdate
+    {
+        public List<ManagedDrive>? Drives { get; set; }
+    }
+
+    /// <summary>
+    /// 异步操作统一运行器（§2.3-5）：注册 running 状态 → 后台 Task.Run 执行 work →
+    /// 成功置 done / 异常置 error 并记日志。work 内自行创建 Progress、填充 Result 与成功日志；
+    /// onError 用于需要额外 error 日志的端点（global-scan / playtab）。返回 opId 与「running」响应。
+    /// </summary>
+    private static class OperationRunner
+    {
+        public static (string OpId, IResult Response) StartBackground(
+            string type,
+            string startMessage,
+            Func<OperationStatus, Task> work,
+            Action<OperationStatus, Exception> onError = null)
+        {
+            var opId = Guid.NewGuid().ToString("N")[..8];
+            var op = new OperationStatus { Type = type, Status = "running" };
+            if (!string.IsNullOrEmpty(startMessage))
+            {
+                op.Logs.Add(startMessage);
+            }
+            _operations[opId] = op;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await work(op);
+                    op.Status = "done";
+                }
+                catch (Exception ex)
+                {
+                    op.Status = "error";
+                    op.Error = ex.Message;
+                    op.Logs.Add("❌ 错误: " + ex.Message);
+                    onError?.Invoke(op, ex);
+                }
+            });
+
+            return (opId, Results.Json(new { opId, status = "running" }));
+        }
+    }
+
+    private static bool SafeHasChildren(string dir)
+    {
+        try
+        {
+            foreach (var _ in Directory.EnumerateDirectories(dir))
+            {
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>
+    /// Replicates the WinForms Duplicate tab's PreCheckDuplicateGroup:
+    /// keep the best file (score: -C suffix > keep folder > fin folder > size), mark the rest for deletion,
+    /// then auto-rename a "-x" numeric suffix off the kept file when it's the only survivor.
+    /// groupCode 用来在文件名以 "&lt;code&gt;-&lt;code&gt;" 开头时去掉重复的番号。
+    /// </summary>
+    private static void ApplyPreCheck(List<MyFileInfoWin> files, string groupCode = null)
+    {
+        // 逻辑已抽到 Managers.FileManager.PreCheckDuplicateGroup，与 WinForms Duplicate 页共用。
+        FileManager.PreCheckDuplicateGroup(files, groupCode);
+    }
+
+    private static void AutoRenameDashSuffix(List<MyFileInfoWin> files, string groupCode = null)
+    {
+        // 逻辑已抽到 Managers.FileManager.AutoRenameDashSuffix，与 WinForms Duplicate 页共用。
+        FileManager.AutoRenameDashSuffix(files, groupCode);
+    }
+
+    private static object ProjectDupFile(MyFileInfoWin f) => new
+    {
+        fullName = f.FullName,
+        name = f.Name,
+        extension = f.Extension,
+        folder = f.Folder,
+        size = f.Length,
+        sizeFormatted = f.LengthStr,
+        isChinese = f.IsChinese,
+        isDelete = f.IsDelete,
+        changeName = f.ChangeName,
+        newFullName = f.NewFullName
+    };
+
+    private static object ProjectPlayTabItem(PlayTabFileItem i) => new
+    {
+        filePath = i.FilePath,
+        code = i.Code,
+        title = i.Title,
+        actors = i.Actors,
+        director = i.Director,
+        publisher = i.Publisher,
+        cover = i.CoverImage,
+        genres = i.Genres ?? new List<string>()
+    };
+
+    private static object ProjectVideo(VideoResult v) => new
+    {
+        id = v.Id,
+        code = v.Code,
+        title = v.Title,
+        actors = v.Actors,
+        director = v.Director,
+        publisher = v.Publisher,
+        cover = v.PicUrl ?? v.CoverImage,
+        url = v.Url,
+        uuid = v.Uuid,
+        infos = v.Infos,
+        avLength = v.AvLength,
+        localPic = v.LocalPic,
+        site = v.Site,
+        releaseDate = v.ReleaseDate?.ToString("yyyy-MM-dd"),
+        fileNameWithoutExtension = v.FileNameWithoutExtension
+    };
+
+}
+
+public class PathRequest
+{
+    public string? Path { get; set; }
+}
+
+public class SubtitleRequest
+{
+    public string? Path { get; set; }
+    public string? VideoPath { get; set; }
+    /// <summary>转写引擎：auto（默认，有 WhisperJAV 用之，否则 mw）| whisperjav | mw</summary>
+    public string? Engine { get; set; }
+}
+
+public class OperationStatus
+{
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public string Type { get; set; } = "";
+    public string Status { get; set; } = "";
+    public int Total { get; set; }
+    public int Current { get; set; }
+    public string? CurrentInfo { get; set; }
+    public string? Error { get; set; }
+    public object? Files { get; set; }
+    public object? Result { get; set; }
+    public List<string> Logs { get; set; } = new();
+}
+
+public class DuplicateCleanRequest
+{
+    public List<DuplicateGroupRequest> Groups { get; set; } = new();
+}
+
+public class DuplicateGroupRequest
+{
+    public string Code { get; set; } = "";
+    public List<DuplicateFileRequest> Files { get; set; } = new();
+}
+
+public class DuplicateFileRequest
+{
+    public string? FullName { get; set; }
+    public bool IsDelete { get; set; }
+    public bool ChangeName { get; set; }
+    public string? NewFullName { get; set; }
+}
+
+public class GlobalDuplicateScanRequest
+{
+    public List<string> Folders { get; set; } = new();
+}
+
+public class SearchQueryRequest
+{
+    public string? Query { get; set; }
+}
+
+public class ManualRenameRequest
+{
+    public string? MoveFile { get; set; }
+    public string? FinalName { get; set; }
+    public string? Location { get; set; }
+}
+
+public class ChooseKeepPageRequest
+{
+    public List<ChooseKeepFileItem> Files { get; set; } = new();
+}
+
+public class ChooseKeepFileItem
+{
+    public string? FullName { get; set; }
+    public string? Name { get; set; }
+    public string? AvId { get; set; }
+}
+
+public class ChooseKeepDeleteRequest
+{
+    public List<string> Files { get; set; } = new();
+}
+
+public class PlayRequest
+{
+    public List<string> Files { get; set; } = new();
+}
+
+public class PlayRecentMoveRequest
+{
+    public List<string> Files { get; set; } = new();
+    public string? Dest { get; set; }
+}
+
+public class PlayRecentDeleteRequest
+{
+    public List<string> Files { get; set; } = new();
+}
+
+public class PlayRecentResetRequest
+{
+    public List<string> Files { get; set; } = new();
+}
+
+public class BarkSendRequest
+{
+    public string Title { get; set; }
+    public string Body { get; set; }
+    /// <summary>发送目标（Bark key 名称，如 device1/device2），可多选；为空 = 默认目标（device1）；["all"] = 全部。</summary>
+    public List<string> Targets { get; set; }
+}
+
+public class FavoriteRequest
+{
+    /// <summary>单个番号（如 VDD-100 / vdd100）。</summary>
+    public string Code { get; set; }
+    /// <summary>多个番号（批量添加/移除）。</summary>
+    public List<string> Codes { get; set; }
+}
+
+public class PlayTabLoadRequest
+{
+    public bool ForceRefresh { get; set; }
+}
+
+/// <summary>PlayTab 多选播放：生成 .m3u 清单的文件列表（服务器本地路径）+ 客户端 OS。
+/// os = "win" 时条目反解成盘符路径并经 HTTP 提供；mac 写本地临时文件。</summary>
+public class PlaylistRequest
+{
+    public List<string> Files { get; set; } = new();
+    public string? Os { get; set; }
+}
+
+public class FileRequest
+{
+    public string? File { get; set; }
+}
+
+public class CodePlayRequest
+{
+    public List<string> Codes { get; set; } = new();
+}
+
+public class DbSearchRequest
+{
+    public string? Keyword { get; set; }
+}
+
+public class RefreshCoverRequest
+{
+    public string? Code { get; set; }
+    public string? Title { get; set; }
+    public string? Url { get; set; }
+    public string? CoverImage { get; set; }
+    public string? Uuid { get; set; }
+    public string? Infos { get; set; }
+    public int? Site { get; set; }
+    public DateTime? ReleaseDate { get; set; }
+    public string? FileNameWithoutExtension { get; set; }
+}
+
+public class OpenClashSwitchRequest
+{
+    public string? Group { get; set; }
+    public string? Node { get; set; }
+}
+
+public class OpenClashDelayRequest
+{
+    public string? Node { get; set; }
+}
+
+public class DuplicateGenerateRequest
+{
+    public List<DuplicateGenerateGroup> Groups { get; set; } = new();
+}
+
+public class DuplicateGenerateGroup
+{
+    public string Code { get; set; } = "";
+    public List<string> Files { get; set; } = new();
+}
+
+public class ThumbnailRequest
+{
+    public List<string> Files { get; set; } = new();
+}
+
+public class D115OfflineRequest
+{
+    public string? Url { get; set; }
+    public List<string>? Urls { get; set; }
+    public string? WpPathId { get; set; }
+}
+
+public class MonitorInputRequest
+{
+    public string Source { get; set; }
+}
+
+public class D115ExistsRequest
+{
+    public List<string>? Codes { get; set; }
+    public bool? Force { get; set; }
+}
+
+public class D115SessionSaveRequest
+{
+    public string? Cookie { get; set; }
+    public string? UserAgent { get; set; }
+}
+
+public class D115DownloadUrlRequest
+{
+    public string? PickCode { get; set; }
+}

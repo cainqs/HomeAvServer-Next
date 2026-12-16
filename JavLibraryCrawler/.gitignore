@@ -1,0 +1,29 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+*.log
+
+# IDE
+.idea/
+.vs/
+.vscode/
+*.DotSettings.user
+
+# Docker
+.dockerignore
+
+# Appsettings (may contain secrets)
+appsettings.Development.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build results
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/

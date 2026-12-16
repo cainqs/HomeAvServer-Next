@@ -1,0 +1,6 @@
+@JavLibraryCrawler_HostAddress = http://localhost:5122
+
+GET {{JavLibraryCrawler_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

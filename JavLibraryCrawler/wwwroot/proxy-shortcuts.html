@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>代理切换快捷指令</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            max-width: 600px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .card {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            margin: 15px 0;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h2 { margin-top: 0; }
+        .btn {
+            display: inline-block;
+            background: #007AFF;
+            color: white;
+            padding: 12px 24px;
+            border-radius: 8px;
+            text-decoration: none;
+            margin: 10px 5px 10px 0;
+        }
+        .btn:active { background: #0056b3; }
+        code {
+            background: #e5e5e5;
+            padding: 10px;
+            border-radius: 5px;
+            display: block;
+            margin: 10px 0;
+            font-size: 12px;
+            word-break: break-all;
+        }
+    </style>
+</head>
+<body>
+    <h1>🧭 漏网之鱼代理切换</h1>
+
+    <div class="card">
+        <h2>🚫 DIRECT（直连）</h2>
+        <p>切换到直连模式，不使用代理</p>
+        <a class="btn" href="shortcuts://x-callback-url/add?text=curl%20-X%20PUT%20http%3A%2F%2Flocalhost%3A9091%2Fapi%2Fproxy%2Fswitch%20-H%20%22Content-Type%3A%20application%2Fjson%22%20-d%20%27%7B%22mode%22%3A%20%22DIRECT%22%7D%27">
+            ➕ 添加到快捷指令
+        </a>
+        <code>shortcuts://x-callback-url/add?text=curl%20...</code>
+    </div>
+
+    <div class="card">
+        <h2>⚡ 最快线路</h2>
+        <p>切换到最快线路模式，自动选择最优节点</p>
+        <a class="btn" href="shortcuts://x-callback-url/add?text=curl%20-X%20PUT%20http%3A%2F%2Flocalhost%3A9091%2Fapi%2Fproxy%2Fswitch%20-H%20%22Content-Type%3A%20application%2Fjson%22%20-d%20%27%7B%22mode%22%3A%20%22%E2%9A%A1%20%E6%9C%80%E5%BF%AB%E7%BA%BF%E8%B7%AF%22%7D%27">
+            ➕ 添加到快捷指令
+        </a>
+        <code>shortcuts://x-callback-url/add?text=curl%20...</code>
+    </div>
+
+    <div class="card">
+        <h3>📱 使用说明</h3>
+        <ol>
+            <li>确保手机和电脑在同一网络下</li>
+            <li>在Safari中打开此页面</li>
+            <li>点击上面的"添加到快捷指令"按钮</li>
+            <li>在快捷指令app中点击右上角"添加"完成导入</li>
+            <li>运行快捷指令即可切换代理</li>
+        </ol>
+        <p><strong>注意：</strong>此API需要手机能访问到部署的服务器地址（localhost:9091），如果手机在外面需要用服务器的外网IP或域名。</p>
+    </div>
+</body>
+</html>

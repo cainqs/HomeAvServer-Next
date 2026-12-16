@@ -1,0 +1,435 @@
+using Managers.Helper;
+using Managers.Settings;
+using System.Text.Json;
+
+namespace HomeAvServer.AvPlayer;
+
+public class VideoInfo
+{
+    public int Id { get; set; }
+    public string Path { get; set; } = "";
+    public string Filename { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Ext { get; set; } = "";
+    public long Size { get; set; }
+    public string Mtime { get; set; } = "";
+    public int FolderIndex { get; set; }
+    public string FolderLabel { get; set; } = "";
+}
+
+public class FolderInfo
+{
+    public int Index { get; set; }
+    public string Label { get; set; } = "";
+    public string Path { get; set; } = "";
+    public int Count { get; set; }
+}
+
+public class VideoScanner
+{
+    private List<VideoInfo> _videosCache = new();
+    private List<FolderInfo> _foldersCache = new();
+    private DateTime? _scannedAt;
+    private Dictionary<string, string> _dirMtimes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _lock = new();
+
+    private static readonly string CacheDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "HomeAvServer");
+    private static readonly string CacheFile = Path.Combine(CacheDir, "avplayer-cache.json");
+
+    public List<VideoInfo> GetVideos(int? folderIndex = null, long minSize = 0)
+    {
+        lock (_lock)
+        {
+            var list = _videosCache.AsEnumerable();
+            if (folderIndex.HasValue && folderIndex >= 0)
+            {
+                list = list.Where(v => v.FolderIndex == folderIndex.Value);
+            }
+            if (minSize > 0)
+            {
+                list = list.Where(v => v.Size >= minSize);
+            }
+            return list.ToList();
+        }
+    }
+
+    public List<FolderInfo> GetFolders()
+    {
+        lock (_lock)
+        {
+            return _foldersCache.ToList();
+        }
+    }
+
+    public DateTime? GetScannedAt()
+    {
+        lock (_lock)
+        {
+            return _scannedAt;
+        }
+    }
+
+    public VideoInfo? GetVideoById(int id)
+    {
+        lock (_lock)
+        {
+            if (id < 0 || id >= _videosCache.Count) return null;
+            return _videosCache[id];
+        }
+    }
+
+    public List<VideoInfo> SearchVideos(string? query, long minSize = 0)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return new List<VideoInfo>();
+
+        var trimmed = query.Trim();
+
+        lock (_lock)
+        {
+            IEnumerable<VideoInfo> results;
+
+            // Multi-ID mode: contains newline or comma
+            if (trimmed.Contains('\n') || trimmed.Contains(','))
+            {
+                var ids = trimmed
+                    .Split(new[] { '\n', ',' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => s.Trim())
+                    .Where(s => s.Length > 0)
+                    .Select(s => s.ToLowerInvariant())
+                    .ToList();
+
+                results = _videosCache.Where(v =>
+                {
+                    var name = v.Name.ToLowerInvariant();
+                    return ids.Any(id => name.StartsWith(id));
+                });
+            }
+            else
+            {
+                // Prefix mode: case-insensitive prefix match
+                var prefix = trimmed.ToLowerInvariant();
+                results = _videosCache.Where(v =>
+                    v.Name.ToLowerInvariant().StartsWith(prefix));
+            }
+
+            if (minSize > 0)
+            {
+                results = results.Where(v => v.Size >= minSize);
+            }
+
+            return results.ToList();
+        }
+    }
+
+    public async Task ScanAsync()
+    {
+        var dirs = AvPlayerSetting.VideoDirectories;
+        if (dirs == null || dirs.Count == 0)
+        {
+            // Try loading from cache
+            LoadFromCache();
+            return;
+        }
+
+        var allVideos = new List<VideoInfo>();
+        var folders = new List<FolderInfo>();
+        var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var ext in Utility.VideoExtensionSet)
+        {
+            extensions.Add("." + ext);
+        }
+
+        // Build set of all configured directory paths for skip detection
+        var allDirPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in dirs)
+        {
+            if (Directory.Exists(dir.Path))
+            {
+                allDirPaths.Add(Path.GetFullPath(dir.Path));
+            }
+        }
+
+        // Snapshot previous scan state for incremental reuse: directories whose mtime
+        // is unchanged keep their cached file list instead of re-statting every file.
+        IncrementalScanState scanState;
+        lock (_lock)
+        {
+            scanState = new IncrementalScanState(
+                _videosCache
+                    .GroupBy(v => Path.GetDirectoryName(v.Path) ?? "", StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase),
+                _dirMtimes);
+        }
+
+        for (int i = 0; i < dirs.Count; i++)
+        {
+            var dir = dirs[i];
+            var dirPath = Path.GetFullPath(dir.Path);
+            if (!Directory.Exists(dirPath))
+            {
+                Log.Debug($"AvPlayer scan: directory not found: {dirPath}");
+                folders.Add(new FolderInfo
+                {
+                    Index = i,
+                    Label = dir.Label,
+                    Path = dirPath,
+                    Count = 0
+                });
+                continue;
+            }
+
+            // Build skip paths: subdirectories that are also configured as separate video dirs
+            var skipPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var otherPath in allDirPaths)
+            {
+                if (!string.Equals(otherPath, dirPath, StringComparison.OrdinalIgnoreCase) &&
+                    otherPath.StartsWith(dirPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    skipPaths.Add(otherPath);
+                }
+            }
+
+            Log.Debug($"AvPlayer scan: scanning {dir.Label} ({dirPath})...");
+            var results = await Task.Run(() => WalkDir(dirPath, extensions, i, dir.Label, skipPaths, scanState));
+
+            // Sort by path for stable IDs
+            results.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.Ordinal));
+
+            allVideos.AddRange(results);
+            folders.Add(new FolderInfo
+            {
+                Index = i,
+                Label = dir.Label,
+                Path = dirPath,
+                Count = results.Count
+            });
+
+            Log.Debug($"AvPlayer scan: {dir.Label} -> {results.Count} videos");
+        }
+
+        // Assign global IDs
+        for (int idx = 0; idx < allVideos.Count; idx++)
+        {
+            allVideos[idx].Id = idx;
+        }
+
+        lock (_lock)
+        {
+            _videosCache = allVideos;
+            _foldersCache = folders;
+            _dirMtimes = scanState.NewDirMtimes;
+            _scannedAt = DateTime.UtcNow;
+        }
+
+        SaveToCache();
+        Log.Debug($"AvPlayer scan complete: {allVideos.Count} videos, {folders.Count} folders");
+    }
+
+    private List<VideoInfo> WalkDir(string dirPath, HashSet<string> extensions,
+        int folderIndex, string folderLabel, HashSet<string> skipPaths,
+        IncrementalScanState state)
+    {
+        var results = new List<VideoInfo>();
+
+        try
+        {
+            // Record this directory's mtime for the next incremental pass
+            string curMtime = "";
+            try
+            {
+                curMtime = Directory.GetLastWriteTimeUtc(dirPath).ToString("o");
+            }
+            catch
+            {
+                // Directory may have been deleted between enumeration and stat
+            }
+            state.NewDirMtimes[dirPath] = curMtime;
+
+            // Incremental reuse: if this directory's mtime is unchanged since the last scan,
+            // its file list (names + size + mtime) is unchanged, so reuse the cached entries
+            // instead of re-enumerating and stat-ing every file. Subdirectories are still
+            // walked, since a change deep in the tree does not update ancestors' mtimes.
+            var reused = false;
+            List<VideoInfo>? cachedFiles = null;
+            if (curMtime.Length > 0 &&
+                state.PrevDirMtimes.TryGetValue(dirPath, out var prevMtime) &&
+                curMtime == prevMtime)
+            {
+                state.PrevByDir.TryGetValue(dirPath, out cachedFiles);
+                reused = cachedFiles != null;
+            }
+
+            if (reused)
+            {
+                foreach (var v in cachedFiles!)
+                {
+                    v.FolderIndex = folderIndex;
+                    v.FolderLabel = folderLabel;
+                    results.Add(v);
+                }
+            }
+            else
+            {
+                // Process files in current directory
+                foreach (var filePath in Directory.EnumerateFiles(dirPath))
+                {
+                    var ext = Path.GetExtension(filePath);
+                    if (extensions.Contains(ext))
+                    {
+                        try
+                        {
+                            var fi = new FileInfo(filePath);
+                            results.Add(new VideoInfo
+                            {
+                                Path = filePath,
+                                Filename = fi.Name,
+                                Name = Path.GetFileNameWithoutExtension(fi.Name),
+                                Ext = ext,
+                                Size = fi.Length,
+                                Mtime = fi.LastWriteTimeUtc.ToString("o"),
+                                FolderIndex = folderIndex,
+                                FolderLabel = folderLabel
+                            });
+                        }
+                        catch
+                        {
+                            // Skip files that can't be accessed
+                        }
+                    }
+                }
+            }
+
+            // Process subdirectories
+            foreach (var subDir in Directory.EnumerateDirectories(dirPath))
+            {
+                var normalizedSubDir = Path.GetFullPath(subDir);
+                if (skipPaths.Contains(normalizedSubDir))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var subResults = WalkDir(normalizedSubDir, extensions, folderIndex, folderLabel, skipPaths, state);
+                    results.AddRange(subResults);
+                }
+                catch
+                {
+                    // Skip directories that can't be accessed
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"AvPlayer scan error in {dirPath}: {ex.Message}");
+        }
+
+        return results;
+    }
+
+    private void SaveToCache()
+    {
+        try
+        {
+            if (!Directory.Exists(CacheDir))
+            {
+                Directory.CreateDirectory(CacheDir);
+            }
+
+            lock (_lock)
+            {
+                var cache = new
+                {
+                    videos = _videosCache,
+                    folders = _foldersCache,
+                    dirMtimes = _dirMtimes,
+                    scannedAt = _scannedAt?.ToString("o")
+                };
+                var json = JsonSerializer.Serialize(cache, new JsonSerializerOptions
+                {
+                    WriteIndented = false
+                });
+                File.WriteAllText(CacheFile, json);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"AvPlayer cache save error: {ex.Message}");
+        }
+    }
+
+    public bool LoadFromCache()
+    {
+        try
+        {
+            if (!File.Exists(CacheFile)) return false;
+
+            var json = File.ReadAllText(CacheFile);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            if (!root.TryGetProperty("videos", out var videosEl) ||
+                !root.TryGetProperty("folders", out var foldersEl) ||
+                !root.TryGetProperty("scannedAt", out var scannedAtEl))
+            {
+                return false;
+            }
+
+            var videos = JsonSerializer.Deserialize<List<VideoInfo>>(videosEl.GetRawText());
+            var folders = JsonSerializer.Deserialize<List<FolderInfo>>(foldersEl.GetRawText());
+            var scannedAtStr = scannedAtEl.GetString();
+
+            if (videos == null || folders == null) return false;
+
+            var dirMtimes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("dirMtimes", out var dirMtimesEl))
+            {
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(dirMtimesEl.GetRawText());
+                if (parsed != null)
+                {
+                    dirMtimes = new Dictionary<string, string>(parsed, StringComparer.OrdinalIgnoreCase);
+                }
+            }
+
+            lock (_lock)
+            {
+                _videosCache = videos;
+                _foldersCache = folders;
+                _dirMtimes = dirMtimes;
+                _scannedAt = DateTime.TryParse(scannedAtStr, out var dt) ? dt : DateTime.UtcNow;
+            }
+
+            Log.Debug($"AvPlayer cache loaded: {videos.Count} videos, {folders.Count} folders");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"AvPlayer cache load error: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 增量扫描状态（§2.3-4）：封装 WalkDir 三字典参数。
+    /// 上一轮按目录分组的文件列表 + 上一轮 mtime 快照（只读），本轮 mtime 收集（贯穿递归写入）。
+    /// </summary>
+    private class IncrementalScanState
+    {
+        public Dictionary<string, List<VideoInfo>> PrevByDir { get; }
+
+        public Dictionary<string, string> PrevDirMtimes { get; }
+
+        public Dictionary<string, string> NewDirMtimes { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public IncrementalScanState(Dictionary<string, List<VideoInfo>> prevByDir, Dictionary<string, string> prevDirMtimes)
+        {
+            PrevByDir = prevByDir;
+            // 快照复制：prevDirMtimes 指向 _dirMtimes，扫描期间其它线程可能写入（lock 外），
+            // 必须在此隔离，保证本次扫描读的是固定的上一轮状态。
+            PrevDirMtimes = new Dictionary<string, string>(prevDirMtimes, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+}

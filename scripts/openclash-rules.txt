@@ -1,0 +1,4 @@
+DOMAIN-SUFFIX,nyaa.si → 🇸🇬 新加坡自动
+DOMAIN-SUFFIX,javbus.com → 🇸🇬 新加坡自动
+DOMAIN-SUFFIX,javlibrary.com → 🇸🇬 新加坡自动
+DOMAIN-SUFFIX,dmm.co.jp → 🇸🇬 新加坡自动

@@ -1,0 +1,23 @@
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS builder
+
+WORKDIR /src
+
+# Copy web project files
+COPY JavLibraryWeb/JavLibraryWeb.csproj ./JavLibraryWeb/JavLibraryWeb.csproj
+RUN dotnet restore JavLibraryWeb/JavLibraryWeb.csproj
+
+COPY JavLibraryWeb/ ./JavLibraryWeb/
+RUN dotnet publish JavLibraryWeb/JavLibraryWeb.csproj -c Release -o /app/publish
+
+# Final stage
+FROM mcr.microsoft.com/dotnet/aspnet:8.0
+
+WORKDIR /app
+COPY --from=builder /app/publish .
+
+# Override appsettings with environment variable for API URL
+RUN sed -i 's|http://localhost:9091|'"${ApiBaseUrl:-http://javlibrary-api:9091}"'|g' /app/appsettings.json
+
+EXPOSE 9092
+
+ENTRYPOINT ["dotnet", "JavLibraryWeb.dll", "--urls", "http://0.0.0.0:9092"]

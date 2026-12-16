@@ -1,0 +1,683 @@
+import { useEffect, useState } from 'react'
+import { get, post } from '../api/client'
+import { Button } from '../components/ui/button'
+import { Card, CardContent } from '../components/ui/card'
+import { Input } from '../components/ui/input'
+import { Textarea } from '../components/ui/textarea'
+import { Spinner } from '../components/ui/spinner'
+
+interface SessionInfo {
+  ok: boolean
+  cookie: string
+  userAgent: string
+  updatedAt: number | null
+}
+
+interface StatusInfo {
+  ok: boolean
+  cookieLength?: number
+  userAgentLength?: number
+  msg?: string
+}
+
+// /api/d115/files 返回的是 115 原始 JSON（Results.Text），条目字段见下
+interface D115RawRow {
+  n?: string
+  m?: number // 1=目录 0=文件
+  s?: number
+  c?: string // 目录自身 id
+  cid?: string
+  pick_code?: string
+  pc?: string // 115 原始 JSON 实际用的下载凭证字段
+  te?: number
+  tp?: number
+}
+
+// 115 原始 JSON 里下载凭证字段有两种写法：pick_code / pc，都兜底取
+function rawPick(r: D115RawRow): string {
+  return r.pick_code ?? r.pc ?? ''
+}
+
+interface SearchHit {
+  name: string
+  type: 'dir' | 'file'
+  size: number
+  sizeText: string
+  path: string
+  pickCode: string
+}
+
+interface OfflineTask {
+  name: string
+  type: 'dir' | 'file'
+  size: number
+  sizeText: string
+  status?: number | null
+  ecs?: number | null
+  progress: number
+  pickCode: string
+  timeText: string
+  raw: string
+}
+
+interface DownloadUrlRes {
+  ok: boolean
+  url?: string
+  fileName?: string
+  size?: number | null
+  msg?: string
+  errno?: number | null
+}
+
+function fmtTs(secs: number | null | undefined): string {
+  if (!secs) return ''
+  try {
+    return new Date(secs * 1000).toLocaleString()
+  } catch {
+    return ''
+  }
+}
+
+function fmtBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return ''
+  const gb = 1024 ** 3
+  if (bytes >= gb) return (bytes / gb).toFixed(2) + ' GB'
+  const mb = 1024 ** 2
+  if (bytes >= mb) return (bytes / mb).toFixed(1) + ' MB'
+  const kb = 1024
+  if (bytes >= kb) return (bytes / kb).toFixed(0) + ' KB'
+  return bytes + ' B'
+}
+
+export function D115Page() {
+  // ── 会话状态 ──
+  const [session, setSession] = useState<SessionInfo | null>(null)
+  const [status, setStatus] = useState<StatusInfo | null>(null)
+  const [statusLoading, setStatusLoading] = useState(false)
+
+  // ── 网盘浏览 ──
+  const [browseStack, setBrowseStack] = useState<{ cid: string; name: string }[]>([{ cid: '0', name: '根目录' }])
+  const [browseRows, setBrowseRows] = useState<D115RawRow[]>([])
+  const [browseError, setBrowseError] = useState('')
+  const [browseLoading, setBrowseLoading] = useState(false)
+
+  // ── 搜索 ──
+  const [kw, setKw] = useState('')
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([])
+  const [searching, setSearching] = useState(false)
+
+  // ── 添加下载 ──
+  const [urls, setUrls] = useState('')
+  const [adding, setAdding] = useState(false)
+
+  // ── 离线任务列表 ──
+  const [tasks, setTasks] = useState<OfflineTask[]>([])
+  const [tasksRaw, setTasksRaw] = useState('')
+  const [tasksLoading, setTasksLoading] = useState(false)
+  const [tasksError, setTasksError] = useState('')
+
+  // ── 通用 ──
+  const [busyPick, setBusyPick] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  // ── 文件多选下载 ──
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+  // 切换浏览目录/搜索后清空选择
+  useEffect(() => {
+    setSelected(new Set())
+  }, [browseRows])
+
+  async function loadSession() {
+    try {
+      setSession(await get<SessionInfo>('/api/d115/session'))
+    } catch {
+      /* 无碍 */
+    }
+  }
+
+  async function checkStatus() {
+    setStatusLoading(true)
+    try {
+      setStatus(await get<StatusInfo>('/api/d115/status'))
+    } catch (e) {
+      setStatus({ ok: false, msg: (e as Error).message })
+    } finally {
+      setStatusLoading(false)
+    }
+  }
+
+  async function loadFiles(cid: string) {
+    setBrowseLoading(true)
+    setBrowseError('')
+    try {
+      const raw = await get<{ state?: unknown; data?: D115RawRow[] }>(`/api/d115/files?cid=${encodeURIComponent(cid)}&limit=100`)
+      if (raw && raw.data) {
+        setBrowseRows(raw.data)
+      } else {
+        setBrowseRows([])
+        setBrowseError('接口未返回 data（可能 115 会话失效，见「会话状态」）')
+      }
+    } catch (e) {
+      setBrowseError((e as Error).message)
+      setBrowseRows([])
+    } finally {
+      setBrowseLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadSession()
+    checkStatus()
+    loadFiles('0')
+    loadTasks()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function enterDir(row: D115RawRow) {
+    const cid = row.c || row.cid || ''
+    if (!cid) return
+    const next = [...browseStack, { cid, name: row.n ?? '' }]
+    setBrowseStack(next)
+    loadFiles(cid)
+  }
+
+  function goBack() {
+    if (browseStack.length <= 1) return
+    const next = browseStack.slice(0, -1)
+    setBrowseStack(next)
+    loadFiles(next[next.length - 1].cid)
+  }
+
+  async function doSearch() {
+    if (!kw.trim()) return
+    setSearching(true)
+    setError('')
+    try {
+      const res = await get<{ ok: boolean; results?: SearchHit[]; msg?: string }>(
+        `/api/d115/search?kw=${encodeURIComponent(kw.trim())}&limit=500`,
+      )
+      if (res.ok && res.results) setSearchHits(res.results)
+      else setError(res.msg || '搜索失败')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  async function downloadPick(pickCode: string, name: string) {
+    if (!pickCode) return
+    setBusyPick(pickCode)
+    setError('')
+    setNotice('')
+    try {
+      const res = await post<DownloadUrlRes>('/api/d115/download-url', { pickCode })
+      if (res.ok && res.url) {
+        // 直链由浏览器直接拉取：文件下载落在「打开这个网页」的那台机器
+        window.open(res.url, '_blank')
+        setNotice(`已在新标签页开始下载：${res.fileName || name}`)
+      } else {
+        setError(`取直链失败（${name}）：${res.msg || '无返回 url'}${res.errno ? ` (errno=${res.errno})` : ''}`)
+      }
+    } catch (e) {
+      setError(`取直链异常（${name}）：${(e as Error).message}`)
+    } finally {
+      setBusyPick('')
+    }
+  }
+
+  async function copyUrl(pickCode: string, name: string) {
+    if (!pickCode) return
+    try {
+      const res = await post<DownloadUrlRes>('/api/d115/download-url', { pickCode })
+      if (res.ok && res.url) {
+        await navigator.clipboard.writeText(res.url)
+        setNotice(`已复制直链：${name}`)
+      } else {
+        setError(`取直链失败（${name}）：${res.msg || '无返回 url'}`)
+      }
+    } catch (e) {
+      setError(`取直链异常（${name}）：${(e as Error).message}`)
+    }
+  }
+
+  // 行唯一键：文件用 pick（唯一），目录用 id:名字
+  function rowKey(r: D115RawRow): string {
+    return rawPick(r) || `${r.c || r.cid || ''}:${r.n || ''}`
+  }
+
+  function toggleRow(k: string) {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(k)) next.delete(k)
+      else next.add(k)
+      return next
+    })
+  }
+
+  function toggleSelectAll() {
+    setSelected((prev) => {
+      const fileKeys = browseRows.filter((r) => r.m !== 1 && (r.s ?? 0) > 0).map(rowKey)
+      const allOn = fileKeys.every((k) => prev.has(k))
+      const next = new Set(prev)
+      for (const k of fileKeys) {
+        if (allOn) next.delete(k)
+        else next.add(k)
+      }
+      return next
+    })
+  }
+
+  // 批量下载选中的文件：逐个取直链并开新标签（落到「打开本页的这台机器」）
+  async function downloadSelected() {
+    const rows = browseRows
+      .filter((r) => r.m !== 1 && (r.s ?? 0) > 0 && selected.has(rowKey(r)))
+      .map((r) => ({ pick: rawPick(r), name: r.n ?? '' }))
+      .filter((r) => r.pick)
+    if (rows.length === 0) return
+    setBatchBusy(true)
+    setError('')
+    setNotice('')
+    let ok = 0
+    for (const r of rows) {
+      try {
+        const res = await post<DownloadUrlRes>('/api/d115/download-url', { pickCode: r.pick })
+        if (res.ok && res.url) {
+          window.open(res.url, '_blank')
+          ok++
+        }
+      } catch {
+        /* 单文件失败不中断批量 */
+      }
+      // 逐个开窗，留间隔避免弹出多个被浏览器拦截
+      await new Promise((res) => setTimeout(res, 150))
+    }
+    setNotice(`已发起 ${ok}/${rows.length} 个文件下载${ok < rows.length ? '（部分失败，见「取直链」提示）' : ''}`)
+    setSelected(new Set())
+    setBatchBusy(false)
+  }
+
+  async function submitOffline() {
+    const lines = urls
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+    if (lines.length === 0) return
+    setAdding(true)
+    setError('')
+    setNotice('')
+    try {
+      const res = await post<{ ok: boolean; msg?: string; count?: number }>('/api/d115/offline', { urls: lines })
+      setUrls('')
+      if (res.ok) setNotice(`已提交 ${res.count ?? lines.length} 个离线任务：${res.msg || 'ok'}`)
+      else setError(`提交失败：${res.msg || '未知错误'}`)
+      loadTasks()
+    } catch (e) {
+      setError(`提交异常：${(e as Error).message}`)
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  async function loadTasks() {
+    setTasksLoading(true)
+    setTasksError('')
+    try {
+      const res = await get<{ ok: boolean; tasks?: OfflineTask[]; raw?: string; msg?: string }>(
+        '/api/d115/offline-tasks?cid=0&limit=100',
+      )
+      if (res.ok && res.tasks) setTasks(res.tasks)
+      else {
+        setTasks([])
+        setTasksError(res.msg || '离线任务接口返回异常')
+      }
+      setTasksRaw((res as { raw?: string }).raw || '')
+    } catch (e) {
+      setTasksError((e as Error).message)
+    } finally {
+      setTasksLoading(false)
+    }
+  }
+
+  const currentName = browseStack[browseStack.length - 1].name
+  const sessionValid = !!(session && session.cookie)
+  const statusValid = !!(status && status.ok)
+
+  return (
+    <div className="p-6">
+      <h1 className="text-xl font-semibold">115 下载</h1>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">
+        通过共享登录态直接操作 115 网盘：添加磁力离线任务、查看待下载、并把已完成文件下载到「打开本页的这台机器」。
+        登录由中立机（带 --remote-debugging-port 的 115 浏览器）维持，其它机器无需各自登录（避免互踢）。
+      </p>
+
+      {/* 会话状态 */}
+      <Card className="mt-6">
+        <CardContent className="pt-5">
+          <div className="flex flex-wrap items-center gap-4 text-sm">
+            <span>
+              Redis 缓存会话：
+              <b className={sessionValid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
+                {sessionValid ? '有' : '空'}
+              </b>
+              {session?.updatedAt ? `（上次写入 ${fmtTs(session.updatedAt)}）` : ''}
+            </span>
+            <span>
+              实时可用：
+              <b className={statusValid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
+                {statusLoading ? '检查中…' : statusValid ? '是' : '否'}
+              </b>
+              {!statusValid && status?.msg ? `（${status.msg}）` : ''}
+            </span>
+            <Button variant="outline" size="sm" onClick={checkStatus} disabled={statusLoading}>
+              重检会话
+            </Button>
+            <span className="text-xs text-[var(--text-muted)]">
+              提示：会话来自中立机浏览器（CDP）或共享 Redis；为空时先在 Windows 端「115登录」页保存/保鲜一次。
+            </span>
+          </div>
+        </CardContent>
+      </Card>
+
+      {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
+      {notice && <p className="mt-3 text-sm text-[var(--success)]">{notice}</p>}
+
+      {/* 添加下载 */}
+      <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <Card>
+          <CardContent className="pt-5">
+            <h2 className="text-base font-semibold">添加下载（磁力/HTTP → 115 离线任务）</h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">每行一个链接，一次可提交多个；由中立机的 115 浏览器（CDP）代填签名并提交。</p>
+            <Textarea
+              className="mt-3 h-36"
+              placeholder={'magnet:?xt=urn:btih:...\nmagnet:?xt=urn:btih:...\nhttp(s)://...'}
+              value={urls}
+              onChange={(e) => setUrls(e.target.value)}
+            />
+            <Button className="mt-3" onClick={submitOffline} disabled={adding || !urls.trim()}>
+              {adding ? '提交中…' : '添加到 115 离线下载'}
+            </Button>
+          </CardContent>
+        </Card>
+
+        {/* 离线任务列表 */}
+        <Card>
+          <CardContent className="pt-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">待下载 / 离线任务</h2>
+              <Button variant="outline" size="sm" onClick={loadTasks} disabled={tasksLoading}>
+                {tasksLoading ? '刷新中…' : '刷新'}
+              </Button>
+            </div>
+            {tasksLoading && !tasks.length && (
+              <div className="mt-4 flex items-center gap-2 text-sm text-[var(--text-muted)]">
+                <Spinner className="h-4 w-4" /> 加载中…
+              </div>
+            )}
+            {tasksError && <p className="mt-3 text-sm text-[var(--danger)]">{tasksError}</p>}
+            {!tasksError && tasks.length > 0 && (
+              <div className="scroll-thin mt-3 max-h-96 overflow-auto rounded-lg border border-[var(--border)]">
+                <table className="w-full text-left text-sm">
+                  <thead className="sticky top-0 bg-[var(--bg-card)]">
+                    <tr className="text-[var(--text-muted)]">
+                      <th className="px-3 py-2">名称</th>
+                      <th className="px-3 py-2">大小</th>
+                      <th className="px-3 py-2">状态 / 进度</th>
+                      <th className="px-3 py-2">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tasks.map((t, i) => (
+                      <tr key={i} className="border-t border-[var(--border)]">
+                        <td className="max-w-[16rem] truncate px-3 py-2" title={t.name}>
+                          {t.name}
+                        </td>
+                        <td className="px-3 py-2 text-[var(--text-muted)]">{t.sizeText || '—'}</td>
+                        <td className="px-3 py-2 text-[var(--text-muted)]">
+                          {t.progress > 0 ? `${t.progress}%` : '—'}
+                          {t.status != null || t.ecs != null ? ` · status=${t.status ?? ''} ecs=${t.ecs ?? ''}` : ''}
+                        </td>
+                        <td className="px-3 py-2">
+                          {t.type === 'file' && t.pickCode ? (
+                            <div className="flex gap-1">
+                              <Button size="sm" onClick={() => downloadPick(t.pickCode, t.name)} disabled={busyPick === t.pickCode}>
+                                {busyPick === t.pickCode ? '获取中…' : '下载'}
+                              </Button>
+                              <Button variant="outline" size="sm" onClick={() => copyUrl(t.pickCode, t.name)}>
+                                复制直链
+                              </Button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[var(--text-muted)]">t.pickCode 为空则不可直接下载</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {tasksRaw && (
+              <p className="mt-2 text-xs break-all text-[var(--text-muted)]">原始：{tasksRaw.slice(0, 300)}</p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 网盘浏览 + 搜索 */}
+      <Card className="mt-6">
+        <CardContent className="pt-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold">网盘文件（浏览 / 下载）</h2>
+            <Button variant="outline" size="sm" onClick={goBack} disabled={browseStack.length <= 1}>
+              ← 上级
+            </Button>
+            <label className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-[var(--text-muted)]" title="勾选本页所有文件（目录不可直接下载）">
+              <input
+                type="checkbox"
+                className="accent-[var(--accent)]"
+                checked={browseRows.some((r) => r.m !== 1 && selected.has(rowKey(r)))}
+                onChange={toggleSelectAll}
+              />
+              全选本页
+            </label>
+            {selected.size > 0 && (
+              <>
+                <Button size="sm" onClick={downloadSelected} disabled={batchBusy}>
+                  {batchBusy ? '下载中…' : `下载选中 ${selected.size} 个`}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
+                  清除
+                </Button>
+              </>
+            )}
+          </div>
+          <div className="mt-2 flex gap-1 text-xs text-[var(--text-muted)]">
+            <span
+              className="cursor-pointer hover:underline"
+              onClick={() => {
+                setBrowseStack([{ cid: '0', name: '根目录' }])
+                loadFiles('0')
+              }}
+            >
+              根目录
+            </span>
+            {browseStack.slice(1).map((s, i) => (
+              <span key={i}>
+                {' / '}
+                <span className="cursor-pointer hover:underline" onClick={() => {
+                  const idx = i + 1
+                  const next = browseStack.slice(0, idx + 1)
+                  setBrowseStack(next)
+                  loadFiles(next[next.length - 1].cid)
+                }}>
+                  {s.name || '…'}
+                </span>
+              </span>
+            ))}
+          </div>
+
+          <div className="mt-3 flex gap-2">
+            <Input placeholder="在 115 全盘搜索（如番号、关键词）" value={kw} onChange={(e) => setKw(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doSearch()} />
+            <Button onClick={doSearch} disabled={searching || !kw.trim()}>
+              {searching ? '搜索中…' : '搜索'}
+            </Button>
+          </div>
+
+          {browseLoading && (
+            <div className="mt-3 flex items-center gap-2 text-sm text-[var(--text-muted)]">
+              <Spinner className="h-4 w-4" /> 加载中…
+            </div>
+          )}
+          {browseError && <p className="mt-3 text-sm text-[var(--danger)]">{browseError}</p>}
+
+          {searchHits.length > 0 && (
+            <div className="mt-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-medium">搜索结果：{searchHits.length}</h3>
+                <Button variant="outline" size="sm" onClick={() => setSearchHits([])}>
+                  清除
+                </Button>
+              </div>
+              <FilesTable
+                rows={searchHits.map((h) => ({ name: h.name, sizeText: h.sizeText, isDir: h.type === 'dir', broken: h.type === 'file' && h.size <= 0, pick: h.pickCode, path: h.path }))}
+                busyPick={busyPick}
+                onDownload={downloadPick}
+                onCopy={copyUrl}
+                onEnter={(_path) => undefined}
+              />
+            </div>
+          )}
+
+          {!browseLoading && (
+            <div className="mt-4">
+              <h3 className="text-sm font-medium text-[var(--text-muted)]">当前目录：{currentName}</h3>
+              {browseRows.length === 0 && !browseError && (
+                <p className="mt-2 text-sm text-[var(--text-muted)]">该目录没有更多条目。</p>
+              )}
+              <FilesTable
+                rows={browseRows.map((r) => ({
+                  name: r.n ?? '',
+                  sizeText: r.m === 0 ? fmtBytes(r.s ?? 0) : '',
+                  isDir: r.m === 1,
+                  broken: r.m === 0 && (r.s ?? 0) <= 0,
+                  pick: rawPick(r),
+                  path: '',
+                  cid: r.c || r.cid || '',
+                }))}
+                busyPick={busyPick}
+                onDownload={downloadPick}
+                onCopy={copyUrl}
+                selectedKeys={selected}
+                onToggleRow={toggleRow}
+                onEnter={(path) => {
+                  const row = browseRows.find((r) => r.n === path || (r.c || r.cid) === path)
+                  if (row) enterDir(row)
+                }}
+              />
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+interface FilesTableRow {
+  name: string
+  sizeText: string
+  isDir: boolean
+  broken?: boolean // 0 字节/上传不完整：115 判无可下载内容
+  pick: string
+  path: string
+  cid?: string
+}
+
+function FilesTable({
+  rows,
+  busyPick,
+  onDownload,
+  onCopy,
+  onEnter,
+  selectedKeys,
+  onToggleRow,
+}: {
+  rows: FilesTableRow[]
+  busyPick: string
+  onDownload: (pick: string, name: string) => void
+  onCopy: (pick: string, name: string) => void
+  onEnter: (path: string) => void
+  selectedKeys?: Set<string>
+  onToggleRow?: (key: string) => void
+}) {
+  if (rows.length === 0) return null
+  const selectable = !!onToggleRow
+  return (
+    <div className="scroll-thin mt-2 max-h-96 overflow-auto rounded-lg border border-[var(--border)]">
+      <table className="w-full text-left text-sm">
+        <thead className="sticky top-0 bg-[var(--bg-card)]">
+          <tr className="text-[var(--text-muted)]">
+            {selectable && <th className="w-8 px-2 py-2 text-center">选</th>}
+            <th className="px-3 py-2">名称</th>
+            <th className="px-3 py-2">大小</th>
+            <th className="px-3 py-2">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => {
+            const key = r.pick || r.name
+            return (
+              <tr key={i} className="border-t border-[var(--border)]">
+                {selectable && (
+                  <td className="px-2 py-2 text-center">
+                    <input
+                      type="checkbox"
+                      className="accent-[var(--accent)]"
+                      disabled={r.isDir || r.broken}
+                      checked={!!selectedKeys && selectedKeys.has(key)}
+                      onChange={() => onToggleRow && onToggleRow(key)}
+                      title={r.isDir ? '目录请进入后勾选文件下载' : '选择以批量下载'}
+                    />
+                  </td>
+                )}
+                <td className="max-w-[24rem] truncate px-3 py-2" title={r.broken ? `${r.name}（115 判定上传不完整，无可下载内容）` : r.path || r.name}>
+                  {r.isDir ? '📁 ' : ''}
+                  <span
+                    className={r.isDir ? 'cursor-pointer text-[var(--accent)] hover:underline' : ''}
+                    onClick={() => r.isDir && onEnter(r.path || r.cid || '')}
+                  >
+                    {r.name}
+                  </span>
+                  {r.broken ? <span className="ml-1.5 rounded bg-red-500/10 px-1 py-px text-[10px] font-medium text-red-500">上传不完整</span> : null}
+                </td>
+                <td className="px-3 py-2 text-[var(--text-muted)]">
+                  {r.broken ? <span className="text-[var(--danger)]">残缺 (0 B)</span> : r.sizeText || '—'}
+                </td>
+                <td className="px-3 py-2">
+                  {r.broken ? (
+                    <span className="text-xs text-[var(--text-muted)]" title="115 判定该文件上传不完整，无法生成下载链接">
+                      不可下载
+                    </span>
+                  ) : !r.isDir && r.pick ? (
+                    <div className="flex gap-1">
+                      <Button size="sm" onClick={() => onDownload(r.pick, r.name)} disabled={busyPick === r.pick}>
+                        {busyPick === r.pick ? '获取中…' : '下载'}
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => onCopy(r.pick, r.name)}>
+                        复制直链
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-[var(--text-muted)]">—</span>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}

@@ -1,0 +1,22 @@
+services:
+  javlibrary:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: javlibrary
+    ports:
+      - "0.0.0.0:9091:9091"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - DB_HOST=${DB_HOST:-}
+      - DB_PORT=${DB_PORT:-9097}
+      - DB_USER=${DB_USER:-}
+      - DB_PASSWORD=${DB_PASSWORD:-}
+      - DB_NAME=${DB_NAME:-javlibrary}
+      - EVERYTHING_URL=${EVERYTHING_URL:-}
+    dns:
+      - 223.5.5.5
+      - 114.114.114.114
+    extra_hosts:
+      - "www.javbus.com:173.255.209.47"
+    restart: unless-stopped

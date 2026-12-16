@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 转为类库：不再作为独立 Web 进程启动，由宿主（HomeAvServer / HomeAvServerHeadless）托管 -->
+    <OutputType>Library</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.0" />
+    <!-- 6.6.2 与 .NET 10 运行时二进制不兼容（SwaggerGenerator.GetSwagger 无实现导致 Management 3200 启动失败），升级到 10.x -->
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.2.3" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="HtmlAgilityPack" Version="1.11.61" />
+    <PackageReference Include="StackExchange.Redis" Version="2.7.33" />
+    <PackageReference Include="Npgsql" Version="10.0.0" />
+    <PackageReference Include="Quartz" Version="3.8.1" />
+    <PackageReference Include="SSH.NET" Version="2024.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Tests\**" />
+    <Compile Remove="JavLibraryWeb\**" />
+    <Compile Remove="FileRenameTool\**" />
+    <Compile Remove="FillMissingData.cs" />
+    <Content Remove="Tests\**" />
+    <Content Remove="JavLibraryWeb\**" />
+    <Content Remove="FileRenameTool\**" />
+    <!-- 作为类库被宿主引用时，不再携带自身的 appsettings（会与宿主 appsettings.json 冲突，且服务地址均已硬编码） -->
+    <Content Remove="appsettings.json" />
+    <Content Remove="appsettings.Development.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="wwwroot\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Scrapling 常驻抓取服务（Python）随发布输出携带，首次部署由 ScraplingService 自动装依赖。
+         .venv / .installed / __pycache__ 是本机 bootstrap 在源码目录生成的运行时产物，不得打包 -->
+    <Content Include="ScraplingFetcher\**"
+             Exclude="ScraplingFetcher\.venv\**;ScraplingFetcher\**\__pycache__\**;ScraplingFetcher\.installed"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
