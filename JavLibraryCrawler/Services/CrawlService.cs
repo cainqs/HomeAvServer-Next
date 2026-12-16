@@ -47,7 +47,7 @@ public class CrawlService
         => CrawlerSetting.PageBudgets.TryGetValue(sourceKey, out var b) && b > 0 ? b : 20;
 
     /// <summary>
-    /// 以 javlibrary 为 seed 的来源爬取：分类页按配置来源顺序爬取，每个番号再对所有其他来源互查。
+    /// 以指定来源为 seed 的爬取：抓取该来源的更新列表与详情（不再跨来源互查）。
     /// </summary>
     public async Task<CrawlResult> RunCrawlAsync(int pages = 20, bool searchMagnets = true, CancellationToken ct = default, int? existingTaskId = null)
     {
@@ -67,8 +67,7 @@ public class CrawlService
     }
 
     /// <summary>
-    /// 多来源分页爬取核心：seed 来源提供更新列表，页面视频入库后再对其番号尝试所有其他来源
-    /// （FabricateCodeAcrossSources），磁力只对首选行搜一次；某来源成功/失败互不阻断。
+    /// 分页爬取核心：只抓 seed 来源自己的更新列表和详情，随后对番号搜索磁力；不跨来源互查。
     /// </summary>
     private async Task<CrawlResult> RunCrawlPagesAsync(ISourceFetcher seed, int pages, bool searchMagnets, CancellationToken ct, int? existingTaskId)
     {
@@ -93,7 +92,7 @@ public class CrawlService
         var pageErrors = new List<string>();
 
         _logger.LogInformation("Started {Source} crawl task: {TaskName}, pages: {Pages}", seed.SourceKey, taskName, pages);
-        CrawlTaskLog.Add(taskId, $"开始 {seed.SourceKey} 爬取任务，共 {pages} 页（将对其余来源互查）");
+        CrawlTaskLog.Add(taskId, $"开始 {seed.SourceKey} 爬取任务，共 {pages} 页");
 
         // Push start notification
         await _barkPushService.PushCrawlStarted(pages, startTime.ToString("HH:mm:ss"));
@@ -152,9 +151,6 @@ public class CrawlService
                                 }
 
                                 await _databaseService.AddVideoToTask(taskId, videoId.Value);
-
-                                // 对该番号去其余来源互查（seed 行已被 GetUpdatesByPage 入库）
-                                await FabricateCodeAcrossSources(video.Code, seed, taskId, pageCts.Token);
 
                                 if (searchMagnets)
                                 {
@@ -323,55 +319,9 @@ public class CrawlService
     }
 
     /// <summary>
-    /// 对一个番号去「seed 之外」的所有启用来源互查：各自原生 SearchByCode 反查、设置 site、入库，
-    /// 并把互查得到的来源行也挂到当前任务。任一来源失败/空只记日志跳过，不阻断其他来源。
-    /// </summary>
-    private async Task FabricateCodeAcrossSources(string code, ISourceFetcher seed, int taskId, CancellationToken ct)
-    {
-        foreach (var src in _sources.Ordered())
-        {
-            if (object.ReferenceEquals(src, seed)) continue; // seed 行已由 GetUpdatesByPage 入库
-
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                var vids = await src.SearchByCode(code);
-                var saved = 0;
-                foreach (var v in vids)
-                {
-                    if (string.IsNullOrWhiteSpace(v.Code)) continue;
-                    // 裸 stub（既无标题也无封面）不保存也不挂任务：它对卡片提供不了任何信息，
-                    // 只会把「同番号 javlibrary 空行」塞进库和任务里，让详情页按 SitePref 取到空封面
-                    // （该番号的完整 javbus 行已由 seed 或互查的另一来源入库）。
-                    if (string.IsNullOrWhiteSpace(v.Title) && string.IsNullOrWhiteSpace(v.CoverImage)) continue;
-                    v.Site = src.SiteId;
-                    await _databaseService.UpsertVideo(v);
-                    saved++;
-                    if (taskId > 0)
-                    {
-                        var vid = await _databaseService.FindVideoId(v);
-                        if (vid.HasValue) await _databaseService.AddVideoToTask(taskId, vid.Value);
-                    }
-                }
-                CrawlTaskLog.Add(taskId, $"{code}: {src.SourceKey} 互查 {saved} 条");
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                // 用户停止：取消要透传
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Reciprocal {Source} query for {Code} failed, skipping", src.SourceKey, code);
-                CrawlTaskLog.Add(taskId, $"{code}: {src.SourceKey} 互查失败，跳过");
-            }
-        }
-    }
-
-    /// <summary>
     /// 按「具体 URL / 番号」抓取任务：入参是用户在 Chrome 打开的 javlibrary / javbus 详情页 URL
     /// （该 URL 由 StartTabsCrawl 预建任务行后传入）。对每个番号：按 URL 归属来源抓详情入库，
-    /// 对其番号互查其余来源，再搜 sukebei 磁力取前 5 条落库，任务可被列表/详情页复用。
+    /// 再搜 sukebei 磁力取前 5 条落库，任务可被列表/详情页复用。
     /// </summary>
     public async Task<CrawlResult> RunTabsCrawlAsync(List<TabItem> items, CancellationToken ct, int existingTaskId)
     {
@@ -383,7 +333,7 @@ public class CrawlService
         var totalMagnets = 0;
 
         _logger.LogInformation("Started tabs crawl task: {TaskName}, items: {Count}", taskName, items.Count);
-        CrawlTaskLog.Add(taskId, $"开始按标签抓取任务，共 {items.Count} 个番号（将对其余来源互查）");
+        CrawlTaskLog.Add(taskId, $"开始按标签抓取任务，共 {items.Count} 个番号");
 
         try
         {
@@ -415,9 +365,6 @@ public class CrawlService
                     }
 
                     var code = video.Code.ToUpperInvariant();
-
-                    // 先对番号互查其余来源，入库后才不会因跨源合并而把兄弟来源行写进本来源行
-                    await FabricateCodeAcrossSources(code, src, taskId, ct);
 
                     var videoId = await _databaseService.FindVideoId(video);
                     if (videoId == null)
@@ -508,50 +455,6 @@ public class CrawlService
             CrawlTaskLog.Add(taskId, $"任务失败: {ex.Message}");
             return new CrawlResult { TaskId = taskId, TaskName = taskName, Source = "tabs", Status = "failed" };
         }
-    }
-
-    /// <summary>
-    /// 按需单来源查询的多源版本：对配置的所有启用来源依次 SearchByCode（某来源失败/空不阻断其余），
-    /// 每个来源返回的视频已带 site。返回结果按配置来源顺序排列。
-    /// </summary>
-    public async Task<List<Video>> SearchCodeAcrossSources(string code)
-    {
-        var all = new List<Video>();
-        foreach (var src in _sources.Ordered())
-        {
-            try
-            {
-                var vids = await src.SearchByCode(code);
-                foreach (var v in vids)
-                {
-                    v.Site = v.Site ?? src.SiteId;
-                    all.Add(v);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Search {Code} on {Source} failed, skipping", code, src.SourceKey);
-            }
-        }
-        return all;
-    }
-
-    /// <summary>
-    /// 按详情页 URL 抓取的多源版本：先按 URL 归属来源抓详情入库，若得到番号再对其余来源互查，
-    /// 最终返回归属来源的主视频（带 Site）。
-    /// </summary>
-    public async Task<Video?> VideoByUrlAcrossSources(string url)
-    {
-        var src = _sources.TryGet(ResolveByHost(url)?.SourceKey ?? "") ?? _sources.Ordered().FirstOrDefault();
-        if (src == null) return null;
-
-        var video = await src.GetVideoByUrl(url);
-        if (video != null && !string.IsNullOrWhiteSpace(video.Code))
-        {
-            video.Site = video.Site ?? src.SiteId;
-            await FabricateCodeAcrossSources(video.Code, src, 0, CancellationToken.None);
-        }
-        return video;
     }
 
     /// <summary>按 URL host 判断归属来源（匹配 SourceKey 子串，如 javbus/javlibrary）。</summary>

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { RefreshCw, ScrollText, Square, Trash2, X } from 'lucide-react'
 import { get, post } from '../../api/client'
 import { Button } from '../../components/ui/button'
@@ -36,7 +35,6 @@ function fmtTime(s: string | null): string {
 }
 
 export function TasksPage() {
-  const navigate = useNavigate()
   const [tasks, setTasks] = useState<TaskListItem[]>([])
   const [page, setPage] = useState(1)
   const [totalCount, setTotalCount] = useState(0)
@@ -215,10 +213,16 @@ export function TasksPage() {
 
           <div className="mt-2 space-y-2">
             {tasks.map((t) => (
-              <Card
+              <a
                 key={t.id}
+                href={`/crawler/tasks/${t.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block"
+                title="在新窗口/新标签页打开任务详情"
+              >
+              <Card
                 className="flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:border-[var(--accent)]"
-                onClick={() => navigate(`/crawler/tasks/${t.id}`)}
               >
                 <input
                   type="checkbox"
@@ -278,6 +282,7 @@ export function TasksPage() {
                   <Trash2 size={15} className="text-[var(--danger)]" />
                 </Button>
               </Card>
+              </a>
             ))}
             {tasks.length === 0 && <p className="py-16 text-center text-sm text-[var(--text-muted)]">暂无任务</p>}
           </div>
