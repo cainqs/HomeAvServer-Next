@@ -215,11 +215,10 @@ export function TasksPage() {
             {tasks.map((t) => (
               <a
                 key={t.id}
-                href={`/crawler/tasks/${t.id}`}
-                target="_blank"
-                rel="noopener noreferrer"
+                href={`/crawler/tasks-window?add=${t.id}&source=${encodeURIComponent(t.source || '')}&name=${encodeURIComponent(t.name || '')}`}
+                target="homeavTaskDetailWindow"
                 className="block"
-                title="在新窗口/新标签页打开任务详情"
+                title="在任务详情窗口中打开（多任务以标签页分隔）"
               >
               <Card
                 className="flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:border-[var(--accent)]"

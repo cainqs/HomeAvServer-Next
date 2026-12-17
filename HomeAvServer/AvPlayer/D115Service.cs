@@ -689,6 +689,63 @@ public class D115Service
     }
 
     /// <summary>
+    /// 扫描 115 云下载（离线任务）列表中的视频文件名：按任务列表分页读取（stat=0 全部状态），
+    /// 供 AvFileSyncService 写入 avfiles 索引（source=115），让「已在115 / 去115」也覆盖云下载任务。
+    /// </summary>
+    public async Task<List<D115ScanFile>> ScanOfflineTasksAsync(Action<string>? progress = null, CancellationToken ct = default)
+    {
+        var (cookie, ua) = await GetSessionAsync(ct);
+        var result = new List<D115ScanFile>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        const int pageSize = 200;
+        for (var page = 1; page <= 200; page++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var url = $"https://clouddownload.115.com/web/?ac=task_lists&page={page}&page_size={pageSize}&stat=0&format=json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Cookie", cookie);
+            req.Headers.TryAddWithoutValidation("User-Agent", ua);
+            req.Headers.TryAddWithoutValidation("Referer", "https://115.com/");
+            using var resp = await _http.SendAsync(req, ct);
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            var root = JObject.Parse(json);
+            var state = root["state"];
+            if (state != null && (state.Type == JTokenType.Boolean ? !state.ToObject<bool>() : state.Value<long>() == 0))
+            {
+                var err = root["error_msg"]?.ToString() ?? root["msg"]?.ToString() ?? root["error"]?.ToString() ?? "115 登录已失效";
+                throw new InvalidOperationException($"读取 115 云下载任务失败：{err}");
+            }
+            var arr = root["tasks"] as JArray ?? new JArray();
+            if (arr.Count == 0) break;
+            foreach (var item in arr)
+            {
+                var name = item["name"]?.ToString() ?? "";
+                if (string.IsNullOrWhiteSpace(name) || !AvFileCode.IsVideoFile(name)) continue;
+                var rawId = item["file_id"]?.ToString();
+                if (string.IsNullOrWhiteSpace(rawId)) rawId = item["cid"]?.ToString();
+                if (string.IsNullOrWhiteSpace(rawId)) rawId = item["pick_code"]?.ToString();
+                if (string.IsNullOrWhiteSpace(rawId)) rawId = item["pc"]?.ToString();
+                var id = string.IsNullOrWhiteSpace(rawId) ? "clouddownload:" + name : "clouddownload:" + rawId;
+                if (!seen.Add(id)) continue;
+                var size = item["size"]?.Value<long?>() ?? 0;
+                result.Add(new D115ScanFile
+                {
+                    Id = id,
+                    FileName = name,
+                    FileSize = size,
+                    FolderPath = "115云下载"
+                });
+            }
+            progress?.Invoke($"云下载任务第 {page} 页：累计 {result.Count} 个视频");
+            if (arr.Count < pageSize) break;
+            var total = root["count"]?.Value<long?>() ?? 0;
+            if (total > 0 && page * pageSize >= total) break;
+            await Task.Delay(100, ct);
+        }
+        return result;
+    }
+
+    /// <summary>
     /// 取文件下载直链（webapi.115.com/files/download，web 登录态 + UA，无签名端点）。
     /// 返回 D115DownloadInfo：Ok、Url（可让浏览器/下载器直接拉取）、FileName、Size、Msg、Errno、Raw。
     /// 若 115 返回 990001 等签名类错误，会在 Msg 给出明确提示（届时需改走页面内生成签名）。

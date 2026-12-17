@@ -1524,37 +1524,8 @@ public class DatabaseService
             v.Magnets = v.Magnets.OrderByDescending(m => m.FileSizeBytes).ThenBy(m => m.Id).ToList();
         }
 
-        // Convert all images to base64
-        var videosToConvert = result.Where(v => !string.IsNullOrEmpty(v.CoverImage) && !v.CoverImage.StartsWith("data:")).ToList();
-        _logger.LogInformation("Converting {Count} cover images to base64", videosToConvert.Count);
-
-        var imageTasks = videosToConvert.Select(async video =>
-        {
-            try
-            {
-                var imageUrl = video.CoverImage;
-                _logger.LogDebug("Converting image for {Code}: {Url}", video.Code, imageUrl);
-
-                if (imageUrl.Contains("javbus") || imageUrl.Contains("cdnv"))
-                {
-                    var referer = $"https://www.javbus.com/{video.Code.ToUpper()}";
-                    video.CoverImage = await GetImageAsBase64(imageUrl, referer);
-                }
-                else
-                {
-                    // Convert all images to base64
-                    video.CoverImage = await GetImageAsBase64(imageUrl, null);
-                }
-
-                _logger.LogDebug("Converted image for {Code}, result: {Result}", video.Code, video.CoverImage?.Substring(0, Math.Min(50, video.CoverImage.Length)));
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to convert cover image for {Code}", video.Code);
-            }
-        });
-        await Task.WhenAll(imageTasks);
-
+        // 不再同步下载/转 base64 封面：任务详情可能包含数百个视频，逐张远程抓图会把接口拖到 10 秒以上甚至超时。
+        // 直接返回封面 URL，由前端通过 /api/imageproxy（javbus）或 /api/image 异步加载。
         // 本地/115 是否已有由调用方（TasksController / ManagementApi）从 Redis avfiles 索引批量填充
         return result;
     }

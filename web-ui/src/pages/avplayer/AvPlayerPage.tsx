@@ -484,6 +484,7 @@ function VideoCard({ video, cover, onClick }: { video: AvVideo; cover?: AvCover;
         {cover?.cover && !imgFailed ? (
           <img
             src={cover.cover.startsWith('/') ? `${avplayerOrigin()}${cover.cover}` : cover.cover}
+            data-cover="1"
             alt=""
             loading="lazy"
             className="h-full w-full object-cover transition-transform group-hover:scale-105"

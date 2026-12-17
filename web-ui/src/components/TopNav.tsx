@@ -1,6 +1,9 @@
+import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { Bug, Clapperboard, LayoutGrid } from 'lucide-react'
+import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor } from 'lucide-react'
 import { cn } from '../lib/utils'
+import { useCoverMosaic } from '../lib/mosaic'
+import { post } from '../api/client'
 
 const links = [
   { to: '/config', label: '管理', icon: <LayoutGrid size={16} />, section: 'manage' },
@@ -8,9 +11,34 @@ const links = [
   { to: '/crawler', label: '爬虫', icon: <Bug size={16} />, section: 'crawler' },
 ] as const
 
+const QUICK_MONITOR_SOURCES = [
+  { key: 'hdmi1', label: 'HDMI1' },
+  { key: 'hdmi2', label: 'HDMI2' },
+  { key: 'dp', label: 'DP' },
+  { key: 'typec', label: 'Type-C' },
+] as const
+
 /** 全局顶部导航：管理 / AvPlayer / 爬虫 三系统入口。 */
 export function TopNav() {
   const { pathname } = useLocation()
+  const [mosaic, setMosaic] = useCoverMosaic()
+  const [switching, setSwitching] = useState<string | null>(null)
+  const [monitorTip, setMonitorTip] = useState('')
+
+  async function quickSwitchMonitor(key: string, label: string) {
+    if (switching) return
+    setSwitching(key)
+    setMonitorTip('')
+    try {
+      const res = await post<{ ok: boolean; error?: string }>('/api/monitor/input', { source: key })
+      if (!res.ok) throw new Error(res.error || '切换失败')
+      setMonitorTip(`已切换到 ${label}`)
+    } catch (e) {
+      setMonitorTip(`切换失败：${(e as Error).message}`)
+    } finally {
+      setSwitching(null)
+    }
+  }
 
   function isActive(section: string): boolean {
     if (section === 'avplayer') return pathname.startsWith('/avplayer')
@@ -46,7 +74,53 @@ export function TopNav() {
             </Link>
           )
         })}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={mosaic}
+          onClick={() => setMosaic(!mosaic)}
+          title={mosaic ? '脱敏模式已开启：所有 AV 封面以大面积马赛克显示，点击关闭' : '开启脱敏模式：所有 AV 封面以大面积马赛克显示'}
+          className={cn(
+            'ml-2 flex h-7 items-center gap-1.5 rounded-full border px-2 text-xs transition-colors',
+            mosaic
+              ? 'border-amber-400/60 bg-amber-400/15 text-amber-300'
+              : 'border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+          )}
+        >
+          <EyeOff size={13} />
+          <span>脱敏</span>
+          <span className={cn('relative ml-0.5 h-4 w-7 rounded-full transition-colors', mosaic ? 'bg-amber-400' : 'bg-[var(--border-strong)]')}>
+            <span className={cn('absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-all', mosaic ? 'left-3.5' : 'left-0.5')} />
+          </span>
+        </button>
       </nav>
+      <div className="ml-auto flex items-center gap-1">
+        {monitorTip && (
+          <span className="mr-1 hidden max-w-[220px] truncate text-[11px] text-[var(--text-muted)] lg:inline" title={monitorTip}>
+            {monitorTip}
+          </span>
+        )}
+        <span className="mr-1 hidden items-center gap-1 text-[11px] text-[var(--text-muted)] xl:flex">
+          <Monitor size={12} /> 显示器
+        </span>
+        {QUICK_MONITOR_SOURCES.map((s) => (
+          <button
+            key={s.key}
+            type="button"
+            disabled={switching != null}
+            onClick={() => void quickSwitchMonitor(s.key, s.label)}
+            title={`切换显示器输入源：${s.label}`}
+            className={cn(
+              'h-7 rounded-md border border-[var(--border)] px-2 text-[11px] font-medium text-[var(--text-muted)] transition-colors',
+              'hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+              switching === s.key && 'border-[var(--accent)] text-[var(--accent)]',
+              switching != null && switching !== s.key && 'opacity-50',
+            )}
+          >
+            {switching === s.key ? '…' : s.label}
+          </button>
+        ))}
+      </div>
     </header>
   )
 }

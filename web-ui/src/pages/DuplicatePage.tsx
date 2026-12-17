@@ -367,6 +367,7 @@ export function DuplicatePage() {
                       <img
                         key={t}
                         src={t}
+                        data-cover="1"
                         alt={`${item.name} 帧 ${i + 1}`}
                         className="h-24 w-auto shrink-0 rounded border border-[var(--border)] object-cover"
                       />

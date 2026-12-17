@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
+using JavLibraryCrawler.Services;
 using System.Net;
+using System.Net.Sockets;
 
 namespace JavLibraryCrawler.Controllers;
 
@@ -42,44 +44,22 @@ public class ImageProxyController : ControllerBase
 
         try
         {
-            var handler = new HttpClientHandler();
-            var client = new HttpClient(handler);
-            client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            client.Timeout = TimeSpan.FromSeconds(15);
-
-            // First visit the page to get cookies
-            if (!string.IsNullOrEmpty(code))
+            var cached = await CoverImageCache.GetAsync(imageUrl, referer, HttpContext.RequestAborted);
+            if (cached == null)
             {
-                try { await client.GetAsync($"https://www.javbus.com/{code.ToUpper()}"); } catch { }
+                _logger.LogWarning("Failed to fetch image: {Url}", imageUrl);
+                return StatusCode(502);
             }
-
-            // Then fetch the image with referer
-            using var request = new HttpRequestMessage(HttpMethod.Get, imageUrl);
-            request.Headers.Referrer = new Uri(referer);
-            var response = await client.SendAsync(request);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                // Try with different referer
-                request.Headers.Referrer = new Uri("https://www.javbus.com/");
-                response = await client.SendAsync(request);
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("Failed to fetch image: {Url}, status: {Status}", imageUrl, response.StatusCode);
-                return Redirect(imageUrl); // Fallback to direct URL
-            }
-
-            var contentType = response.Content.Headers.ContentType?.ToString() ?? "image/jpeg";
-            var imageBytes = await response.Content.ReadAsByteArrayAsync();
-
-            return File(imageBytes, contentType);
+            return File(cached.Value.Bytes, cached.Value.ContentType);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            return StatusCode(499);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching image: {Url}", imageUrl);
-            return Redirect(imageUrl); // Fallback to direct URL
+            return StatusCode(502);
         }
     }
 }

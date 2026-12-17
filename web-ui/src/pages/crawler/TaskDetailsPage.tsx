@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Check, Copy, Trash2 } from 'lucide-react'
 import { get, post } from '../../api/client'
@@ -36,8 +36,9 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: 'remote', label: '本地没有' },
 ]
 
-export function TaskDetailsPage() {
-  const { taskId } = useParams()
+export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDeleted }: { taskId?: string; embedded?: boolean; onDeleted?: () => void } = {}) {
+  const params = useParams()
+  const taskId = propTaskId ?? params.taskId
   const navigate = useNavigate()
   const [videos, setVideos] = useState<VideoWithMagnets[]>([])
   const [filter, setFilter] = useState<Filter>('all')
@@ -56,6 +57,9 @@ export function TaskDetailsPage() {
   const [hideIn115, setHideIn115] = useState(false)
   const [in115Codes, setIn115Codes] = useState<Set<string>>(new Set())
   const [d115Checking, setD115Checking] = useState(false)
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 60
+  const topRef = useRef<HTMLDivElement>(null)
   // 115 已有核查：视频到位后后台预取一次（不再依赖 hideIn115），切开关保持结果
   useEffect(() => {
     let alive = true
@@ -94,6 +98,14 @@ export function TaskDetailsPage() {
       (filter === 'all' || (filter === 'local' ? v.hasLocalFile : !v.hasLocalFile)) &&
       !(hideIn115 && in115Codes.has(v.code.toUpperCase())),
   )
+  const pageCount = Math.max(1, Math.ceil(shown.length / PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount)
+  const pageShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  useEffect(() => { setPage(1) }, [filter, hideVr, hideIn115, videos, taskId])
+  useEffect(() => {
+    topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [currentPage])
+
 
   useEffect(() => {
     let alive = true
@@ -120,7 +132,8 @@ export function TaskDetailsPage() {
     setError('')
     try {
       await post(`/api/tasks/${taskId}/delete`)
-      navigate('/crawler/tasks')
+      if (onDeleted) onDeleted()
+      else navigate('/crawler/tasks')
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -191,12 +204,14 @@ export function TaskDetailsPage() {
   const selectedCount = Object.keys(selected).length
 
   return (
-    <div className="p-6">
+    <div className="p-6" ref={topRef}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={() => navigate('/crawler/tasks')}>
-            <ArrowLeft size={15} /> 返回
-          </Button>
+          {!embedded && (
+            <Button variant="ghost" size="sm" onClick={() => navigate('/crawler/tasks')}>
+              <ArrowLeft size={15} /> 返回
+            </Button>
+          )}
           <h1 className="text-xl font-semibold">任务 #{taskId}</h1>
         </div>
         <Button variant="ghost" size="sm" onClick={removeTask} disabled={deleting} title="删除任务">
@@ -318,7 +333,7 @@ export function TaskDetailsPage() {
             {hideIn115 && in115Codes.size > 0 ? `（已隐藏在 115：${in115Codes.size} 个）` : ''}
           </p>
           <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
-            {shown.map((v) => {
+            {pageShown.map((v) => {
               const isSelected = selected[v.videoId] != null
               return (
                 <div
@@ -341,6 +356,7 @@ export function TaskDetailsPage() {
                     {v.coverImage ? (
                       <img
                         src={javCoverUrl(v.coverImage, v.code)}
+                        data-cover="1"
                         alt=""
                         loading="lazy"
                         className="h-full w-full object-cover"
@@ -422,6 +438,13 @@ export function TaskDetailsPage() {
             })}
           </div>
           {shown.length === 0 && <p className="py-16 text-center text-sm text-[var(--text-muted)]">该筛选下暂无视频</p>}
+          {shown.length > PAGE_SIZE && (
+            <div className="mt-4 flex items-center justify-center gap-2">
+              <Button variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</Button>
+              <span className="px-2 text-xs text-[var(--text-muted)]">{currentPage} / {pageCount}（共 {shown.length} 个）</span>
+              <Button variant="outline" size="sm" disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</Button>
+            </div>
+          )}
         </>
       )}
     </div>

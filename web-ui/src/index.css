@@ -83,3 +83,16 @@ body {
     border-color: var(--border);
   }
 }
+
+/* 脱敏模式：所有 AV 封面 / 画面帧以大面积模糊马赛克呈现，开启/关闭即时生效 */
+html.cover-mosaic img[data-cover] {
+  filter: blur(30px) saturate(0.45) contrast(0.85) !important;
+  transform: scale(1.18) !important;
+  clip-path: inset(0);
+  transition: none !important;
+  pointer-events: none !important;
+  user-select: none;
+}
+html.cover-mosaic img[data-cover]::selection {
+  background: transparent;
+}
