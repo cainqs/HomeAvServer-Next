@@ -9,6 +9,7 @@ import { usePlayer } from '../components/player/PlayerProvider'
 import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
 import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { useHotkeys } from '../lib/useHotkeys'
+import { useFileControlEnabled } from '../lib/fileControl'
 import { copyText } from '../lib/clipboard'
 
 interface RecentFile {
@@ -23,6 +24,7 @@ interface RecentFile {
 
 export function PlayRecentPage() {
   const { playLocal } = usePlayer()
+  const fileControl = useFileControlEnabled()
   const [path, setPath] = useState('')
   const [files, setFiles] = useState<RecentFile[]>([])
   const [loading, setLoading] = useState(false)
@@ -158,7 +160,7 @@ export function PlayRecentPage() {
   useHotkeys(
     {
       ' ': () => onPlay(),
-      Delete: () => onDelete(),
+      ...(fileControl ? { Delete: () => onDelete() } : {}),
       Backspace: () => onReset(),
     },
     files.length > 0,
@@ -170,7 +172,7 @@ export function PlayRecentPage() {
     <div className="p-6">
       <h1 className="text-xl font-semibold">最近播放</h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
-        最近修改的视频文件 · 单击选择 / Shift 连续 / Ctrl 散选 · 空格本地播放（有选中播放选中，未选中播放全部）/ Delete 删除 / Backspace 重置
+        最近修改的视频文件 · 单击选择 / Shift 连续 / Ctrl 散选 · 空格本地播放（有选中播放选中，未选中播放全部）{fileControl ? ' / Delete 删除' : ''} / Backspace 重置
       </p>
 
       <Card className="mt-6">
@@ -182,9 +184,11 @@ export function PlayRecentPage() {
           <Button variant="secondary" onClick={onPlay} disabled={files.length === 0}>
             <ExternalLink size={15} /> 本地播放
           </Button>
-          <Button variant="danger" onClick={onDelete} disabled={busy || files.length === 0}>
-            <Trash2 size={15} /> 删除
-          </Button>
+          {fileControl && (
+            <Button variant="danger" onClick={onDelete} disabled={busy || files.length === 0}>
+              <Trash2 size={15} /> 删除
+            </Button>
+          )}
           <Button variant="outline" onClick={onReset} disabled={busy || files.length === 0}>
             <RotateCcw size={15} /> 重置
           </Button>

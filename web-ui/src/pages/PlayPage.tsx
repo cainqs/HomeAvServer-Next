@@ -16,6 +16,7 @@ import { localPlayFailMessage, setMountRoot } from '../components/player/playLoc
 import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { copyText } from '../lib/clipboard'
 import { useHotkeys } from '../lib/useHotkeys'
+import { useFileControlEnabled } from '../lib/fileControl'
 import { confirmDialog } from '../lib/confirm'
 
 interface PlayTabFile {
@@ -43,6 +44,7 @@ const AUTO_RETRY_MS = 45000
 
 export function PlayPage() {
   const { playLocal } = usePlayer()
+  const fileControl = useFileControlEnabled()
   const [files, setFiles] = useState<PlayTabFile[]>([])
   const [actors, setActors] = useState<string[]>([])
   const [directors, setDirectors] = useState<string[]>([])
@@ -657,16 +659,18 @@ export function PlayPage() {
               >
                 刷新封面
               </button>
-              <button
-                type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--danger)] hover:bg-[var(--border)]"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onDelete(f.filePath)
-                }}
-              >
-                <Trash2 size={11} />
-              </button>
+              {fileControl && (
+                <button
+                  type="button"
+                  className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--danger)] hover:bg-[var(--border)]"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onDelete(f.filePath)
+                  }}
+                >
+                  <Trash2 size={11} />
+                </button>
+              )}
             </div>
           </div>
         ))}
