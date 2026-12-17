@@ -250,40 +250,21 @@ public static class ClientFileApi
             try
             {
                 var forWindows = string.Equals(body?.Os, "win", StringComparison.OrdinalIgnoreCase);
-                var host = ctx.Request.Host.Value;
-                var baseUrl = $"{ctx.Request.Scheme}://{host}";
-                var localToken = Uri.EscapeDataString(_opts.LocalToken);
-                List<string> entries;
-                if (forWindows)
+                // 本机文件服务：客户端与文件在同一台 Windows 机器上，直接生成本地 .m3u（本地路径），
+                // PotPlayer 打开本地文件并直接播放本地路径，不再经过本机 HTTP 流中继。
+                var sb = new System.Text.StringBuilder();
+                sb.Append("#EXTM3U\r\n");
+                foreach (var f in files)
                 {
-                    entries = files.Select(f =>
-                    {
-                        var idx = Math.Max(f.LastIndexOf('/'), f.LastIndexOf('\\'));
-                        var title = idx < 0 ? f : f.Substring(idx + 1);
-                        return $"#EXTINF:-1,{title}\n{baseUrl}/api/playtab/stream?file={Uri.EscapeDataString(f)}&localToken={localToken}";
-                    }).ToList();
-                }
-                else
-                {
-                    entries = files;
-                }
-                var content = "#EXTM3U UTF8\n" + string.Join("\n", entries) + "\n";
-                if (forWindows)
-                {
-                    PrunePlaylists();
-                    var id = Guid.NewGuid().ToString("N");
-                    _playlists[id] = new PlaylistEntry { Content = content };
-                    return Results.Json(new
-                    {
-                        playlistId = id,
-                        mountRoot = (string?)null,
-                        m3uBaseUrl = baseUrl,
-                        playlistUrl = $"{baseUrl}/api/playtab/playlist/{id}.m3u?localToken={localToken}"
-                    });
+                    var idx = Math.Max(f.LastIndexOf('/'), f.LastIndexOf('\\'));
+                    var title = idx < 0 ? f : f.Substring(idx + 1);
+                    sb.Append("#EXTINF:-1,").Append(title).Append("\r\n");
+                    sb.Append(f).Append("\r\n");
                 }
                 var filePath = Path.Combine(Path.GetTempPath(), $"homeav-playlist-{Guid.NewGuid():N}.m3u");
-                await File.WriteAllTextAsync(filePath, content);
-                return Results.Json(new { playlistPath = filePath });
+                // Windows 下带中文路径的 m3u 需要 UTF-8 BOM，PotPlayer 才能正确识别路径编码
+                await File.WriteAllTextAsync(filePath, sb.ToString(), new System.Text.UTF8Encoding(true));
+                return Results.Json(new { playlistPath = filePath, mountRoot = (string?)null });
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         });

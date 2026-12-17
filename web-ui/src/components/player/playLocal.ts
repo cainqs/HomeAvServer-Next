@@ -135,6 +135,8 @@ export function isMobileBrowser(): boolean {
   return false
 }
 
+import { getDesktopNative } from '../../lib/desktop'
+
 export const LOCAL_PLAY_MOBILE_HINT =
   '手机浏览器无法唤起本地播放器（PotPlayer/IINA）。请改用网页「在线播放」，或用 Infuse 连接 Jellyfin 观看。'
 
@@ -151,6 +153,13 @@ export function playLocal(filePath: string): boolean {
     window.alert(LOCAL_PLAY_MOBILE_HINT)
     return false
   }
+  try {
+    const native = getDesktopNative()
+    if (native && native.platform === 'windows' && typeof native.playLocalPath === 'function' && !/^https?:\/\//i.test(filePath)) {
+      void native.playLocalPath(filePath)
+      return true
+    }
+  } catch { /* ignore */ }
   const link = deepLinkFor(filePath)
   const a = document.createElement('a')
   a.href = link
