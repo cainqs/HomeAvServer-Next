@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Diagnostics;
@@ -520,6 +521,78 @@ public sealed class MainForm : Form
         form.Show(this);
     }
 
+    private static string FindPotPlayerExe()
+    {
+        try
+        {
+            using var key = Registry.ClassesRoot.OpenSubKey(@"potplayer\shell\open\command");
+            var cmd = key?.GetValue("") as string;
+            if (!string.IsNullOrWhiteSpace(cmd))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(cmd, @"^""([^""]+)""|^([^\s]+)");
+                if (m.Success)
+                {
+                    var exe = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                    if (File.Exists(exe)) return exe;
+                }
+            }
+        }
+        catch { }
+        foreach (var candidate in new[]
+        {
+            @"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+            @"C:\Program Files (x86)\DAUM\PotPlayer\PotPlayerMini.exe",
+            @"C:\Program Files\PotPlayer\PotPlayerMini64.exe",
+        })
+        {
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static bool PlayLocalPaths(List<string> paths)
+    {
+        try
+        {
+            var existing = (paths ?? new List<string>()).Where(File.Exists).ToList();
+            if (existing.Count == 0) return false;
+            var exe = FindPotPlayerExe();
+            if (!string.IsNullOrEmpty(exe))
+            {
+                var args = string.Join(" ", existing.Select(x => "\"" + x + "\""));
+                Process.Start(new ProcessStartInfo { FileName = exe, Arguments = args, UseShellExecute = true });
+                return true;
+            }
+            foreach (var p in existing)
+            {
+                Process.Start(new ProcessStartInfo { FileName = p, UseShellExecute = true });
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool PlayLocalPath(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                var exe = FindPotPlayerExe();
+                if (!string.IsNullOrEmpty(exe))
+                {
+                    Process.Start(new ProcessStartInfo { FileName = exe, Arguments = "\"" + path + "\"", UseShellExecute = true });
+                    return true;
+                }
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+                return true;
+            }
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            return true;
+        }
+        catch { return false; }
+    }
+
     private void OpenProtocol(string url)
     {
         try
@@ -964,6 +1037,35 @@ public sealed class MainForm : Form
                 Ui(ShowMainWindow);
                 Reply(id, true, JsonValue.Create(true));
                 break;
+
+            case "playLocalPath":
+            {
+                var localPath = ParamString(p, "path");
+                if (string.IsNullOrEmpty(localPath))
+                {
+                    Reply(id, false, error: "path is required");
+                    break;
+                }
+                var ok = PlayLocalPath(localPath);
+                Reply(id, true, JsonValue.Create(ok));
+                break;
+            }
+
+            case "playLocalPaths":
+            {
+                var paths = new List<string>();
+                if (p.TryGetPropertyValue("paths", out var arrNode) && arrNode is JsonArray arr)
+                {
+                    foreach (var item in arr)
+                    {
+                        var sp = item?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(sp)) paths.Add(sp);
+                    }
+                }
+                var playedAll = PlayLocalPaths(paths);
+                Reply(id, true, JsonValue.Create(playedAll));
+                break;
+            }
 
             case "minimizeWindow":
                 Ui(() =>

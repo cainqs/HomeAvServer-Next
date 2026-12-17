@@ -5,9 +5,8 @@ import { FolderPicker } from '../components/FolderPicker'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
-import { usePlayer } from '../components/player/PlayerProvider'
 import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
-import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
+import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
 import { copyText } from '../lib/clipboard'
@@ -23,7 +22,6 @@ interface RecentFile {
 }
 
 export function PlayRecentPage() {
-  const { playLocal } = usePlayer()
   const fileControl = useFileControlEnabled()
   const [path, setPath] = useState('')
   const [files, setFiles] = useState<RecentFile[]>([])
@@ -105,12 +103,9 @@ export function PlayRecentPage() {
     if (list.length === 0) return
     // 多选：走播放列表接口生成 .m3u（客户端 client 模式下由本机文件服务生成并本地播放）。
     if (list.length > 1) {
-      const target = await buildPlaylist(list)
-      if (target) {
-        const ok = playLocal(target.link)
-        setMsg(ok
-          ? `已按选中顺序创建播放列表并打开（${target.count} 个）`
-          : localPlayFailMessage())
+      const ok = await playLocalList(list)
+      if (ok) {
+        setMsg(`已按选中顺序打开本地播放器（${list.length} 个）`)
         return
       }
     }
