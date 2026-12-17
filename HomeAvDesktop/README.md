@@ -12,7 +12,7 @@
 ## 功能
 
 - **加载行为**：`server` 模式自动拉起 `HomeAvServerLauncher --mode server --no-open --data-dir <dataDir>` 并等待门户就绪后加载；`client` 模式加载配置的外部服务器门户地址，同时自动拉起本机文件服务 `HomeAvServerLauncher --mode client --server-url <url> --no-open --data-dir <dataDir>`（仅监听 127.0.0.1，运行 Headless 引擎的 `--client-files` 模式）。启动中显示加载页（可重试）。
-- **客户端/服务器文件管理分离（client 模式）**：客户端有独立的本机驱动器/文件夹配置（`<dataDir>/client-config/drives-config.json`，不与服务器共享/同步，也不调用服务器文件 API）；所有文件读写/扫描/删除/重命名/播放清单/缩略图在本机文件服务执行；DB 元数据、播放次数、番号解析等非文件信息仍从服务器获取；本机文件变更后异步通知服务器刷新其自身索引（服务器仍只扫描自己配置的盘）。本机索引可选「内置本机扫描」或「Everything HTTP」（配置中心「本机文件索引（客户端）」卡片）。Web 门户（普通浏览器）始终使用服务器端配置与文件。
+- **客户端/服务器文件管理分离（client 模式）**：客户端有独立的本机驱动器/文件夹配置（`<dataDir>/client-config/drives-config.json`，不与服务器共享/同步，也不调用服务器文件 API）；配置用于全局去重、卡片库、补封面、番号播放索引等批量扫描功能，清理/重命名/选择保留/最近播放等在各自页面自由选择任意本机文件夹即可（非 Windows 上未配置的文件夹，整理目标目录取所选文件夹的父目录，不会落到 `/`）。所有文件读写/扫描/删除/重命名/播放清单/缩略图在本机文件服务执行；DB 元数据、播放次数、番号解析等非文件信息仍从服务器获取；本机文件变更后异步通知服务器刷新其自身索引（服务器仍只扫描自己配置的盘）。本机索引可选「内置本机扫描」或「Everything HTTP」（配置中心「本机文件索引（客户端）」卡片）。Web 门户（普通浏览器）始终使用服务器端配置与文件。
 - **原生桥**（`window.homeAvNative`）：`getConfig/saveConfig/getStatus/startService/stopService/restartService/reconnect/quit/openExternal/openLogs/reload/showWindow/prepareExtension/openChromeExtensions/deleteFiles/openLocalPlaylist/getLocalService`。`getLocalService` 返回本机文件服务 `{ok, mode, url, token, port, error}`（仅 client 模式提供），前端据此把文件类 `/api/*` 路由到本机服务。
 - **托盘 / 菜单栏**：显示主窗口、打开网页版、启动/重连服务、重新加载、打开日志目录、退出。
 - **关闭行为**（配置中心 `/config` 「桌面应用（WebView 壳）」区域，或 `desktop.json`）：

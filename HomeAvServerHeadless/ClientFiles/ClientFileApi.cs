@@ -196,8 +196,6 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<FileBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.File))
                 return ErrorResults.BadRequest("file is required");
-            var blocked = GuardPath(body.File);
-            if (blocked != null) return blocked;
             try
             {
                 if (File.Exists(body.File))
@@ -272,8 +270,6 @@ public static class ClientFileApi
         app.MapGet("/api/playtab/stream", (HttpContext ctx, string? file) =>
         {
             if (string.IsNullOrWhiteSpace(file)) return ErrorResults.BadRequest("file is required");
-            var blocked = GuardPath(file);
-            if (blocked != null) return blocked;
             string path;
             try { path = Path.GetFullPath(file); }
             catch { return ErrorResults.BadRequest("invalid path"); }
@@ -321,13 +317,6 @@ public static class ClientFileApi
             var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
             if (files.Count == 0 || string.IsNullOrWhiteSpace(body?.Dest))
                 return ErrorResults.BadRequest("files and dest are required");
-            var destBlocked = GuardPath(body.Dest);
-            if (destBlocked != null) return destBlocked;
-            foreach (var f in files)
-            {
-                var blocked = GuardPath(f);
-                if (blocked != null) return blocked;
-            }
             int moved = 0;
             var failed = new List<string>();
             foreach (var f in files)
@@ -354,11 +343,6 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PlayRecentDeleteBody>();
             var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
             if (files.Count == 0) return ErrorResults.BadRequest("No files");
-            foreach (var f in files)
-            {
-                var blocked = GuardPath(f);
-                if (blocked != null) return blocked;
-            }
             int deleted = 0;
             var failed = new List<string>();
             foreach (var f in files)
@@ -432,8 +416,6 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PathBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.Path))
                 return ErrorResults.BadRequest("Path is required");
-            var blocked = GuardPath(body.Path);
-            if (blocked != null) return blocked;
             var token = TokenOf(ctx);
             var (removeSize, _) = await GetThresholdsAsync(token);
             var (_, response) = StartBackground("move", "", async op =>
@@ -459,8 +441,6 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PathBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.Path))
                 return ErrorResults.BadRequest("Path is required");
-            var blocked = GuardPath(body.Path);
-            if (blocked != null) return blocked;
             var token = TokenOf(ctx);
             var (_, response) = StartBackground("rename", "", async op =>
             {
@@ -549,11 +529,6 @@ public static class ClientFileApi
                     ChangeName = f.ChangeName
                 })
                 .ToList();
-            foreach (var f in files)
-            {
-                var blocked = GuardPath(f.FullName) ?? GuardPath(f.NewFullName);
-                if (blocked != null) return blocked;
-            }
             var token = TokenOf(ctx);
             var (_, response) = StartBackground("duplicate-clean", "", op =>
             {
@@ -724,11 +699,6 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<FilesBody>();
             if (body == null || body.Files == null || body.Files.Count == 0)
                 return ErrorResults.BadRequest("No files");
-            foreach (var p in body.Files.Where(p => !string.IsNullOrWhiteSpace(p)))
-            {
-                var blocked = GuardPath(p);
-                if (blocked != null) return blocked;
-            }
             long deletedSize = 0;
             int deletedCount = 0;
             var failed = new List<string>();
@@ -789,8 +759,6 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<ManualRenameBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.MoveFile) || string.IsNullOrWhiteSpace(body.FinalName))
                 return ErrorResults.BadRequest("moveFile and finalName are required");
-            var blocked = GuardPath(body.MoveFile);
-            if (blocked != null) return blocked;
             try
             {
                 var (ok, message) = FileManager.ExecuteManualRename(body.MoveFile, body.FinalName, body.Location);
@@ -1038,14 +1006,6 @@ public static class ClientFileApi
             _settingsAt = DateTime.UtcNow;
         }
         return (remove, recent);
-    }
-
-    private static IResult? GuardPath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return null;
-        return DriveConfigStore.IsPathUnderManagedDrives(path)
-            ? null
-            : ErrorResults.Forbidden("路径不在本机受管驱动器内，已拒绝该操作");
     }
 
     private static bool SafeHasChildren(string dir)
