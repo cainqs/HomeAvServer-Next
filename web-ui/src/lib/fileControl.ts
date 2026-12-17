@@ -25,7 +25,7 @@ function notify(next: boolean) {
  * 是否提供文件控制功能（清理/重命名/保留/去重/删除/移动等修改文件操作）。
  * 统一读取 /api/settings 的 fileControlEnabled：
  *   - 服务器（Web 端）由服务器配置中心的文件控制开关决定（默认关闭）；
- *   - 桌面客户端 client 模式由本机文件服务的设置接口返回「客户端开关 && 服务器开关」的有效值。
+ *   - 桌面客户端 client 模式由本机文件服务的本机客户端开关决定（默认开启，独立于服务器开关）。
  * 文件读取类功能（补封面、番号播放等）不使用此开关。
  */
 export async function refreshFileControlEnabled(force = false): Promise<boolean> {

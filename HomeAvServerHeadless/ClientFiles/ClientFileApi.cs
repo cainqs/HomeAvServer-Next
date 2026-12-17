@@ -198,7 +198,8 @@ public static class ClientFileApi
                 port = _opts.Port,
                 managedDrives = ManagementSetting.ManagedDrives,
                 local = true,
-                fileControlEnabled = clientEnabled && serverEnabled,
+                // 客户端文件控制只由本机客户端开关决定；服务器开关只影响服务器 Web 端。
+                fileControlEnabled = clientEnabled,
                 clientFileControlEnabled = clientEnabled,
                 serverFileControlEnabled = serverEnabled
             });
@@ -1065,21 +1066,15 @@ public static class ClientFileApi
     }
 
     /// <summary>
-    /// 客户端文件控制开关守卫：本机客户端关闭，或服务器未开启文件控制功能时，
+    /// 客户端文件控制开关守卫：仅由本机客户端开关决定（默认开启，独立于服务器开关），
     /// 拒绝本机修改文件类操作（清理/重命名/保留/去重/删除/移动等）。
-    /// 服务器开关每次操作前实时查询（失败时沿用最后一次已知值；从未成功获取则视为关闭）。
+    /// 服务器端文件控制开关只影响服务器 Web 端，不影响桌面客户端。
     /// </summary>
-    private static async Task<IResult?> GuardFileControlAsync(HttpContext ctx)
+    private static Task<IResult?> GuardFileControlAsync(HttpContext ctx)
     {
         if (!ClientFilesConfigStore.Current.FileControlEnabled)
-            return ErrorResults.Forbidden("本机客户端已关闭文件控制功能：请在配置中心开启后再使用清理、重命名、保留、去重等修改文件操作");
-        if (_server.HasServer)
-        {
-            await RefreshSettingsAsync(TokenOf(ctx), force: true);
-            if (!_serverFileControlKnown || !_serverFileControlEnabled)
-                return ErrorResults.Forbidden("服务器未启用文件控制功能：本机客户端不提供清理、重命名、保留、去重等修改文件操作");
-        }
-        return null;
+            return Task.FromResult<IResult?>(ErrorResults.Forbidden("本机客户端已关闭文件控制功能：请在配置中心开启后再使用清理、重命名、保留、去重等修改文件操作"));
+        return Task.FromResult<IResult?>(null);
     }
 
     private static bool SafeHasChildren(string dir)
