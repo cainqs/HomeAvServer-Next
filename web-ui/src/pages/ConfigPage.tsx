@@ -53,6 +53,16 @@ interface DrivesConfigResponse {
   configFile?: string
 }
 
+interface LocalFilesConfig {
+  indexMode: string
+  everythingBaseUrl: string
+  configFile?: string
+  configDir?: string
+  dataDir?: string
+  serverUrl?: string
+  scanFolders?: string[]
+}
+
 const FALLBACK_CONVENTIONAL_FOLDERS = [
   'Keep',
   'Fin',
@@ -162,6 +172,11 @@ export function ConfigPage() {
   const [addingFolder, setAddingFolder] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
   const [foldersSaving, setFoldersSaving] = useState(false)
+  // ── 客户端本机文件索引（仅桌面客户端 client 模式可用；独立于服务器）──
+  const [localFiles, setLocalFiles] = useState<LocalFilesConfig | null>(null)
+  const [localFilesSaving, setLocalFilesSaving] = useState(false)
+  const [localFilesMsg, setLocalFilesMsg] = useState('')
+  const [localFilesError, setLocalFilesError] = useState('')
   // ── 桌面 WebView 壳（原生桥）──
   const [native] = useState<HomeAvNative | null>(() => getDesktopNative())
   const [desktopCfg, setDesktopCfg] = useState<DesktopConfig | null>(null)
@@ -197,6 +212,11 @@ export function ConfigPage() {
       if (native) {
         try {
           setDesktopCfg(await native.getConfig())
+          const info = await native.getLocalService().catch(() => null)
+          if (info?.ok) {
+            const lc = await get<LocalFilesConfig>('/api/client-files/config').catch(() => null)
+            if (lc) setLocalFiles(lc)
+          }
         } catch (e) {
           setDesktopError((e as Error).message)
         }
@@ -361,6 +381,34 @@ export function ConfigPage() {
       setError((e as Error).message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function saveLocalFiles() {
+    if (!localFiles) return
+    setLocalFilesSaving(true)
+    setLocalFilesError('')
+    setLocalFilesMsg('')
+    try {
+      const res = await put<{ ok?: boolean; indexMode?: string; everythingBaseUrl?: string; configFile?: string; message?: string }>(
+        '/api/client-files/config',
+        { indexMode: localFiles.indexMode, everythingBaseUrl: localFiles.everythingBaseUrl },
+      )
+      setLocalFiles((prev) =>
+        prev
+          ? {
+              ...prev,
+              indexMode: res.indexMode ?? prev.indexMode,
+              everythingBaseUrl: res.everythingBaseUrl ?? prev.everythingBaseUrl,
+              configFile: res.configFile ?? prev.configFile,
+            }
+          : prev,
+      )
+      setLocalFilesMsg(res.message || '已保存本机文件索引配置')
+    } catch (e) {
+      setLocalFilesError((e as Error).message)
+    } finally {
+      setLocalFilesSaving(false)
     }
   }
 
@@ -555,13 +603,13 @@ export function ConfigPage() {
                 <Button size="sm" onClick={() => saveDesktop(true)} disabled={!!desktopBusy}>
                   {desktopBusy === 'apply' ? '应用中…' : '保存并应用 / 重连'}
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => desktopAction('start')} disabled={!!desktopBusy || desktopCfg.mode !== 'server'}>
+                <Button variant="outline" size="sm" onClick={() => desktopAction('start')} disabled={!!desktopBusy}>
                   {desktopBusy === 'start' ? '启动中…' : '启动本机服务'}
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => desktopAction('stop')} disabled={!!desktopBusy}>
                   {desktopBusy === 'stop' ? '停止中…' : '停止本机服务'}
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => desktopAction('restart')} disabled={!!desktopBusy || desktopCfg.mode !== 'server'}>
+                <Button variant="outline" size="sm" onClick={() => desktopAction('restart')} disabled={!!desktopBusy}>
                   {desktopBusy === 'restart' ? '重启中…' : '重启本机服务'}
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => native.openLogs()}>
@@ -586,9 +634,11 @@ export function ConfigPage() {
       <Card className="mt-6">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <div>
-            <CardTitle>驱动器与文件夹</CardTitle>
+            <CardTitle>驱动器与文件夹{localFiles ? '（本机客户端）' : ''}</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              每个驱动器默认读取下方全部约定文件夹（本地扫描 / AvPlayer / 爬虫共用）；不需要逐个配置子文件夹，也不校验子文件夹是否存在。
+              {localFiles
+                ? '当前为桌面客户端（client 模式）：这里的驱动器与文件夹只保存在本机，与服务器端配置互不共享、不同步；本机扫描/删除/重命名/播放等文件操作都在本机执行。'
+                : '每个驱动器默认读取下方全部约定文件夹（本地扫描 / AvPlayer / 爬虫共用）；不需要逐个配置子文件夹，也不校验子文件夹是否存在。'}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={addDrive}>
@@ -695,6 +745,62 @@ export function ConfigPage() {
           {drivesError && <p className="text-xs text-[var(--danger)]">{drivesError}</p>}
         </CardContent>
       </Card>
+
+      {/* 客户端本机文件索引 */}
+      {localFiles && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle>本机文件索引（客户端）</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              客户端可选择「内置本机扫描」或「Everything HTTP」作为本机文件索引（用于番号播放等本机查找）；索引只覆盖上方本机配置的驱动器与约定文件夹，不会同步到服务器。
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field
+                label="本机索引方式"
+                hint="内置扫描：由本机文件服务直接扫描本机驱动器/约定文件夹（跨平台，macOS / Windows 均可）；Everything HTTP：使用本机或局域网 Everything 的 HTTP 索引（Windows 可选）。"
+              >
+                <Select
+                  value={localFiles.indexMode === 'everything' ? 'everything' : 'builtin'}
+                  onChange={(e) => {
+                    setLocalFiles((prev) => (prev ? { ...prev, indexMode: e.target.value } : prev))
+                    setLocalFilesMsg('')
+                    setLocalFilesError('')
+                  }}
+                >
+                  <option value="builtin">内置本机文件扫描（跨平台，推荐）</option>
+                  <option value="everything">Everything HTTP（Windows 可选）</option>
+                </Select>
+              </Field>
+              {localFiles.indexMode === 'everything' && (
+                <Field label="本机 Everything HTTP Base URL" hint="如 http://127.0.0.1:61010；查询结果仍会按上方本机驱动器/文件夹过滤">
+                  <Input
+                    value={localFiles.everythingBaseUrl}
+                    onChange={(e) => {
+                      setLocalFiles((prev) => (prev ? { ...prev, everythingBaseUrl: e.target.value } : prev))
+                      setLocalFilesMsg('')
+                      setLocalFilesError('')
+                    }}
+                  />
+                </Field>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => void saveLocalFiles()} disabled={localFilesSaving}>
+                {localFilesSaving ? '保存中…' : '保存本机索引设置'}
+              </Button>
+              {localFiles.configFile && (
+                <span className="break-all text-xs text-[var(--text-muted)]">
+                  本机配置：<code className="rounded bg-[var(--bg-hover)] px-1 py-0.5">{localFiles.configFile}</code>
+                </span>
+              )}
+            </div>
+            {localFilesMsg && <p className="text-xs text-[var(--success)]">{localFilesMsg}</p>}
+            {localFilesError && <p className="text-xs text-[var(--danger)]">{localFilesError}</p>}
+          </CardContent>
+        </Card>
+      )}
 
       {/* 服务与端口 */}
       <Card className="mt-6">

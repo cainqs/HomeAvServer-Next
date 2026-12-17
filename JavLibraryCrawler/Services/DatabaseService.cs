@@ -852,6 +852,52 @@ public class DatabaseService
     }
 
     /// <summary>
+    /// 按番号批量取客户端卡片库匹配所需字段（标题 / 演员 / 导演 / 发行商 / 封面 / 类型）。
+    /// 供远程客户端本机扫描后向服务器换取元数据；按来源优先级排序，同番号取首个。
+    /// </summary>
+    public async Task<List<Video>> GetVideosFullByCodes(List<string> codes)
+    {
+        var videos = new List<Video>();
+        var uppercase = codes
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim().ToUpperInvariant())
+            .Distinct()
+            .ToList();
+        if (uppercase.Count == 0) return videos;
+
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync();
+
+        var lowercase = uppercase.Select(c => c.ToLowerInvariant()).ToArray();
+        await using var cmd = new NpgsqlCommand($@"
+            SELECT code, title, actors, director, publisher, cover_image, pic_url, genres
+            FROM videos WHERE code = ANY(@codes) OR code = ANY(@lower)
+            ORDER BY {SitePref()}, id", conn);
+        cmd.Parameters.AddWithValue("codes", uppercase.ToArray());
+        cmd.Parameters.AddWithValue("lower", lowercase);
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            videos.Add(new Video
+            {
+                Code = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                Title = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                Actors = reader.IsDBNull(2) ? new List<string>()
+                    : JsonSerializer.Deserialize<List<string>>(reader.GetString(2)) ?? new List<string>(),
+                Director = reader.IsDBNull(3) ? null : reader.GetString(3),
+                Publisher = reader.IsDBNull(4) ? null : reader.GetString(4),
+                CoverImage = reader.IsDBNull(5) ? null : reader.GetString(5),
+                PicUrl = reader.IsDBNull(6) ? null : reader.GetString(6),
+                Genres = reader.IsDBNull(7) ? new List<string>()
+                    : JsonSerializer.Deserialize<List<string>>(reader.GetString(7)) ?? new List<string>()
+            });
+        }
+
+        return videos;
+    }
+
+    /// <summary>
     /// Search videos by code
     /// </summary>
     public async Task<List<Video>> SearchByCode(string code)

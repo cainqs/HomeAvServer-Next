@@ -20,9 +20,20 @@ HomeAvServer 是自托管的本地 AV 资料库系统，数据只保存在你自
 | **HomeAvServerHeadless** | 推荐。跨平台无头服务（macOS / Windows / Linux），一个进程提供门户、管理 API、AvPlayer（`/av` 前缀），Jellyfin 兼容 API 可选独立端口 |
 | **HomeAvServer（WinForms）** | Windows 桌面端；可 local 模式自带后端，也可 remote 模式连接远端 Headless；文件类操作必须在文件所在机器执行 |
 | **HomeAvDesktop** | 桌面 WebView 壳：macOS 用 WKWebView，Windows 用 WebView2，加载同一套 React 门户；含托盘/菜单栏、关闭到托盘/退出、启动本机服务等 |
-| **HomeAvServerLauncher** | 单机启动器：首次运行选择「本机运行服务 / 连接外部服务器」，server 模式自动拉起本机 PostgreSQL、Redis、可选 bark-server 与 Headless 引擎 |
+| **HomeAvServerLauncher** | 单机启动器：首次运行选择「本机运行服务 / 连接外部服务器」，server 模式自动拉起本机 PostgreSQL、Redis、可选 bark-server 与 Headless 引擎；client 模式拉起本机文件服务 |
 
 > **重要原则**：文件重命名、删除、移动、清理等操作由**持有文件的引擎进程**执行。分体部署时（例如影片在 Windows、引擎在另一台机器），这些操作必须走 Windows 本机引擎 / WinForms local 模式，不能把远端路径直接交给另一台机器。
+
+### 客户端 / 服务器文件管理分离（桌面客户端 client 模式）
+
+桌面客户端（HomeAvDesktop，Windows / macOS）选择「连接外部服务器（client）」时：
+
+- **本机文件夹配置独立**：客户端有自己的驱动器/约定文件夹配置，保存在本机 `<dataDir>/client-config/drives-config.json`，与服务器 `config/drives-config.json` 互不共享、不同步；配置中心「驱动器与文件夹（本机客户端）」编辑的是本机配置（普通浏览器/Web 门户始终编辑服务器配置）。
+- **文件操作全部本机执行**：浏览目录、卡片库扫描、播放列表/本地流、缩略图、删除、重命名、去重、清理文件夹、选择保留、最近播放列表、番号查找、补封面、字幕生成等由桌面壳自动拉起的本机文件服务（Headless `--client-files`，仅监听 `127.0.0.1`）完成，不调用服务器文件 API。例：Windows 客户端配置 G–P 盘，服务器只配置 G 盘 → Web/服务器只能看到 G，客户端能看到 G–P 的所有文件。
+- **非文件信息仍来自服务器**：数据库元数据（标题/封面/演员/类型/番号解析）、播放次数、收藏、爬虫任务、Redis 统计、Bark、115 等仍请求服务器；本机扫描出文件后把番号发给服务器换元数据（`/api/client/metadata/*`）。
+- **索引方式可选**：配置中心「本机文件索引（客户端）」可选「内置本机文件扫描」（跨平台）或「Everything HTTP」（Windows 可选，填本机 Everything HTTP 地址）；结果只保留本机驱动器/约定文件夹内的文件。配置保存在 `<dataDir>/client-config/client-files.json`。
+- **通知服务器刷新索引**：客户端本机文件变更后异步调用服务器 `POST /api/client/notify-rescan`，服务器只刷新自己的索引（清卡片库缓存、重扫自己配置的盘/Everything），不接收客户端驱动器配置。
+- **安全**：本机文件服务仅监听 `127.0.0.1`，所有请求要求桌面壳生成的随机本机令牌（`X-Local-Token` 头或 `localToken` 查询参数）；令牌只写入用户数据目录的 `client-files-runtime.json`，不写入仓库/日志。
 
 ## 2. 端口与数据目录
 
@@ -51,8 +62,13 @@ HomeAvServer 是自托管的本地 AV 资料库系统，数据只保存在你自
     runtime-config.json         配置中心保存的运行时配置
     drives-config.json          驱动器与挂载路径
     conventional-folders.json   约定俗成文件夹列表
+  client-config/                client 模式本机文件服务独立配置目录
+    drives-config.json          客户端本机驱动器/约定文件夹（不共享服务器）
+    conventional-folders.json
+    client-files.json           客户端本机索引配置（builtin / everything）
+  client-files-runtime.json     client 模式本机文件服务运行时信息（退出删除）
   data/postgres, data/redis     本机托管的数据库/缓存数据
-  logs/                         各进程日志
+  logs/                         各进程日志（含 client-files.log）
   uploads/ backups/             上传与备份
 ```
 
@@ -93,7 +109,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 # 本机运行服务（自动拉起本机 PostgreSQL / Redis / 引擎）
 ./HomeAvServerLauncher --mode server --no-open
 
-# 连接已有服务器
+# 连接已有服务器（同时拉起客户端本机文件服务，文件操作在本机执行）
 ./HomeAvServerLauncher --mode client --server-url http://<server-ip>:3000
 ```
 

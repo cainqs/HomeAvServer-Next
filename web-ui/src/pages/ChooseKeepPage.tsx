@@ -6,7 +6,6 @@ import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { confirmDialog } from '../lib/confirm'
-import { deleteLocal, isLocalClient } from '../lib/localFileOps'
 
 interface KeepFile {
   fullName: string
@@ -111,17 +110,6 @@ export function ChooseKeepPage() {
     setMsg('')
     try {
       const deletedSet = new Set(toDeleteNames)
-      if (isLocalClient()) {
-        const r = await deleteLocal(toDeleteNames)
-        setMsg(`已在本机删除 ${r.deleted} 个文件${r.failed.length ? `，失败 ${r.failed.length} 个` : ''}`)
-        setFiles((prev) => {
-          const next = prev.filter((f) => !deletedSet.has(f.fullName))
-          setPage((p) => Math.min(p, Math.max(0, Math.ceil(next.length / PAGE_SIZE) - 1)))
-          return next
-        })
-        setSelected(new Set())
-        return
-      }
       const res = await post<{ deletedCount: number; deletedSizeFormatted: string; failed: string[] }>(
         '/api/choosekeep/delete',
         { files: toDeleteNames },

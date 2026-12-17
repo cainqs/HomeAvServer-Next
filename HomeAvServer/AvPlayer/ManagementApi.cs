@@ -137,6 +137,9 @@ public class ManagementApi
 
     public void MapEndpoints(WebApplication app)
     {
+        // 桌面客户端（client 模式）的服务器侧支撑端点：元数据查询 + 索引刷新通知。
+        ClientBridgeApi.MapEndpoints(app);
+
         // ── 公开端点：SPA 探测本部署是否需要访问令牌（只回布尔，不回令牌本体）──
         app.MapGet("/api/auth/status", () => Results.Json(new
         {

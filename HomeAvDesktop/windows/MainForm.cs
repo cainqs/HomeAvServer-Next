@@ -194,6 +194,16 @@ public sealed class MainForm : Form
             {
                 err = _service.Start() ?? "";
             }
+            if (readCfg.Launcher.Mode == "client" && readCfg.Desktop.AutoStartServer)
+            {
+                // client 模式：启动本机文件服务（不启动数据库/Redis/门户），远端门户仍从服务器加载
+                err = _service.Start() ?? "";
+                if (err.Length == 0)
+                {
+                    var local = _service.EnsureLocalService(TimeSpan.FromSeconds(25));
+                    if (!local.Ok) err = local.Error ?? "本机文件服务未就绪";
+                }
+            }
             if (readCfg.Launcher.Mode == "server" && !string.IsNullOrEmpty(portal))
             {
                 if (!ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(err.Length == 0 ? 60 : 5)))
@@ -475,7 +485,24 @@ public sealed class MainForm : Form
         {
             var readCfg = _store.Read();
             var portal = DesktopConfigStore.NormalizePortalUrl(readCfg);
-            if (readCfg.Launcher.Mode == "server" && readCfg.Desktop.AutoStartServer)
+            if (readCfg.Launcher.Mode == "client")
+            {
+                if (readCfg.Desktop.AutoStartServer)
+                {
+                    var rt = _service.ReadClientRuntime();
+                    var localOk = rt != null && ServiceManager.LocalServiceHealth(rt.Value.Url, rt.Value.Token, 800);
+                    if (!localOk)
+                    {
+                        _lastServiceError = _service.Start() ?? "";
+                        if (_lastServiceError.Length == 0)
+                        {
+                            var local = _service.EnsureLocalService(TimeSpan.FromSeconds(25));
+                            if (!local.Ok) _lastServiceError = local.Error ?? "本机文件服务未就绪";
+                        }
+                    }
+                }
+            }
+            else if (readCfg.Launcher.Mode == "server" && readCfg.Desktop.AutoStartServer)
             {
                 if (!ServiceManager.HttpReachable(portal, 1200)) _lastServiceError = _service.Start() ?? "";
                 ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
@@ -580,6 +607,12 @@ public sealed class MainForm : Form
     {
         var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
         var resolved = _service.ResolveLauncher();
+        // client 模式：桌面壳拉起的「本机服务」即本机文件服务，状态按其健康检查判定
+        if (cfg.Launcher.Mode == "client")
+        {
+            var rt = _service.ReadClientRuntime();
+            reachable = rt != null && ServiceManager.LocalServiceHealth(rt.Value.Url, rt.Value.Token, 800);
+        }
         var d = new JsonObject
         {
             ["platform"] = "windows",
@@ -657,11 +690,7 @@ public sealed class MainForm : Form
                 Task.Run(() =>
                 {
                     var cfg = _store.Read();
-                    if (cfg.Launcher.Mode != "server")
-                    {
-                        Reply(id, false, error: "当前为客户端模式（连接外部服务器），请先保存为 server 模式");
-                        return;
-                    }
+                    var localMode = cfg.Launcher.Mode == "client";
                     var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
                     var err = _service.Start();
                     if (err != null)
@@ -670,11 +699,21 @@ public sealed class MainForm : Form
                         Reply(id, true, MakePayload(cfg, false, err));
                         return;
                     }
-                    var ok = ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
-                    err = ok ? "" : $"等待门户 {portal} 就绪超时";
+                    bool ok;
+                    if (localMode)
+                    {
+                        var local = _service.EnsureLocalService(TimeSpan.FromSeconds(30));
+                        ok = local.Ok;
+                        err = ok ? "" : (local.Error ?? "本机文件服务未就绪");
+                    }
+                    else
+                    {
+                        ok = ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
+                        err = ok ? "" : $"等待门户 {portal} 就绪超时";
+                    }
                     _lastServiceError = err;
                     var payload = MakePayload(_store.Read(), ok, err);
-                    Ui(LoadTargetUrl);
+                    if (!localMode) Ui(LoadTargetUrl);
                     Reply(id, true, payload);
                 });
                 break;
@@ -698,11 +737,7 @@ public sealed class MainForm : Form
                 Task.Run(async () =>
                 {
                     var cfg = _store.Read();
-                    if (cfg.Launcher.Mode != "server")
-                    {
-                        Reply(id, false, error: "当前为客户端模式（连接外部服务器）");
-                        return;
-                    }
+                    var localMode = cfg.Launcher.Mode == "client";
                     await _service.StopAsync();
                     var portal = DesktopConfigStore.NormalizePortalUrl(_store.Read());
                     var err = _service.Start();
@@ -712,11 +747,21 @@ public sealed class MainForm : Form
                         Reply(id, true, MakePayload(_store.Read(), false, err));
                         return;
                     }
-                    var ok = ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
-                    err = ok ? "" : $"等待门户 {portal} 就绪超时";
+                    bool ok;
+                    if (localMode)
+                    {
+                        var local = _service.EnsureLocalService(TimeSpan.FromSeconds(30));
+                        ok = local.Ok;
+                        err = ok ? "" : (local.Error ?? "本机文件服务未就绪");
+                    }
+                    else
+                    {
+                        ok = ServiceManager.WaitForPortal(portal, TimeSpan.FromSeconds(60));
+                        err = ok ? "" : $"等待门户 {portal} 就绪超时";
+                    }
                     _lastServiceError = err;
                     var payload = MakePayload(_store.Read(), ok, err);
-                    Ui(LoadTargetUrl);
+                    if (!localMode) Ui(LoadTargetUrl);
                     Reply(id, true, payload);
                 });
                 break;
@@ -727,6 +772,25 @@ public sealed class MainForm : Form
                     var cfg = _store.Read();
                     var portal = DesktopConfigStore.NormalizePortalUrl(cfg);
                     var err = "";
+                    if (cfg.Launcher.Mode == "client")
+                    {
+                        var rt = _service.ReadClientRuntime();
+                        var localOk = rt != null && ServiceManager.LocalServiceHealth(rt.Value.Url, rt.Value.Token, 800);
+                        if (cfg.Desktop.AutoStartServer && !localOk)
+                        {
+                            err = _service.Start() ?? "";
+                            if (err.Length == 0)
+                            {
+                                var local = _service.EnsureLocalService(TimeSpan.FromSeconds(25));
+                                if (!local.Ok) err = local.Error ?? "本机文件服务未就绪";
+                            }
+                        }
+                        _lastServiceError = err;
+                        var payloadLocal = MakePayload(_store.Read(), false, err);
+                        Ui(LoadTargetUrl);
+                        Reply(id, true, payloadLocal);
+                        return;
+                    }
                     if (cfg.Launcher.Mode == "server" && !string.IsNullOrEmpty(portal))
                     {
                         if (cfg.Desktop.AutoStartServer && !ServiceManager.HttpReachable(portal, 1200))
@@ -747,6 +811,34 @@ public sealed class MainForm : Form
                         LoadTargetUrl();
                     });
                     Reply(id, true, payload);
+                });
+                break;
+
+            case "getLocalService":
+                Task.Run(() =>
+                {
+                    var cfg = _store.Read();
+                    if (cfg.Launcher.Mode != "client")
+                    {
+                        Reply(id, true, new JsonObject { ["ok"] = false, ["mode"] = "server", ["error"] = "仅 client 模式启用本机文件服务" });
+                        return;
+                    }
+                    var local = _service.EnsureLocalService(TimeSpan.FromSeconds(25));
+                    if (local.Ok)
+                    {
+                        Reply(id, true, new JsonObject
+                        {
+                            ["ok"] = true,
+                            ["mode"] = "client",
+                            ["url"] = local.Url,
+                            ["token"] = local.Token,
+                            ["port"] = local.Port
+                        });
+                    }
+                    else
+                    {
+                        Reply(id, true, new JsonObject { ["ok"] = false, ["mode"] = "client", ["error"] = local.Error ?? "本机文件服务未就绪" });
+                    }
                 });
                 break;
 

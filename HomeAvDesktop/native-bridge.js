@@ -72,6 +72,7 @@
     prepareExtension: function () { return send('prepareExtension', {}); },
     openChromeExtensions: function () { return send('openChromeExtensions', {}); },
     deleteFiles: function (paths) { return send('deleteFiles', { paths: paths }); },
-    openLocalPlaylist: function (paths) { return send('openLocalPlaylist', { paths: paths }); }
+    openLocalPlaylist: function (paths) { return send('openLocalPlaylist', { paths: paths }); },
+    getLocalService: function () { return send('getLocalService', {}); }
   };
 })();

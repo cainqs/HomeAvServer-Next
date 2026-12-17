@@ -13,8 +13,7 @@ import { Select } from '../components/ui/select'
 import { Spinner } from '../components/ui/spinner'
 import { usePlayer } from '../components/player/PlayerProvider'
 import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
-import { buildPlaylist, playListLocal, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
-import { deleteLocal, isLocalClient } from '../lib/localFileOps'
+import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { copyText } from '../lib/clipboard'
 import { useHotkeys } from '../lib/useHotkeys'
 import { confirmDialog } from '../lib/confirm'
@@ -273,13 +272,8 @@ export function PlayPage() {
   async function onPlay() {
     const list = selectedList()
     if (list.length === 0) return
-    // 多选：走后端生成 .m3u，IINA/PotPlayer 精确按选中清单播放（不再把整个同目录塞进播放列表）。
+    // 多选：走播放列表接口生成 .m3u（客户端 client 模式下由本机文件服务生成并本地播放）。
     if (list.length > 1) {
-      const local = await playListLocal(list)
-      if (local.handled) {
-        setMsg(local.ok ? `已按选中顺序在本地播放（${list.length} 个）` : localPlayFailMessage())
-        return
-      }
       const target = await buildPlaylist(list)
       if (target) {
         const ok = playLocal(target.link)
@@ -397,21 +391,6 @@ export function PlayPage() {
   async function onDelete(file: string) {
     if (!await confirmDialog('确定删除此本地文件？')) return
     try {
-      if (isLocalClient()) {
-        const r = await deleteLocal([file])
-        if (r.failed.length === 0) {
-          setFiles((prev) => prev.filter((f) => f.filePath !== file))
-          setSelected((prev) => {
-            const next = new Set(prev)
-            next.delete(file)
-            return next
-          })
-          setMsg('已在本机删除文件')
-        } else {
-          setMsg(`删除失败：${r.failed.join('；')}`)
-        }
-        return
-      }
       const res = await post<{ success: boolean; error?: string }>('/api/playtab/delete', { file })
       if (res.success) {
         setFiles((prev) => prev.filter((f) => f.filePath !== file))

@@ -11,15 +11,16 @@
 
 ## 功能
 
-- **加载行为**：`server` 模式自动拉起 `HomeAvServerLauncher --mode server --no-open --data-dir <dataDir>` 并等待门户就绪后加载；`client` 模式直接加载配置的外部服务器地址。启动中显示加载页（可重试）。
-- **原生桥**（`window.homeAvNative`）：`getConfig/saveConfig/getStatus/startService/stopService/restartService/reconnect/quit/openExternal/openLogs/reload/showWindow`。
+- **加载行为**：`server` 模式自动拉起 `HomeAvServerLauncher --mode server --no-open --data-dir <dataDir>` 并等待门户就绪后加载；`client` 模式加载配置的外部服务器门户地址，同时自动拉起本机文件服务 `HomeAvServerLauncher --mode client --server-url <url> --no-open --data-dir <dataDir>`（仅监听 127.0.0.1，运行 Headless 引擎的 `--client-files` 模式）。启动中显示加载页（可重试）。
+- **客户端/服务器文件管理分离（client 模式）**：客户端有独立的本机驱动器/文件夹配置（`<dataDir>/client-config/drives-config.json`，不与服务器共享/同步，也不调用服务器文件 API）；所有文件读写/扫描/删除/重命名/播放清单/缩略图在本机文件服务执行；DB 元数据、播放次数、番号解析等非文件信息仍从服务器获取；本机文件变更后异步通知服务器刷新其自身索引（服务器仍只扫描自己配置的盘）。本机索引可选「内置本机扫描」或「Everything HTTP」（配置中心「本机文件索引（客户端）」卡片）。Web 门户（普通浏览器）始终使用服务器端配置与文件。
+- **原生桥**（`window.homeAvNative`）：`getConfig/saveConfig/getStatus/startService/stopService/restartService/reconnect/quit/openExternal/openLogs/reload/showWindow/prepareExtension/openChromeExtensions/deleteFiles/openLocalPlaylist/getLocalService`。`getLocalService` 返回本机文件服务 `{ok, mode, url, token, port, error}`（仅 client 模式提供），前端据此把文件类 `/api/*` 路由到本机服务。
 - **托盘 / 菜单栏**：显示主窗口、打开网页版、启动/重连服务、重新加载、打开日志目录、退出。
 - **关闭行为**（配置中心 `/config` 「桌面应用（WebView 壳）」区域，或 `desktop.json`）：
   - `closeBehavior = tray`（默认）：关闭窗口只隐藏到托盘（Windows）/ 菜单栏（macOS），服务继续运行；
   - `closeBehavior = exit`：关闭窗口彻底退出 App；
   - `startMinimized`：启动时直接隐藏到托盘/菜单栏；
-  - `autoStartServer`：打开 App 时自动启动本机服务；
-  - `stopServiceOnExit`：退出 App 时停止由 App 拉起的服务（通过 stdin 写 `quit`，启动器优雅停止 引擎→Redis→PostgreSQL→Bark，超时才强杀）。
+  - `autoStartServer`：打开 App 时自动启动本机服务（client 模式下为拉起本机文件服务）；
+  - `stopServiceOnExit`：退出 App 时停止由 App 拉起的服务（通过 stdin 写 `quit`，启动器优雅停止 引擎→Redis→PostgreSQL→Bark / 本机文件服务，超时才强杀）。
 - **配置中心桌面区**：编辑运行模式（server/client）、外部服务器地址、桌面壳/启动器端口（portal/management/avPlayer）、关闭行为、三个开关，按钮：保存、保存并应用/重连、启动/停止/重启本机服务、打开日志目录、退出应用。
 - **WebView 权限处理**：
   - 文件上传（初始化向导的 zip 选择）→ 原生文件选择器；
@@ -31,6 +32,9 @@
 
 - `<dataDir>/launcher.json`：与 `HomeAvServerLauncher` 共用；桌面壳读写其中 `mode / serverUrl / portalPort / managementPort / avPlayerPort`（合并写回，保留其它字段）。
 - `<dataDir>/desktop.json`：桌面壳专用：`closeBehavior / startMinimized / autoStartServer / stopServiceOnExit`。
+- `<dataDir>/client-config/`（client 模式本机文件服务）：`drives-config.json`（本机驱动器/约定文件夹）、`conventional-folders.json`、`client-files.json`（本机索引方式：`builtin` / `everything` 与 Everything Base URL）。与服务器 `config/` 目录完全独立。
+- `<dataDir>/client-files-runtime.json`：client 模式启动器写入的运行时信息（`port / token / serverUrl / pid`），桌面壳用 `getLocalService` 读取并做健康检查；退出时删除。
+- `<dataDir>/thumbnails`、`<dataDir>/merge`、`<dataDir>/playlists`：client 模式本机生成的缩略图/合并清单/播放列表目录。
 - 数据目录：macOS `~/Library/Application Support/HomeAvServer`，Windows `%LOCALAPPDATA%\HomeAvServer`；可用环境变量 `HOMEAV_DATA_DIR` 覆盖。
 
 ## 构建与运行
@@ -61,4 +65,4 @@ powershell -ExecutionPolicy Bypass -File HomeAvDesktop\windows\build.ps1
 
 ## 安全说明
 
-WebView 中的脚本不能直接读写任意路径/启动进程；能力只来自本机引擎 API 与原生桥。原生桥只在桌面壳注入的受控页面中可用，并且只暴露上述命令；`openExternal` 仅允许 http/https。client 模式加载的是用户配置的远端 WebUI，该页面同样会获得壳体桥（用于桌面设置与启停本机服务）；如连接不可信服务器，请改用普通浏览器打开远端门户。
+WebView 中的脚本不能直接读写任意路径/启动进程；能力只来自本机服务 API 与原生桥。原生桥只在桌面壳注入的受控页面中可用，并且只暴露上述命令；`openExternal` 仅允许 http/https。client 模式加载的是用户配置的远端 WebUI，该页面同样会获得壳体桥（用于桌面设置、启停本机服务与获取本机文件服务信息）；如连接不可信服务器，请改用普通浏览器打开远端门户。本机文件服务仅监听 `127.0.0.1`，所有 `/api/*` 与 `/thumbs/*` 请求都要求 `X-Local-Token` 头或 `localToken` 查询参数（随机 token 每次启动生成，只写入用户数据目录的 `client-files-runtime.json`），并对跨源请求放开 CORS 以便远端门户页面调用；播放器的 m3u/流地址在查询参数中携带该 token。
