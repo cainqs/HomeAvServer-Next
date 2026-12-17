@@ -88,7 +88,12 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 
 要更新的文件：
 - `AGENTS.md`（架构摘要、拓扑、组件表、数据流）
-- 涉及开发约束变化时更新 `CLAUDE.md` / `README.md`
+- `README.md`（**每次改动都要同步检查/更新**：项目简介、项目初衷、特性、运行形态、端口、配置、部署说明、项目结构等）
+- `docs/USAGE.md`（用户可见功能、配置中心、页面行为变化时）
+- `docs/LAUNCHER.md`（启动器/数据目录/部署流程变化时）
+- `HomeAvDesktop/README.md`（桌面壳/客户端行为变化时）
+- 涉及开发约束变化时更新 `CLAUDE.md`
+- 同步 `/Users/shuangqiu/OneDrive/HomeAvServer/Memory/` 对应文档与 `00-PROJECT-MEMORY.md`
 
 ## 9. 关键坑位（AI 部署容易踩）
 
