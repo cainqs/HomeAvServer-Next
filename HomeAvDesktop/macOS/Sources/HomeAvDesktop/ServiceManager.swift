@@ -106,7 +106,7 @@ final class ServiceManager {
         return h
     }
 
-    /// 启动本机服务（server 模式）。返回错误描述，成功返回 nil。
+    /// 启动本机服务（server：完整服务；client：本机文件服务）。返回错误描述，成功返回 nil。
     func start() -> String? {
         if isRunning { return nil }
         guard let resolved = resolveLauncher() else {
@@ -114,9 +114,15 @@ final class ServiceManager {
         }
         try? FileManager.default.createDirectory(at: store.logsDir, withIntermediateDirectories: true)
         let log = openLogFile()
+        let cfg = store.read()
+        let mode = cfg.launcher.mode == "client" ? "client" : "server"
+        var args = resolved.prefix + ["--mode", mode, "--no-open", "--data-dir", store.dataDir.path]
+        if mode == "client" {
+            args += ["--server-url", cfg.launcher.serverUrl]
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: resolved.exe)
-        p.arguments = resolved.prefix + ["--mode", "server", "--no-open", "--data-dir", store.dataDir.path]
+        p.arguments = args
         let input = Pipe()
         p.standardInput = input
         if let log = log {
@@ -175,6 +181,66 @@ final class ServiceManager {
         let sem = DispatchSemaphore(value: 0)
         stop { sem.signal() }
         _ = sem.wait(timeout: .now() + timeout)
+    }
+
+    // MARK: - 客户端模式：本机文件服务（client-files）运行时信息与健康检查
+
+    struct ClientRuntimeInfo {
+        let port: Int
+        let token: String
+        let url: String
+    }
+
+    var clientRuntimePath: URL {
+        store.dataDir.appendingPathComponent("client-files-runtime.json")
+    }
+
+    func readClientRuntime() -> ClientRuntimeInfo? {
+        guard let data = try? Data(contentsOf: clientRuntimePath),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let port = (obj["port"] as? NSNumber)?.intValue, port > 0,
+              let token = obj["token"] as? String, !token.isEmpty else { return nil }
+        return ClientRuntimeInfo(port: port, token: token, url: "http://127.0.0.1:\(port)")
+    }
+
+    static func localServiceHealth(_ url: String, token: String, timeout: TimeInterval = 1.2) -> Bool {
+        guard let u = URL(string: url.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/local/health") else { return false }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: cfg)
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        var req = URLRequest(url: u, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        req.setValue(token, forHTTPHeaderField: "X-Local-Token")
+        let task = session.dataTask(with: req) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse, http.statusCode >= 200 && http.statusCode < 300 { ok = true }
+            sem.signal()
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + timeout + 0.6)
+        session.invalidateAndCancel()
+        return ok
+    }
+
+    func ensureLocalService(timeout: TimeInterval) -> (ok: Bool, info: ClientRuntimeInfo?, error: String?) {
+        if let rt = readClientRuntime(), ServiceManager.localServiceHealth(rt.url, token: rt.token, timeout: 0.8) {
+            return (true, rt, nil)
+        }
+        if !isRunning {
+            if let err = start() { return (false, nil, err) }
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let rt = readClientRuntime(), ServiceManager.localServiceHealth(rt.url, token: rt.token, timeout: 0.8) {
+                return (true, rt, nil)
+            }
+            if !isRunning { return (false, nil, "本机文件服务进程已退出（请查看日志）") }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return (false, nil, "等待本机文件服务就绪超时（请查看日志）")
     }
 }
 

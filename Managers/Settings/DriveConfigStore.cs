@@ -172,6 +172,41 @@ public static class DriveConfigStore
         Apply();
     }
 
+    /// <summary>
+    /// 客户端本机文件服务专用加载：只读取本机 client-config/drives-config.json，
+    /// 不存在/为空时保持空列表（绝不自动播种 Windows 所有盘符，也不与服务器共享配置）。
+    /// </summary>
+    public static void LoadClient()
+    {
+        if (File.Exists(ConfigPath))
+        {
+            try
+            {
+                var json = File.ReadAllText(ConfigPath);
+                var drives = JsonSerializer.Deserialize<List<ManagedDrive>>(json, JsonOptions);
+                if (drives != null)
+                {
+                    Drives = drives;
+                    NormalizeDrives();
+                    try { Persist(); } catch { /* 忽略规范化写回失败 */ }
+                    Apply();
+                    ManagementSetting.MountRoot = null;
+                    return;
+                }
+            }
+            catch
+            {
+                // 配置损坏则回退空列表
+            }
+        }
+
+        Drives = new List<ManagedDrive>();
+        NormalizeDrives();
+        try { Persist(); } catch { }
+        Apply();
+        ManagementSetting.MountRoot = null;
+    }
+
     private static void Seed()
     {
         var mounts = new List<string>();

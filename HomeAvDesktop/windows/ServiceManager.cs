@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http;
+using System.Text.Json;
 
 namespace HomeAvDesktop;
 
@@ -141,8 +142,15 @@ public sealed class ServiceManager : IDisposable
             WorkingDirectory = Path.GetDirectoryName(resolved.Value.Exe) ?? AppContext.BaseDirectory
         };
         foreach (var a in resolved.Value.Prefix) psi.ArgumentList.Add(a);
+        var cfg = _store.Read();
+        var mode = cfg.Launcher.Mode == "client" ? "client" : "server";
         psi.ArgumentList.Add("--mode");
-        psi.ArgumentList.Add("server");
+        psi.ArgumentList.Add(mode);
+        if (mode == "client")
+        {
+            psi.ArgumentList.Add("--server-url");
+            psi.ArgumentList.Add(cfg.Launcher.ServerUrl ?? "");
+        }
         psi.ArgumentList.Add("--no-open");
         psi.ArgumentList.Add("--data-dir");
         psi.ArgumentList.Add(_store.DataDir);
@@ -243,6 +251,63 @@ public sealed class ServiceManager : IDisposable
             Thread.Sleep(600);
         }
         return false;
+    }
+
+    // ── 客户端模式：本机文件服务（client-files）运行时信息与健康检查 ──
+
+    public string ClientRuntimePath => Path.Combine(_store.DataDir, "client-files-runtime.json");
+
+    public (int Port, string Token, string Url)? ReadClientRuntime()
+    {
+        try
+        {
+            if (!File.Exists(ClientRuntimePath)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(ClientRuntimePath));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("port", out var pe) || !pe.TryGetInt32(out var port) || port <= 0) return null;
+            if (!root.TryGetProperty("token", out var te)) return null;
+            var token = te.GetString();
+            if (string.IsNullOrWhiteSpace(token)) return null;
+            return (port, token!, $"http://127.0.0.1:{port}");
+        }
+        catch { return null; }
+    }
+
+    public static bool LocalServiceHealth(string url, string token, int timeoutMs = 1200)
+    {
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(token)) return false;
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
+            using var req = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('/') + "/api/local/health");
+            req.Headers.TryAddWithoutValidation("X-Local-Token", token);
+            using var resp = client.Send(req);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
+    public (bool Ok, int Port, string Url, string Token, string Error) EnsureLocalService(TimeSpan timeout)
+    {
+        var existing = ReadClientRuntime();
+        if (existing != null && LocalServiceHealth(existing.Value.Url, existing.Value.Token, 800))
+            return (true, existing.Value.Port, existing.Value.Url, existing.Value.Token, "");
+
+        if (!IsRunning)
+        {
+            var err = Start();
+            if (err != null) return (false, 0, "", "", err);
+        }
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var rt = ReadClientRuntime();
+            if (rt != null && LocalServiceHealth(rt.Value.Url, rt.Value.Token, 800))
+                return (true, rt.Value.Port, rt.Value.Url, rt.Value.Token, "");
+            if (!IsRunning) return (false, 0, "", "", "本机文件服务进程已退出（请查看日志）");
+            Thread.Sleep(300);
+        }
+        return (false, 0, "", "", "等待本机文件服务就绪超时（请查看日志）");
     }
 
     public void Dispose()

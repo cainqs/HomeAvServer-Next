@@ -35,6 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     err = issue
                 }
             }
+            if cfg.launcher.mode == "client" && cfg.desktop.autoStartServer {
+                if let issue = self.service.start() {
+                    err = issue
+                } else {
+                    let local = self.service.ensureLocalService(timeout: 25)
+                    if !local.ok { err = local.error ?? "本机文件服务未就绪" }
+                }
+            }
             if cfg.launcher.mode == "server" && !portal.isEmpty {
                 if !self.waitForPortal(portal, timeout: err.isEmpty ? 60 : 5) {
                     err = err.isEmpty ? "等待本机门户 \(portal) 就绪超时（请查看日志）" : err
@@ -78,6 +86,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func makePayload(_ cfg: FullDesktopConfig, reachable: Bool, extraError: String? = nil) -> [String: Any] {
         let portal = store.normalizedPortalUrl(cfg)
         let launcher = service.resolveLauncher()?.display ?? ""
+        var effectiveReachable = reachable
+        if cfg.launcher.mode == "client" {
+            if let rt = service.readClientRuntime() {
+                effectiveReachable = ServiceManager.localServiceHealth(rt.url, token: rt.token, timeout: 0.8)
+            } else {
+                effectiveReachable = false
+            }
+        }
         var d: [String: Any] = [
             "platform": "macos",
             "dataDir": store.dataDir.path,
@@ -92,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "launcherPath": launcher,
             "serviceRunning": service.isRunning,
             "ownedService": service.isRunning,
-            "serviceReachable": reachable,
+            "serviceReachable": effectiveReachable,
             "lastError": extraError ?? lastServiceError
         ]
         if let pid = service.pid { d["pid"] = Int(pid) } else { d["pid"] = NSNull() }
@@ -410,7 +426,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             guard let self = self else { return }
             let cfg = self.store.read()
             let portal = self.normalizedPortalUrl(cfg)
-            if cfg.launcher.mode == "server" && cfg.desktop.autoStartServer {
+            if cfg.launcher.mode == "client" {
+                if cfg.desktop.autoStartServer {
+                    var localOk = false
+                    if let rt = self.service.readClientRuntime() {
+                        localOk = ServiceManager.localServiceHealth(rt.url, token: rt.token, timeout: 0.8)
+                    }
+                    if !localOk {
+                        self.lastServiceError = self.service.start() ?? ""
+                        if self.lastServiceError.isEmpty {
+                            let local = self.service.ensureLocalService(timeout: 25)
+                            if !local.ok { self.lastServiceError = local.error ?? "本机文件服务未就绪" }
+                        }
+                    }
+                }
+            } else if cfg.launcher.mode == "server" && cfg.desktop.autoStartServer {
                 if !httpReachable(portal, timeout: 1.2) { self.lastServiceError = self.service.start() ?? "" }
                 _ = self.waitForPortal(portal, timeout: 60)
             }
@@ -514,21 +544,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self = self else { return }
                 let cfg = self.store.read()
-                if cfg.launcher.mode != "server" {
-                    self.reply(id, ok: false, error: "当前为客户端模式（连接外部服务器），请先保存为 server 模式")
-                    return
-                }
+                let localMode = cfg.launcher.mode == "client"
                 let portal = self.normalizedPortalUrl(cfg)
                 if let err = self.service.start() {
                     self.lastServiceError = err
                     self.reply(id, ok: true, result: self.makePayload(cfg, reachable: false, extraError: err))
                     return
                 }
-                let ok = self.waitForPortal(portal, timeout: 60)
-                let err = ok ? "" : "等待门户 \(portal) 就绪超时"
+                var ok: Bool
+                var err = ""
+                if localMode {
+                    let local = self.service.ensureLocalService(timeout: 30)
+                    ok = local.ok
+                    err = ok ? "" : (local.error ?? "本机文件服务未就绪")
+                } else {
+                    ok = self.waitForPortal(portal, timeout: 60)
+                    err = ok ? "" : "等待门户 \(portal) 就绪超时"
+                }
                 self.lastServiceError = err
                 let payload = self.makePayload(self.store.read(), reachable: ok, extraError: err)
-                DispatchQueue.main.async { self.loadTargetURL() }
+                if !localMode {
+                    DispatchQueue.main.async { self.loadTargetURL() }
+                }
                 self.reply(id, ok: true, result: payload)
             }
         case "stopService":
@@ -548,10 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self = self else { return }
                 let cfg = self.store.read()
-                if cfg.launcher.mode != "server" {
-                    self.reply(id, ok: false, error: "当前为客户端模式（连接外部服务器）")
-                    return
-                }
+                let localMode = cfg.launcher.mode == "client"
                 let sem = DispatchSemaphore(value: 0)
                 self.service.stop { sem.signal() }
                 _ = sem.wait(timeout: .now() + 22)
@@ -561,12 +595,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     self.reply(id, ok: true, result: self.makePayload(self.store.read(), reachable: false, extraError: err))
                     return
                 }
-                let ok = self.waitForPortal(portal, timeout: 60)
-                let err = ok ? "" : "等待门户 \(portal) 就绪超时"
+                var ok: Bool
+                var err = ""
+                if localMode {
+                    let local = self.service.ensureLocalService(timeout: 30)
+                    ok = local.ok
+                    err = ok ? "" : (local.error ?? "本机文件服务未就绪")
+                } else {
+                    ok = self.waitForPortal(portal, timeout: 60)
+                    err = ok ? "" : "等待门户 \(portal) 就绪超时"
+                }
                 self.lastServiceError = err
                 let payload = self.makePayload(self.store.read(), reachable: ok, extraError: err)
-                DispatchQueue.main.async { self.loadTargetURL() }
+                if !localMode {
+                    DispatchQueue.main.async { self.loadTargetURL() }
+                }
                 self.reply(id, ok: true, result: payload)
+            }
+        case "getLocalService":
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self = self else { return }
+                let cfg = self.store.read()
+                if cfg.launcher.mode != "client" {
+                    self.reply(id, ok: true, result: ["ok": false, "mode": "server", "error": "仅 client 模式启用本机文件服务"])
+                    return
+                }
+                let local = self.service.ensureLocalService(timeout: 25)
+                if local.ok, let info = local.info {
+                    self.reply(id, ok: true, result: [
+                        "ok": true,
+                        "mode": "client",
+                        "url": info.url,
+                        "token": info.token,
+                        "port": info.port
+                    ])
+                } else {
+                    self.reply(id, ok: true, result: ["ok": false, "mode": "client", "error": local.error ?? "本机文件服务未就绪"])
+                }
             }
         case "reconnect":
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -574,6 +639,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 let cfg = self.store.read()
                 let portal = self.normalizedPortalUrl(cfg)
                 var err = ""
+                if cfg.launcher.mode == "client" {
+                    var localOk = false
+                    if let rt = self.service.readClientRuntime() {
+                        localOk = ServiceManager.localServiceHealth(rt.url, token: rt.token, timeout: 0.8)
+                    }
+                    if cfg.desktop.autoStartServer && !localOk {
+                        err = self.service.start() ?? ""
+                        if err.isEmpty {
+                            let local = self.service.ensureLocalService(timeout: 25)
+                            if !local.ok { err = local.error ?? "本机文件服务未就绪" }
+                        }
+                    }
+                    self.lastServiceError = err
+                    let payload = self.makePayload(self.store.read(), reachable: false, extraError: err)
+                    DispatchQueue.main.async {
+                        self.loadTargetURL()
+                        self.reply(id, ok: true, result: payload)
+                    }
+                    return
+                }
                 if cfg.launcher.mode == "server" && !portal.isEmpty {
                     if cfg.desktop.autoStartServer && !httpReachable(portal, timeout: 1.2) {
                         err = self.service.start() ?? ""

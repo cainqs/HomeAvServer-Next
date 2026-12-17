@@ -29,6 +29,15 @@ export interface DesktopConfigUpdate {
   stopServiceOnExit?: boolean
 }
 
+export interface LocalServiceInfo {
+  ok: boolean
+  url?: string
+  token?: string
+  port?: number
+  mode?: string
+  error?: string
+}
+
 export interface HomeAvNative {
   isNative: true
   platform: string
@@ -49,6 +58,7 @@ export interface HomeAvNative {
   openChromeExtensions: () => Promise<{ ok: boolean; browser?: string; error?: string }>
   deleteFiles: (paths: string[]) => Promise<{ ok: boolean; deleted?: number; failed?: string[] }>
   openLocalPlaylist: (paths: string[]) => Promise<{ ok: boolean; error?: string }>
+  getLocalService: () => Promise<LocalServiceInfo>
 }
 
 export function getDesktopNative(): HomeAvNative | null {

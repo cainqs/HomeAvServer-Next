@@ -36,6 +36,18 @@ public static class CoverSyncRunner
         public string Code = "";
     }
 
+    /// <summary>
+    /// 客户端本机服务注入：从服务器获取「番号→封面 URL」映射（客户端进程没有本地 DB）。
+    /// 为空时走原服务器路径（JavLibraryServices.Database）。
+    /// </summary>
+    public static Func<IReadOnlyList<string>, CancellationToken, Task<Dictionary<string, string>>>? CoverMapProvider { get; set; }
+
+    /// <summary>
+    /// 客户端本机服务注入：DB 无封面时的联网兜底搜索（由服务器代为访问站点）。
+    /// 为空时走原服务器路径（FileManager.SearchJavBusByCodeAsync / SearchJavLibraryByCodeAsync）。
+    /// </summary>
+    public static Func<string, CancellationToken, Task<string?>>? SiteCoverResolver { get; set; }
+
     /// <summary>单个封面任务的结果：ok / skip / fail + 原因（用于写日志）。</summary>
     private readonly record struct CoverResult(string Outcome, string Reason);
 
@@ -50,10 +62,20 @@ public static class CoverSyncRunner
         if (tasks.Count == 0) return;
 
         // 2) 番号 → 封面 URL
-        var db = JavLibraryServices.Database;
-        if (db == null) throw new InvalidOperationException("数据库不可用（JavLibraryServices.Database 未初始化）");
-        op.CurrentInfo = "正在读取数据库封面…";
-        var map = await db.GetAllCodeCovers();
+        Dictionary<string, string> map;
+        if (CoverMapProvider != null)
+        {
+            op.CurrentInfo = "正在从服务器读取数据库封面…";
+            var codes = tasks.Select(t => t.Code).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            map = await CoverMapProvider(codes, ct) ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        else
+        {
+            var db = JavLibraryServices.Database;
+            if (db == null) throw new InvalidOperationException("数据库不可用（JavLibraryServices.Database 未初始化）");
+            op.CurrentInfo = "正在读取数据库封面…";
+            map = await db.GetAllCodeCovers();
+        }
         op.Logs.Add($"DB 中可用封面 {map.Count} 个番号");
 
         // 3) 并发下载：每完成一个推进进度；失败/跳过原因先收集到并发队列，结束后写入 op.Logs（List 非线程安全）
@@ -253,6 +275,31 @@ public static class CoverSyncRunner
 
         try
         {
+            if (SiteCoverResolver != null)
+            {
+                try
+                {
+                    var injected = await SiteCoverResolver(code, token);
+                    SiteCoverCache[code] = injected ?? "";
+                    return string.IsNullOrWhiteSpace(injected) ? null : injected;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    // 单番号预算耗尽
+                    SiteCoverCache[code] = "";
+                    return null;
+                }
+                catch
+                {
+                    SiteCoverCache[code] = "";
+                    return null;
+                }
+            }
+
             foreach (var candidate in SiteCodeCandidates(code))
             {
                 foreach (var bus in new[] { true, false })

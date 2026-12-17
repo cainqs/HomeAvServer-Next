@@ -17,7 +17,7 @@
 - **本地文件索引**：Everything HTTP 扫描 G–P 指定目录，内存放 Redis（启动 + 每 2h，无 TTL）；115 网盘 `av` 目录同步扫描
 - **115 云盘（只读）**：网盘浏览 / 搜索 / 离线任务列表 / 下载直链 / 本地判定；门户 `/d115` 提供内置 Chrome 扩展（`extensions/115-session-uploader`）安装引导上传登录态（不提供添加离线下载任务）
 - **配置中心**：门户 `/config` 按区域管理端口/鉴权、驱动器与约定文件夹、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等
-- **桌面 WebView 壳（HomeAvDesktop/）**：macOS WKWebView + Windows WebView2 加载同一门户；托盘/关闭行为、启停本机服务、配置中心桌面区（详见 `HomeAvDesktop/README.md`）
+- **桌面 WebView 壳（HomeAvDesktop/）**：macOS WKWebView + Windows WebView2 加载同一门户；托盘/关闭行为、启停本机服务、配置中心桌面区；client 模式下文件管理/操作在本机执行（独立本机驱动器配置 + 本机文件服务，DB 等元数据仍来自服务器），详见 `HomeAvDesktop/README.md`
 - **报表**：本地报表与 115 报表（仅读 Redis 索引 + DB 元数据）
 - **收藏「喜爱」**：三端共享（`favorite_codes`）
 - **Bark 推送**：爬虫开始/完成多设备推送；支持随包 bark-server / 公共 `https://api.day.app` / 自建服务

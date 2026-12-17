@@ -88,7 +88,7 @@ internal static class Program
 
             if (config.Mode == "client")
             {
-                return RunClient(config);
+                return await RunClientAsync(config);
             }
 
             LauncherConfigStore.Save(config);
@@ -102,7 +102,7 @@ internal static class Program
         }
     }
 
-    private static int RunClient(LauncherConfig config)
+    private static async Task<int> RunClientAsync(LauncherConfig config)
     {
         var url = (config.ServerUrl ?? "").Trim();
         if (url.Length == 0)
@@ -132,9 +132,8 @@ internal static class Program
         LauncherConfigStore.Save(config);
         Console.WriteLine($"HomeAvServer 客户端模式 → {config.ServerUrl}");
         Console.WriteLine($"配置文件：{LauncherConfigStore.ConfigPath(config.DataDir)}（切回本机服务：--mode server）");
-        if (config.OpenBrowser)
-            ProcessHelpers.OpenBrowser(config.ServerUrl);
-        return 0;
+        var supervisor = new ClientFilesSupervisor(config, config.DataDir);
+        return await supervisor.RunAsync(config.ServerUrl);
     }
 
     private static void ChooseModeInteractive(LauncherConfig config)

@@ -14,12 +14,12 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 | 路径 | 说明 |
 |---|---|
 | `HomeAvServer/` | WinForms 桌面端（`net10.0-windows`）。local 模式自带 3100/3200/爬虫后台；remote 模式只当客户端。`AvPlayer/*.cs` 是共享后端源码 |
-| `HomeAvServerLauncher/` | 单机启动器（MVP）：server/client 模式、托管本机 PostgreSQL/Redis/引擎、生成数据目录配置；详见 `docs/LAUNCHER.md` |
-| `HomeAvServerHeadless/` | 跨平台无头服务（`net10.0`，控制台/自包含）。3000 门户 + 3100 AvPlayer + 3200 Management + 3400 Jellyfin + 爬虫 + AV 文件索引 + DB 备份入口 |
+| `HomeAvServerLauncher/` | 单机启动器（MVP）：server/client 模式、托管本机 PostgreSQL/Redis/引擎、生成数据目录配置；client 模式用 `ClientFilesSupervisor` 拉起 Headless `--client-files` 本机文件服务并写 `client-files-runtime.json`；详见 `docs/LAUNCHER.md` |
+| `HomeAvServerHeadless/` | 跨平台无头服务（`net10.0`，控制台/自包含）。3000 门户 + 3100 AvPlayer + 3200 Management + 3400 Jellyfin + 爬虫 + AV 文件索引 + DB 备份入口；`--client-files` 模式运行客户端本机文件服务（`ClientFiles/`：独立 `client-config`、本机文件 API、本机索引/Everything、服务器元数据客户端） |
 | `Managers/` | 业务逻辑类库（static/async，无 DI、禁用 nullable） |
 | `JavLibraryCrawler/` | 爬虫库（JavLibrary/JavBus、DB、Redis、Bark、Everything、代理、AV 索引、备份） |
-| `web-ui/` | React/Vite/TS/Tailwind 前端，`bash web-ui/build.sh` 发布到 `HomeAvServer/wwwroot/portal` |
-| `HomeAvDesktop/` | **桌面 WebView 壳（Next）**：macOS `WKWebView`（Swift）+ Windows `WebView2`（WinForms/.NET 10），加载统一门户；共享 `native-bridge.js`（`window.homeAvNative`），托盘/关闭行为/启停本机服务/配置中心桌面区；详见 `HomeAvDesktop/README.md` |
+| `web-ui/` | React/Vite/TS/Tailwind 前端，`bash web-ui/build.sh` 发布到 `HomeAvServer/wwwroot/portal`；`lib/localService.ts` + `api/client.ts` 在桌面 client 模式下把文件类 `/api/*` 路由到本机文件服务（`X-Local-Token`），其余仍走服务器 |
+| `HomeAvDesktop/` | **桌面 WebView 壳（Next）**：macOS `WKWebView`（Swift）+ Windows `WebView2`（WinForms/.NET 10），加载统一门户；共享 `native-bridge.js`（`window.homeAvNative`），托盘/关闭行为/启停本机服务/配置中心桌面区；client 模式启停本机文件服务并经 `getLocalService` 下发 `{url, token, mode}`；详见 `HomeAvDesktop/README.md` |
 | `extensions/115-session-uploader/` | Chrome MV3 扩展源码：读取 115 登录 Cookie 定时上传 `/api/d115/session`；随发布输出携带，门户「115 下载」提供安装引导 |
 | `scripts/` | Mac 挂载脚本（`setup-mount-smb.sh` / `mount-smb.sh` / `check-mounts.sh`）、`restart-headless.sh`、`lg-input.sh`、`cover-sync.py`、`scripts/avsub/`（字幕翻译）、`scripts/windows/`（PotPlayer 启动器） |
 | `docs/` | 使用指南（USAGE.md）与启动器文档（LAUNCHER.md） |
@@ -58,7 +58,8 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 
 ## 5. 核心数据流（改架构前先读）
 
-- **配置**：`AppConfig.Initialize(basePath)` 读 `appsettings.json` → 填静态 Settings；`RuntimeConfigStore` 读 `runtime-config.json`（非空值覆盖）并同步 Redis 两个连接串；`DriveConfigStore` 读 `drives-config.json`；`FetcherConfigStore` 读 `fetcher-config.json`；WinForms 另有 `api-config.json`（local/remote）；AvPlayer 有 `avplayer-config.json`。**部署目录真实配置永不被发布/部署覆盖**。
+- **配置**：`AppConfig.Initialize(basePath)` 读 `appsettings.json` → 填静态 Settings；`RuntimeConfigStore` 读 `runtime-config.json`（非空值覆盖）并同步 Redis 两个连接串；`DriveConfigStore` 读 `drives-config.json`（`LoadClient()` 为客户端本机模式：空则保持空列表、不播种盘符、MountRoot=null）；`FetcherConfigStore` 读 `fetcher-config.json`；WinForms 另有 `api-config.json`（local/remote）；AvPlayer 有 `avplayer-config.json`。**部署目录真实配置永不被发布/部署覆盖**。
+- **客户端/服务器文件管理分离**：桌面壳 client 模式 → `HomeAvServerLauncher --mode client` → `ClientFilesSupervisor` 拉起 `HomeAvServerHeadless --client-files --port <随机> --token <随机> --server-url <url> --data-dir <dataDir> --config-dir <dataDir>/client-config`（仅 127.0.0.1）。本机文件服务使用独立 `client-config/`（`drives-config.json`、`conventional-folders.json`、`client-files.json`）与 `<dataDir>/{thumbnails,merge,playlists}`，实现与服务器同契约的本机文件端点（`/api/drives-config`、`/api/browse`、`/api/playtab/*`、`/api/playrecent/*`、`/api/codeplay/find`、`/api/remove-folder/*`、`/api/rename/execute`、`/api/duplicate/*`、`/api/thumbnail`+`/thumbs`、`/api/choosekeep/*`、`/api/manual-rename/*`、`/api/subtitle/*`、`/api/cover-sync/*`、`/api/operation*`、`/api/settings`、`/api/client-files/config`）；本机 opId 以 `lf` 开头供前端路由。非文件信息走服务器：`/api/client/metadata/{playtab,choosekeep,playhistory,covers,site-cover}`（DB/番号解析/封面），本机变更后异步 `POST /api/client/notify-rescan`（服务器清卡片库缓存、重扫自己的 AvPlayer/AvFiles，不合并客户端配置）；重命名解析 `POST /api/rename/resolve`、手动重命名 match/search、`/api/playrecent/reset`、`/api/playtab/refresh-cover` 仍由服务器提供（只按文件名/DB，不访问客户端文件）。本机文件夹配置用于全局去重、卡片库、补封面、番号播放索引等批量扫描；其他文件操作（清理、重命名、选择保留、最近播放、去重清理、单目录去重等）允许用户在页面自由选择任意本机文件夹，不做受管驱动器路径白名单限制（仅保留本机 token 鉴权）；`FileManager.GetDestRoot` 在非 Windows 未命中配置驱动器时取所选文件夹父目录（避免 `/Remove`、`/Renamed`）。本机索引方式 `builtin`（本机递归扫描）或 `everything`（Everything HTTP，结果按本机配置过滤）。所有请求要求本机 token（`X-Local-Token` 或 `localToken`），CORS 放开以便远端门户调用；Web 门户/普通浏览器始终走服务器配置与文件。
 - **AV 文件索引**：`AvFileSyncService`（启动时 + 每 2h）并行跑 Everything 扫描（G–P 指定目录，严格查询）和 115 扫描（网盘根 `av` 目录递归）。结果写入 Redis 无 TTL：`avfiles:entries:everything`、`avfiles:entries:115`、`avfiles:byCode`、`avfiles:meta`。空结果/服务不可用保护旧数据；临时 key + Lua 原子切换；无变化不写。手动触发：`POST /api/avfiles/sync?source=all|everything|115`；查状态 `GET /api/avfiles/status`。
 - **爬虫任务**：`CrawlBackgroundService` 按 `Crawler:CrawlHours`（默认 `[6,18]`，北京时间）每天两次抓取 JavLibrary + JavBus；启动/重启不立即抓取；爬虫任务**只读 Redis** 判断本地/115 是否存在（`/api/d115/exists` 只查 Redis 索引），不触发文件同步。JavLibrary / JavBus 按来源分别配置 3 级优先级（`Crawler.JavLibrarySteps` / `Crawler.JavBusSteps`：`direct` / `flaresolverr` / `fail`，遇 `fail` 立即停止）；`Crawler.FlareSolverrUrl` 为可选 FlareSolverr 组件地址；`FlareSolverrClient` 使用持久 session。磁力站点固定 `sukebei.nyaa.si`。
 - **报表**：`/api/report/library`（本地索引）与 `/api/report/115`（115 索引）只读 Redis + DB 元数据聚合，不扫描文件。
@@ -66,7 +67,7 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 - **DB 恢复/首次向导**：`DbRestoreService` 流式执行 `backup.sql`（COPY 文本导入，事务内完成，空表 setval 兼容）；CLI `HomeAvServerHeadless --db-restore <zip> [--replace] [--config-dir dir]`；HTTP `GET /api/setup/status`、`POST /api/setup/restore`（multipart 上传或 JSON path，后台 op）；门户 `/setup`「初始化向导」；启动器通过 `HOMEAV_CONFIG_DIR` 让引擎读取 `<dataDir>/config/appsettings.json`。
 - **115（只读）**：登录态来自 Redis（Chrome 扩展 `extensions/115-session-uploader` 上传或手动保存）；只提供网盘浏览/搜索/离线任务列表/下载直链；添加离线任务相关端点已移除。
 - **配置中心**：门户 `/config`（`ConfigPage.tsx`）按区域读写 `/api/config`（`RuntimeConfigSnapshot`：统一应用端口/鉴权、驱动器与约定文件夹、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等）与 `/api/drives-config`（驱动器与文件夹：`+`/`-` 增删驱动器，每盘自动读取全部约定俗成文件夹 `DriveConfigStore.ConventionalFolders()`，不校验子文件夹存在）；桌面 WebView 壳内额外显示「桌面应用」区（server/client 模式、外部地址、关闭行为、启停本机服务），经 `window.homeAvNative` → `launcher.json`/`desktop.json`。
-- **双端一致性**：`HomeAvServer/AvPlayer/*.cs` 通过 csproj 源码链接编进 WinForms 与 Headless，改后必须两端同行为。
+- **双端一致性**：`HomeAvServer/AvPlayer/*.cs` 通过 csproj 源码链接编进 WinForms 与 Headless，改后必须两端同行为（含 `ClientBridgeApi.cs`、`CoverSyncRunner.cs` 的客户端注入钩子）。
 
 ## 6. 端口速查
 

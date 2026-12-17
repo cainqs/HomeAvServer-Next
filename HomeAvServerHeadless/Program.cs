@@ -15,6 +15,12 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        // 桌面客户端本机文件服务模式：只读写/扫描客户端本机文件，独立配置，不启动数据库/Redis/门户
+        if (args.Any(a => string.Equals(a, "--client-files", StringComparison.OrdinalIgnoreCase)))
+        {
+            return await ClientFilesHost.RunAsync(args);
+        }
+
         // 定时备份模式（launchd 每周日 21:00 调用）：不启动任何服务，导出全库后退出
         if (args.Any(a => string.Equals(a, "--db-backup", StringComparison.OrdinalIgnoreCase)))
         {

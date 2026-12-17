@@ -52,7 +52,7 @@ namespace Managers
 
                 if (files != null && files.Any())
                 {
-                    var removeFolder = Path.Combine(GetDestRoot(folder), FolderSetting.RemoveFolder) + Path.DirectorySeparatorChar;
+                    var removeFolder = Path.Combine(GetDestRoot(folder, false), FolderSetting.RemoveFolder) + Path.DirectorySeparatorChar;
 
                     if (!Directory.Exists(removeFolder))
                     {
@@ -94,7 +94,7 @@ namespace Managers
             int total = 0;
             int current = 0;
 
-            var moveFolder = Path.Combine(GetDestRoot(folder), FolderSetting.RenamedFolder) + Path.DirectorySeparatorChar;
+            var moveFolder = Path.Combine(GetDestRoot(folder, false), FolderSetting.RenamedFolder) + Path.DirectorySeparatorChar;
 
             folder = folder.EndsWith(Path.DirectorySeparatorChar) ? folder : folder + Path.DirectorySeparatorChar;
             moveFolder = moveFolder.EndsWith(Path.DirectorySeparatorChar) ? moveFolder : moveFolder + Path.DirectorySeparatorChar;
@@ -640,27 +640,68 @@ namespace Managers
                 : new List<string>();
         }
 
-        // 目标根：Windows 用盘符根；非 Windows 下若 folder 属于某个配置根则返回该根，否则退回路径根。
-        private static string GetDestRoot(string folder)
+        // 目标根：Windows 用盘符根；非 Windows 下若路径属于某个配置根则返回该根，
+        // 否则使用「所选文件夹的父目录」（传入文件路径时取所在文件夹的父目录），
+        // 避免自由选择的目录回退到文件系统根 / 导致 /Remove、/Renamed 之类不可写位置。
+        private static string GetDestRoot(string folder, bool isFile)
         {
-            if (!OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
             {
-                var full = Path.GetFullPath(folder);
-                if (ManagementSetting.ManagedDrives != null)
+                return Path.GetPathRoot(folder);
+            }
+
+            var full = Path.GetFullPath(folder);
+            if (ManagementSetting.ManagedDrives != null)
+            {
+                foreach (var root in ManagementSetting.ManagedDrives)
                 {
-                    foreach (var root in ManagementSetting.ManagedDrives)
+                    if (string.IsNullOrWhiteSpace(root)) continue;
+                    var r = root.EndsWith(Path.DirectorySeparatorChar) || root.EndsWith(Path.AltDirectorySeparatorChar)
+                        ? root
+                        : root + Path.DirectorySeparatorChar;
+                    if (full.StartsWith(r, StringComparison.OrdinalIgnoreCase))
                     {
-                        var r = root.EndsWith(Path.DirectorySeparatorChar) || root.EndsWith(Path.AltDirectorySeparatorChar)
-                            ? root
-                            : root + Path.DirectorySeparatorChar;
-                        if (full.StartsWith(r, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return root;
-                        }
+                        return root;
                     }
                 }
             }
-            return Path.GetPathRoot(folder);
+
+            return ResolveFreeDestRoot(full, isFile);
+        }
+
+        private static string ResolveFreeDestRoot(string fullPath, bool isFile)
+        {
+            // 未配置受管驱动器时：目录路径用自身、文件路径用所在目录，再取上一级作为整理根。
+            var baseDir = isFile
+                ? (Path.GetDirectoryName(fullPath) ?? fullPath)
+                : fullPath;
+            baseDir = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (baseDir.Length == 0) return fullPath;
+
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string parent;
+            try
+            {
+                parent = Path.GetDirectoryName(baseDir);
+            }
+            catch
+            {
+                return baseDir;
+            }
+            if (string.IsNullOrWhiteSpace(parent)) return baseDir;
+
+            var parentFull = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var filesystemRoot = Path.GetPathRoot(baseDir) ?? "";
+            var rootNorm = filesystemRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // 父目录是文件系统根或 /Volumes 顶层（通常无写权限）时，退回所选目录自身。
+            if (parentFull.Length == 0
+                || string.Equals(parentFull, filesystemRoot, comparison)
+                || (rootNorm.Length > 0 && string.Equals(parentFull, rootNorm, comparison))
+                || string.Equals(parentFull, "/Volumes", comparison))
+            {
+                return baseDir;
+            }
+            return parentFull;
         }
 
         public static async Task<Dictionary<string, List<MyFileInfoWin>>> GetDuplicatedFilesForMerge(string folder, IProgress<(int total, int current)> progress = null)
@@ -898,7 +939,7 @@ namespace Managers
         /// <summary>根据 location 解析手动重命名的目标目录（盘符根 + 分类目录），不存在则创建。location 与 API 的字符串一致。</summary>
         public static string CreateRenameTargetFolder(string sourceFile, string location = null)
         {
-            var root = Path.GetPathRoot(sourceFile) ?? "";
+            var root = GetDestRoot(sourceFile, true) ?? "";
             var folderName = location switch
             {
                 "Notfound" => FolderSetting.NotFound,
@@ -976,7 +1017,7 @@ namespace Managers
                         {
                             sb.AppendLine(string.Format("file '{0}'", f));
 
-                            var path = Path.Combine(GetDestRoot(f), FolderSetting.NeedToMerge);
+                            var path = Path.Combine(GetDestRoot(f, true), FolderSetting.NeedToMerge);
 
                             if (!Directory.Exists(path))
                             {

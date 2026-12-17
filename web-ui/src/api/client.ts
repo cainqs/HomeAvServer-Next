@@ -1,3 +1,5 @@
+import { getLocalServiceInfo, getLocalServiceState, isLocalFileApi } from '../lib/localService'
+
 async function parseError(res: Response): Promise<never> {
   let message = `HTTP ${res.status}`
   try {
@@ -34,12 +36,58 @@ function promptForToken(): string | null {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
+
+  // 桌面客户端 client 模式：文件相关 API 优先路由到本机文件服务（本机读写/扫描），
+  // 同时把服务器访问令牌一并带上，供本机服务向服务器取 DB 元数据。
+  const localRoute = isLocalFileApi(path)
+  const local = localRoute ? await getLocalServiceInfo() : null
+  if (localRoute && !local) {
+    const { mode, error } = getLocalServiceState()
+    if (mode === 'client') {
+      // 客户端模式下文件操作必须在本机执行：本机文件服务不可用时明确报错，绝不回退到服务器文件 API
+      throw new Error(`本机文件服务未就绪${error ? `：${error}` : ''}`)
+    }
+  }
+  if (local) {
+    const buildLocalHeaders = (info: { url: string; token: string }): HeadersInit => {
+      const token = storedToken()
+      return {
+        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(token ? { 'X-Auth-Token': token } : {}),
+        'X-Local-Token': info.token,
+        ...((init?.headers as Record<string, string>) ?? {}),
+      }
+    }
+    let res: Response
+    try {
+      res = await fetch(`${local.url}${path}`, { ...init, headers: buildLocalHeaders(local) })
+    } catch (e) {
+      // 本机服务可能已重启（端口/token 变化）：刷新一次信息后重试
+      const refreshed = await getLocalServiceInfo(true)
+      if (!refreshed) {
+        const { error } = getLocalServiceState()
+        throw new Error(`本机文件服务未就绪：${error || (e as Error).message}`)
+      }
+      res = await fetch(`${refreshed.url}${path}`, { ...init, headers: buildLocalHeaders(refreshed) })
+    }
+    if (res.status === 401) {
+      // 本机服务重启后 token 可能变化：刷新一次本机服务信息再重试
+      const refreshed = await getLocalServiceInfo(true)
+      if (refreshed) {
+        res = await fetch(`${refreshed.url}${path}`, { ...init, headers: buildLocalHeaders(refreshed) })
+      }
+    }
+    if (!res.ok) await parseError(res)
+    if (res.status === 204) return undefined as T
+    return (await res.json()) as T
+  }
+
   // 合并 headers：Token 优先级最高，保证 401 重试时带上新令牌
   const buildHeaders = (extraToken?: string): HeadersInit => {
     const token = extraToken ?? storedToken()
     // multipart（FormData）时不要强制 Content-Type: application/json —— 边界由浏览器生成；
     // 否则上传接口会因为强行序列化而失败。
-    const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
     return {
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
       ...(token ? { 'X-Auth-Token': token } : {}),
