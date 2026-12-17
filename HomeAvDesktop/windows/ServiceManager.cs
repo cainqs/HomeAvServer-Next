@@ -30,7 +30,7 @@ public sealed class ServiceManager : IDisposable
         return File.Exists(path);
     }
 
-    private static string? FindOnPath(string name)
+    private static string FindOnPath(string name)
     {
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var dir in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
@@ -46,7 +46,7 @@ public sealed class ServiceManager : IDisposable
         return null;
     }
 
-    private static string? ResolveDotnet()
+    private static string ResolveDotnet()
     {
         var env = Environment.GetEnvironmentVariable("HOMEAV_DOTNET");
         if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return env;
@@ -116,7 +116,7 @@ public sealed class ServiceManager : IDisposable
         catch { }
     }
 
-    private void AppendLog(string tag, string? line)
+    private void AppendLog(string tag, string line)
     {
         if (line == null || _logWriter == null) return;
         try { lock (_logWriter) _logWriter.WriteLine($"[{DateTime.Now:HH:mm:ss}] [{tag}] {line}"); } catch { }

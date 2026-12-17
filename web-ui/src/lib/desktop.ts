@@ -45,6 +45,10 @@ export interface HomeAvNative {
   openLogs: () => Promise<string>
   reload: () => Promise<boolean>
   showWindow: () => Promise<boolean>
+  prepareExtension: () => Promise<{ ok: boolean; path?: string; error?: string }>
+  openChromeExtensions: () => Promise<{ ok: boolean; browser?: string; error?: string }>
+  deleteFiles: (paths: string[]) => Promise<{ ok: boolean; deleted?: number; failed?: string[] }>
+  openLocalPlaylist: (paths: string[]) => Promise<{ ok: boolean; error?: string }>
 }
 
 export function getDesktopNative(): HomeAvNative | null {

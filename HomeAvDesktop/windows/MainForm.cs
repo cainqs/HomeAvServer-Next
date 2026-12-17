@@ -1,6 +1,7 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -19,7 +20,6 @@ public sealed class MainForm : Form
     private string _bridgeScript = "";
     private string _lastServiceError = "";
     private bool _exiting;
-    private bool _didInitialLoad;
     private bool _trayHintShown;
     private bool _initialized;
     private CoreWebView2Environment _webViewEnv;
@@ -204,7 +204,6 @@ public sealed class MainForm : Form
             _lastServiceError = err;
         });
 
-        _didInitialLoad = true;
         if (_store.Read().Desktop.StartMinimized) HideToTray();
         LoadTargetUrl();
     }
@@ -249,6 +248,18 @@ public sealed class MainForm : Form
                     }
                 }
             }
+        };
+        core.DownloadStarting += (_, ev) =>
+        {
+            try
+            {
+                var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                Directory.CreateDirectory(downloads);
+                var name = Path.GetFileName(ev.ResultFilePath);
+                if (string.IsNullOrWhiteSpace(name)) name = "download";
+                ev.ResultFilePath = UniquePath(Path.Combine(downloads, name));
+            }
+            catch { }
         };
     }
 
@@ -773,9 +784,234 @@ public sealed class MainForm : Form
                 Reply(id, true, JsonValue.Create(true));
                 break;
 
+            case "prepareExtension":
+                Task.Run(() => PrepareExtension(id));
+                break;
+
+            case "openChromeExtensions":
+                Task.Run(() => OpenChromeExtensions(id));
+                break;
+
+            case "deleteFiles":
+                Task.Run(() =>
+                {
+                    var paths = ParamStringArray(p, "paths");
+                    if (paths.Count == 0) { Reply(id, false, error: "paths is required"); return; }
+                    int deleted = 0;
+                    var failed = new List<string>();
+                    foreach (var path in paths)
+                    {
+                        try
+                        {
+                            if (!IsSafeLocalPath(path)) { failed.Add($"{path}: 不在本机固定盘内"); continue; }
+                            if (File.Exists(path)) { File.Delete(path); deleted++; }
+                        }
+                        catch (Exception ex) { failed.Add($"{path}: {ex.Message}"); }
+                    }
+                    var failedNode = new JsonArray();
+                    foreach (var f in failed) failedNode.Add(f);
+                    Reply(id, true, new JsonObject { ["ok"] = true, ["deleted"] = deleted, ["failed"] = failedNode });
+                });
+                break;
+
+            case "openLocalPlaylist":
+                Task.Run(() =>
+                {
+                    var paths = ParamStringArray(p, "paths");
+                    if (paths.Count == 0) { Reply(id, false, error: "paths is required"); return; }
+                    try
+                    {
+                        var safe = paths.Where(IsSafeLocalPath).ToList();
+                        if (safe.Count == 0) { Reply(id, false, error: "无有效本机路径（需在本机固定盘内）"); return; }
+                        var m3u = "#EXTM3U UTF8\n" + string.Join("\n", safe) + "\n";
+                        var file = Path.Combine(Path.GetTempPath(), $"homeav-playlist-{Guid.NewGuid():N}.m3u");
+                        File.WriteAllText(file, m3u, new UTF8Encoding(false));
+                        var ok = LaunchPotPlayer(file);
+                        Reply(id, true, new JsonObject { ["ok"] = ok });
+                    }
+                    catch (Exception ex) { Reply(id, false, error: ex.Message); }
+                });
+                break;
+
             default:
                 Reply(id, false, error: "未知的原生方法：" + method);
                 break;
         }
+    }
+
+    private void PrepareExtension(long id)
+    {
+        try
+        {
+            var cfg = _store.Read();
+            var origin = DesktopConfigStore.NormalizePortalUrl(cfg);
+            if (string.IsNullOrWhiteSpace(origin))
+            {
+                Reply(id, false, error: "未配置服务器地址");
+                return;
+            }
+            var zipUrl = origin.TrimEnd('/') + "/api/d115/extension/zip";
+            var target = Path.Combine(_store.DataDir, "115-extension", "115-session-uploader");
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.CreateDirectory(target);
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
+            using var resp = http.GetAsync(zipUrl).GetAwaiter().GetResult();
+            if (!resp.IsSuccessStatusCode)
+            {
+                Reply(id, false, error: $"下载扩展失败（HTTP {(int)resp.StatusCode}）");
+                return;
+            }
+            using var ms = new MemoryStream();
+            resp.Content.CopyToAsync(ms).GetAwaiter().GetResult();
+            ms.Position = 0;
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+            foreach (var entry in zip.Entries)
+            {
+                if (string.IsNullOrEmpty(entry.Name)) continue;
+                var full = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                var rel = full;
+                var sep = full.IndexOf(Path.DirectorySeparatorChar);
+                if (sep >= 0 && sep + 1 < full.Length) rel = full.Substring(sep + 1);
+                var dest = Path.Combine(target, rel);
+                var parent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                entry.ExtractToFile(dest, true);
+            }
+            Reply(id, true, new JsonObject { ["ok"] = true, ["path"] = target });
+        }
+        catch (Exception ex)
+        {
+            Reply(id, false, error: "准备扩展失败：" + ex.Message);
+        }
+    }
+
+    private void OpenChromeExtensions(long id)
+    {
+        try
+        {
+            var browser = ResolveChromiumBrowser();
+            if (browser == null)
+            {
+                Reply(id, false, error: "未找到 Chrome / Edge / Chromium，请先安装浏览器");
+                return;
+            }
+            var isEdge = Path.GetFileNameWithoutExtension(browser).Equals("msedge", StringComparison.OrdinalIgnoreCase);
+            var psi = new ProcessStartInfo { FileName = browser, UseShellExecute = false };
+            psi.ArgumentList.Add(isEdge ? "edge://extensions/" : "chrome://extensions/");
+            Process.Start(psi);
+            Reply(id, true, new JsonObject { ["ok"] = true, ["browser"] = browser });
+        }
+        catch (Exception ex)
+        {
+            Reply(id, false, error: "打开扩展页失败：" + ex.Message);
+        }
+    }
+
+    private static string ResolveChromiumBrowser()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pfx = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new[]
+        {
+            Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pfx, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pfx, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pf, "Chromium", "Application", "chrome.exe"),
+        };
+        foreach (var p in candidates)
+            if (File.Exists(p)) return p;
+        return null;
+    }
+
+    private static string UniquePath(string path)
+    {
+        if (!File.Exists(path)) return path;
+        var dir = Path.GetDirectoryName(path) ?? "";
+        var name = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (var i = 1; ; i++)
+        {
+            var candidate = Path.Combine(dir, $"{name} ({i}){ext}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+    }
+
+    private static List<string> ParamStringArray(JsonObject p, string key)
+    {
+        var result = new List<string>();
+        if (p.TryGetPropertyValue(key, out var node) && node is JsonArray arr)
+        {
+            foreach (var item in arr)
+            {
+                if (item is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s))
+                    result.Add(s);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>本机文件操作白名单：只允许本机固定盘（G: 等）下的路径，且排除 Windows/ProgramFiles 系统目录。
+    /// 桥注入到「远程 server 提供的页面」里，必须挡住被篡改的远端页面乱删本机文件。</summary>
+    private static bool IsSafeLocalPath(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrWhiteSpace(root)) return false;
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in DriveInfo.GetDrives())
+                if (d.DriveType == DriveType.Fixed) allowed.Add(d.Name);
+            if (!allowed.Contains(root)) return false;
+            var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(win) && full.StartsWith(win, StringComparison.OrdinalIgnoreCase)) return false;
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (!string.IsNullOrWhiteSpace(pf) && full.StartsWith(pf, StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static string ResolvePotPlayer()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pfx = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new[]
+        {
+            Path.Combine(pf, "Daum", "PotPlayer", "PotPlayerMini64.exe"),
+            Path.Combine(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
+            Path.Combine(pfx, "Daum", "PotPlayer", "PotPlayerMini.exe"),
+            Path.Combine(pfx, "DAUM", "PotPlayer", "PotPlayerMini.exe"),
+            Path.Combine(local, "Daum", "PotPlayer", "PotPlayerMini64.exe"),
+        };
+        foreach (var c in candidates)
+            if (File.Exists(c)) return c;
+        return null;
+    }
+
+    private static bool LaunchPotPlayer(string m3uPath)
+    {
+        var exe = ResolvePotPlayer();
+        if (exe != null)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo { FileName = exe, UseShellExecute = false };
+                psi.ArgumentList.Add(m3uPath);
+                Process.Start(psi);
+                return true;
+            }
+            catch { /* 落到兜底 */ }
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = m3uPath, UseShellExecute = true });
+            return true;
+        }
+        catch { return false; }
     }
 }

@@ -1981,7 +1981,8 @@ public class ManagementApi
                     mountPathExists = Directory.Exists(d.MountPath)
                 }).ToList(),
                 conventionalFolders = DriveConfigStore.ConventionalFolders(),
-                configFile = DriveConfigStore.ConfigFilePath
+                configFile = DriveConfigStore.ConfigFilePath,
+                mountRoot = ManagementSetting.MountRoot
             });
         });
 
