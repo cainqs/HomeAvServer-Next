@@ -1,5 +1,6 @@
 import { post } from '../../api/client'
 import { detectOs, playLocal, setMountRoot, toWindowsPath, windowsToLocalPath } from './playLocal'
+import { getDesktopNative } from '../../lib/desktop'
 
 export interface PlaylistTarget {
   /** 交给 playLocal 的 deep-link 目标：mac = 本地 .m3u 文件路径，win = HTTP .m3u URL。 */
@@ -37,9 +38,11 @@ export async function buildPlaylist(filePaths: string[]): Promise<PlaylistTarget
     // 顺带缓存服务器挂载根目录，供剪贴板/兜底反解用。
     setMountRoot(res.mountRoot)
     if (os === 'win') {
+      // 客户端本机文件服务：返回本机临时 .m3u 文件路径，PotPlayer 直接打开本地文件播放本地路径
+      if (res.playlistPath) return { link: res.playlistPath, count: payload.length }
       if (!res.playlistId) return null
       if (res.playlistUrl) return { link: res.playlistUrl, count: payload.length }
-      // 直连 Management 端口（3200）拉 m3u：PotPlayer 对门户代理（chunked 大流）不认，Kestrel 直连才稳。
+      // 服务端场景：直连 Management 端口拉 m3u（PotPlayer 对门户代理不认，Kestrel 直连才稳）
       const base = res.m3uBaseUrl || location.origin
       return { link: `${base}/api/playtab/playlist/${res.playlistId}.m3u`, count: payload.length }
     }
@@ -48,6 +51,22 @@ export async function buildPlaylist(filePaths: string[]): Promise<PlaylistTarget
   } catch {
     return null
   }
+}
+
+/**
+ * 播放一组本地文件：Windows 桌面客户端直接用本机 PotPlayer 打开原始文件路径（不做 m3u/HTTP 中转，
+ * 与资源管理器双击打开一致）；其它情况回退生成播放列表。
+ */
+export async function playLocalList(filePaths: string[]): Promise<boolean> {
+  if (!filePaths || filePaths.length === 0) return false
+  const os = detectOs()
+  const native = getDesktopNative()
+  if (os === 'win' && native && typeof native.playLocalPaths === 'function' && filePaths.every((p) => !/^https?:\/\//i.test(p))) {
+    try { if (await native.playLocalPaths(filePaths)) return true } catch { /* fallback */ }
+  }
+  const target = await buildPlaylist(filePaths)
+  if (target) return playLocal(target.link)
+  return false
 }
 
 /**
@@ -65,6 +84,10 @@ export async function playSingleLocal(filePath: string): Promise<boolean> {
   if (!filePath) return false
   const os = detectOs()
   if (os === 'win') {
+    const native = getDesktopNative()
+    if (native && typeof native.playLocalPaths === 'function' && !/^https?:\/\//i.test(filePath)) {
+      try { if (await native.playLocalPaths([filePath])) return true } catch { /* fallback */ }
+    }
     const target = await buildPlaylist([filePath])
     if (target) return playLocal(target.link)
     // 兜底：Windows 原生路径（Everything 番号定位 O:\...）toWindowsPath 原样透传；服务器本地路径反解成盘符。

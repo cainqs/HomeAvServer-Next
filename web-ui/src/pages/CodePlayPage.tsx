@@ -6,9 +6,8 @@ import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Spinner } from '../components/ui/spinner'
 import { addFavoriteCodes } from '../lib/favorites'
-import { usePlayer } from '../components/player/PlayerProvider'
 import { getMountPrefix, localPlayFailMessage, setMountPrefix, setMountRoot } from '../components/player/playLocal'
-import { buildPlaylist, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
+import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { copyText } from '../lib/clipboard'
 
 interface Match {
@@ -17,7 +16,6 @@ interface Match {
 }
 
 export function CodePlayPage() {
-  const { playLocal } = usePlayer()
   const [input, setInput] = useState('')
   const [matches, setMatches] = useState<Match[]>([])
   const [notFound, setNotFound] = useState<string[]>([])
@@ -80,12 +78,9 @@ export function CodePlayPage() {
     const list = matches.map((m) => m.file)
     // 多选：走后端生成 .m3u，IINA/PotPlayer 精确按选中清单播放（不再把整个同目录塞进播放列表）。
     if (list.length > 1) {
-      const target = await buildPlaylist(list)
-      if (target) {
-        const ok = playLocal(target.link)
-        setMsg(ok
-          ? `已按选中顺序创建播放列表并打开（${target.count} 个）`
-          : localPlayFailMessage())
+      const ok = await playLocalList(list)
+      if (ok) {
+        setMsg(`已按选中顺序打开本地播放器（${list.length} 个）`)
         return
       }
     }

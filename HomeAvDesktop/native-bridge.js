@@ -75,6 +75,8 @@
     openLocalPlaylist: function (paths) { return send('openLocalPlaylist', { paths: paths }); },
     getLocalService: function () { return send('getLocalService', {}); },
     pickFolder: function (opts) { return send('pickFolder', opts || {}); },
-    minimizeWindow: function () { return send('minimizeWindow', {}); }
+    minimizeWindow: function () { return send('minimizeWindow', {}); },
+    playLocalPath: function (path) { return send('playLocalPath', { path: path }); },
+    playLocalPaths: function (paths) { return send('playLocalPaths', { paths: paths || [] }); }
   };
 })();
