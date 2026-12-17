@@ -68,26 +68,28 @@ public sealed class ClientServerClient
         }
     }
 
-    public async Task<(decimal removeFolderSizeGB, decimal playRecentSizeGB)> GetSettingsAsync(string? token)
+    public async Task<ServerSettingsResult> GetSettingsAsync(string? token)
     {
-        if (!HasServer) return (0.5m, 0.5m);
+        if (!HasServer) return new ServerSettingsResult { Ok = false };
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             using var req = BuildRequest(HttpMethod.Get, "/api/settings", null, token);
             using var resp = await _http.SendAsync(req, cts.Token);
-            if (!resp.IsSuccessStatusCode) return (0.5m, 0.5m);
+            if (!resp.IsSuccessStatusCode) return new ServerSettingsResult { Ok = false };
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
-            decimal remove = 0.5m, recent = 0.5m;
+            var result = new ServerSettingsResult { Ok = true };
             if (doc.RootElement.TryGetProperty("removeFolderSizeGB", out var r) && r.ValueKind == JsonValueKind.Number)
-                remove = r.GetDecimal();
+                result.RemoveFolderSizeGB = r.GetDecimal();
             if (doc.RootElement.TryGetProperty("playRecentSizeGB", out var p) && p.ValueKind == JsonValueKind.Number)
-                recent = p.GetDecimal();
-            return (remove, recent);
+                result.PlayRecentSizeGB = p.GetDecimal();
+            if (doc.RootElement.TryGetProperty("fileControlEnabled", out var f) && (f.ValueKind == JsonValueKind.True || f.ValueKind == JsonValueKind.False))
+                result.FileControlEnabled = f.GetBoolean();
+            return result;
         }
         catch
         {
-            return (0.5m, 0.5m);
+            return new ServerSettingsResult { Ok = false };
         }
     }
 
@@ -169,6 +171,14 @@ public sealed class ClientServerClient
             Console.WriteLine($"[client-files] notify rescan error: {ex.Message}");
         }
     }
+}
+
+public sealed class ServerSettingsResult
+{
+    public bool Ok { get; set; }
+    public decimal RemoveFolderSizeGB { get; set; } = 0.5m;
+    public decimal PlayRecentSizeGB { get; set; } = 0.5m;
+    public bool FileControlEnabled { get; set; }
 }
 
 public sealed class PlayTabMetadataResponse

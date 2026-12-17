@@ -1,10 +1,13 @@
 import { Fragment } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { cn } from '../lib/utils'
+import { useFileControlEnabled } from '../lib/fileControl'
 import { pages } from '../pages'
 
 /** 管理台布局：左侧 Sidebar + 右侧页面内容。 */
 export function ManageLayout() {
+  const fileControl = useFileControlEnabled()
+  const visiblePages = pages.filter((p) => fileControl || !p.requiresFileControl)
   return (
     <>
       <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-card)_70%,transparent)]">
@@ -15,7 +18,7 @@ export function ManageLayout() {
         </div>
         <div className="mx-5 mb-3 border-t border-[var(--border)]" />
         <nav className="flex-1 overflow-y-auto px-3 pb-4">
-          {pages.map((p) => (
+          {visiblePages.map((p) => (
             <Fragment key={p.path}>
               {p.dividerBefore && <div className="mx-2 my-3 border-t border-[var(--border)]" />}
               <NavLink

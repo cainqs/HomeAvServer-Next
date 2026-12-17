@@ -42,6 +42,8 @@ public static class ClientFileApi
     private static DateTime _settingsAt = DateTime.MinValue;
     private static decimal _removeFolderSizeGB = 0.5m;
     private static decimal _playRecentSizeGB = 0.5m;
+    private static bool _serverFileControlEnabled;
+    private static bool _serverFileControlKnown;
 
     private static int _rescanNotifyRunning;
 
@@ -77,6 +79,7 @@ public static class ClientFileApi
             {
                 indexMode = c.IndexMode,
                 everythingBaseUrl = c.EverythingBaseUrl,
+                fileControlEnabled = c.FileControlEnabled,
                 configFile = ClientFilesConfigStore.ConfigFile,
                 configDir = _opts.ConfigDir,
                 dataDir = _opts.DataDir,
@@ -92,7 +95,8 @@ public static class ClientFileApi
             var saved = ClientFilesConfigStore.Save(new ClientFilesConfig
             {
                 IndexMode = body.IndexMode ?? ClientFilesConfigStore.Current.IndexMode,
-                EverythingBaseUrl = body.EverythingBaseUrl ?? ClientFilesConfigStore.Current.EverythingBaseUrl
+                EverythingBaseUrl = body.EverythingBaseUrl ?? ClientFilesConfigStore.Current.EverythingBaseUrl,
+                FileControlEnabled = body.FileControlEnabled ?? ClientFilesConfigStore.Current.FileControlEnabled
             });
             InvalidateLocalCaches();
             return Results.Json(new
@@ -100,8 +104,9 @@ public static class ClientFileApi
                 ok = true,
                 indexMode = saved.IndexMode,
                 everythingBaseUrl = saved.EverythingBaseUrl,
+                fileControlEnabled = saved.FileControlEnabled,
                 configFile = ClientFilesConfigStore.ConfigFile,
-                message = "本机文件索引配置已保存"
+                message = "本机文件设置已保存"
             });
         });
 
@@ -177,14 +182,26 @@ public static class ClientFileApi
         app.MapGet("/api/settings", async (HttpContext ctx) =>
         {
             var token = TokenOf(ctx);
-            var (remove, recent) = await GetThresholdsAsync(token);
+            await RefreshSettingsAsync(token, force: true);
+            decimal remove, recent;
+            lock (_settingsLock)
+            {
+                remove = _removeFolderSizeGB;
+                recent = _playRecentSizeGB;
+            }
+            var clientEnabled = ClientFilesConfigStore.Current.FileControlEnabled;
+            var serverEnabled = EffectiveServerFileControlEnabled();
             return Results.Json(new
             {
                 removeFolderSizeGB = remove,
                 playRecentSizeGB = recent,
                 port = _opts.Port,
                 managedDrives = ManagementSetting.ManagedDrives,
-                local = true
+                local = true,
+                // 客户端文件控制只由本机客户端开关决定；服务器开关只影响服务器 Web 端。
+                fileControlEnabled = clientEnabled,
+                clientFileControlEnabled = clientEnabled,
+                serverFileControlEnabled = serverEnabled
             });
         });
 
@@ -196,6 +213,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<FileBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.File))
                 return ErrorResults.BadRequest("file is required");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             try
             {
                 if (File.Exists(body.File))
@@ -317,6 +336,8 @@ public static class ClientFileApi
             var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
             if (files.Count == 0 || string.IsNullOrWhiteSpace(body?.Dest))
                 return ErrorResults.BadRequest("files and dest are required");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             int moved = 0;
             var failed = new List<string>();
             foreach (var f in files)
@@ -343,6 +364,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PlayRecentDeleteBody>();
             var files = (body?.Files ?? new List<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
             if (files.Count == 0) return ErrorResults.BadRequest("No files");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             int deleted = 0;
             var failed = new List<string>();
             foreach (var f in files)
@@ -416,6 +439,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PathBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.Path))
                 return ErrorResults.BadRequest("Path is required");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             var token = TokenOf(ctx);
             var (removeSize, _) = await GetThresholdsAsync(token);
             var (_, response) = StartBackground("move", "", async op =>
@@ -441,6 +466,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PathBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.Path))
                 return ErrorResults.BadRequest("Path is required");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             var token = TokenOf(ctx);
             var (_, response) = StartBackground("rename", "", async op =>
             {
@@ -529,6 +556,8 @@ public static class ClientFileApi
                     ChangeName = f.ChangeName
                 })
                 .ToList();
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             var token = TokenOf(ctx);
             var (_, response) = StartBackground("duplicate-clean", "", op =>
             {
@@ -558,6 +587,8 @@ public static class ClientFileApi
                 .Where(g => !string.IsNullOrWhiteSpace(g.Code) && g.Files != null && g.Files.Count > 0)
                 .ToList();
             if (groups.Count == 0) return ErrorResults.BadRequest("No groups");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             try
             {
                 var data = groups.ToDictionary(
@@ -699,6 +730,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<FilesBody>();
             if (body == null || body.Files == null || body.Files.Count == 0)
                 return ErrorResults.BadRequest("No files");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             long deletedSize = 0;
             int deletedCount = 0;
             var failed = new List<string>();
@@ -759,6 +792,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<ManualRenameBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.MoveFile) || string.IsNullOrWhiteSpace(body.FinalName))
                 return ErrorResults.BadRequest("moveFile and finalName are required");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             try
             {
                 var (ok, message) = FileManager.ExecuteManualRename(body.MoveFile, body.FinalName, body.Location);
@@ -777,6 +812,8 @@ public static class ClientFileApi
             var body = await ctx.Request.ReadFromJsonAsync<PathBody>();
             if (body == null || string.IsNullOrWhiteSpace(body.Path))
                 return ErrorResults.BadRequest("Path is required");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
             var token = TokenOf(ctx);
             var (_, response) = StartBackground("fixcode", "", async op =>
             {
@@ -993,19 +1030,51 @@ public static class ClientFileApi
 
     private static async Task<(decimal RemoveFolderSizeGB, decimal PlayRecentSizeGB)> GetThresholdsAsync(string? token)
     {
+        await RefreshSettingsAsync(token, force: false);
         lock (_settingsLock)
         {
-            if ((DateTime.UtcNow - _settingsAt).TotalSeconds < 15)
-                return (_removeFolderSizeGB, _playRecentSizeGB);
+            return (_removeFolderSizeGB, _playRecentSizeGB);
         }
-        var (remove, recent) = await _server.GetSettingsAsync(token);
+    }
+
+    private static async Task RefreshSettingsAsync(string? token, bool force)
+    {
         lock (_settingsLock)
         {
-            _removeFolderSizeGB = remove;
-            _playRecentSizeGB = recent;
+            if (!force && (DateTime.UtcNow - _settingsAt).TotalSeconds < 15)
+                return;
+        }
+        if (!_server.HasServer) return;
+        var result = await _server.GetSettingsAsync(token);
+        lock (_settingsLock)
+        {
+            if (result.Ok)
+            {
+                _removeFolderSizeGB = result.RemoveFolderSizeGB;
+                _playRecentSizeGB = result.PlayRecentSizeGB;
+                _serverFileControlEnabled = result.FileControlEnabled;
+                _serverFileControlKnown = true;
+            }
             _settingsAt = DateTime.UtcNow;
         }
-        return (remove, recent);
+    }
+
+    private static bool EffectiveServerFileControlEnabled()
+    {
+        if (!_server.HasServer) return true;
+        return _serverFileControlKnown && _serverFileControlEnabled;
+    }
+
+    /// <summary>
+    /// 客户端文件控制开关守卫：仅由本机客户端开关决定（默认开启，独立于服务器开关），
+    /// 拒绝本机修改文件类操作（清理/重命名/保留/去重/删除/移动等）。
+    /// 服务器端文件控制开关只影响服务器 Web 端，不影响桌面客户端。
+    /// </summary>
+    private static Task<IResult?> GuardFileControlAsync(HttpContext ctx)
+    {
+        if (!ClientFilesConfigStore.Current.FileControlEnabled)
+            return Task.FromResult<IResult?>(ErrorResults.Forbidden("本机客户端已关闭文件控制功能：请在配置中心开启后再使用清理、重命名、保留、去重等修改文件操作"));
+        return Task.FromResult<IResult?>(null);
     }
 
     private static bool SafeHasChildren(string dir)
@@ -1223,6 +1292,7 @@ public static class ClientFileApi
     {
         public string? IndexMode { get; set; }
         public string? EverythingBaseUrl { get; set; }
+        public bool? FileControlEnabled { get; set; }
     }
 
     private sealed class LocalDriveConfigUpdate

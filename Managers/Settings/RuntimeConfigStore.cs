@@ -24,6 +24,8 @@ public sealed class RuntimeConfigSnapshot
     public PortsSection Ports { get; set; }
     public IgnoreSection Ignore { get; set; }
     public WolSection Wol { get; set; }
+    /// <summary>文件控制功能开关（清理/重命名/保留/去重等修改文件操作）。缺失时默认关闭。</summary>
+    public FileControlSection FileControl { get; set; } = new();
 
     public sealed class CrawlerSection
     {
@@ -82,6 +84,12 @@ public sealed class RuntimeConfigSnapshot
     {
         public string Broadcast { get; set; } = "";
         public int Port { get; set; } = 30000;
+    }
+
+    public sealed class FileControlSection
+    {
+        /// <summary>服务器默认关闭；关闭后所带 Web 端与连接的客户端均不提供修改文件功能。</summary>
+        public bool Enabled { get; set; } = false;
     }
 
 
@@ -228,7 +236,8 @@ public static class RuntimeConfigStore
                 D115 = D115Setting.Port
             },
             Ignore = new() { Prefixes = new List<string>(SearchSetting.IgnoreFileName ?? new()) },
-            Wol = new() { Broadcast = CrawlerSetting.WolBroadcast ?? "", Port = ManagementSetting.WakeOnLanPort }
+            Wol = new() { Broadcast = CrawlerSetting.WolBroadcast ?? "", Port = ManagementSetting.WakeOnLanPort },
+            FileControl = new() { Enabled = ManagementSetting.FileControlEnabled }
         };
     }
 
@@ -375,6 +384,10 @@ public static class RuntimeConfigStore
             CrawlerSetting.WolBroadcast = c.Wol.Broadcast ?? "";
             if (c.Wol.Port > 0) ManagementSetting.WakeOnLanPort = c.Wol.Port;
         }
+
+        // 文件控制功能开关（缺失段时保持默认关闭）
+        if (c.FileControl != null)
+            ManagementSetting.FileControlEnabled = c.FileControl.Enabled;
     }
 
     private static string BuildRedis(string host, string pwd)

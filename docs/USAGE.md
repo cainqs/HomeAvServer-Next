@@ -32,6 +32,7 @@ HomeAvServer 是自托管的本地 AV 资料库系统，数据只保存在你自
 - **文件操作全部本机执行**：浏览目录、卡片库扫描、播放列表/本地流、缩略图、删除、重命名、去重、清理文件夹、选择保留、最近播放列表、番号查找、补封面、字幕生成等由桌面壳自动拉起的本机文件服务（Headless `--client-files`，仅监听 `127.0.0.1`）完成，不调用服务器文件 API。例：Windows 客户端配置 G–P 盘，服务器只配置 G 盘 → Web/服务器只能看到 G，客户端能看到 G–P 的所有文件。
 - **非文件信息仍来自服务器**：数据库元数据（标题/封面/演员/类型/番号解析）、播放次数、收藏、爬虫任务、Redis 统计、Bark、115 等仍请求服务器；本机扫描出文件后把番号发给服务器换元数据（`/api/client/metadata/*`）。
 - **索引方式可选**：配置中心「本机文件索引（客户端）」可选「内置本机文件扫描」（跨平台）或「Everything HTTP」（Windows 可选，填本机 Everything HTTP 地址）；结果只保留本机驱动器/约定文件夹内的文件。配置保存在 `<dataDir>/client-config/client-files.json`。
+- **文件控制开关**：配置中心「文件控制功能（服务器）」控制是否在**服务器 Web 端**提供修改/移动/删除现有文件的功能（清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等）；服务器默认关闭，开启后服务器 Web 端才展示这些功能。关闭服务器开关**只影响 Web 端**，不影响已连接的桌面客户端。客户端另有「在本机客户端提供文件控制功能」开关（配置保存在 `<dataDir>/client-config/client-files.json` 的 `fileControlEnabled`，默认开启），客户端由该本机开关独立控制。关闭时对应端修改接口返回 403；补封面、番号播放、卡片库加载、字幕生成等文件读取/处理类功能不受影响。
 - **通知服务器刷新索引**：客户端本机文件变更后异步调用服务器 `POST /api/client/notify-rescan`，服务器只刷新自己的索引（清卡片库缓存、重扫自己配置的盘/Everything），不接收客户端驱动器配置。
 - **安全**：本机文件服务仅监听 `127.0.0.1`，所有请求要求桌面壳生成的随机本机令牌（`X-Local-Token` 头或 `localToken` 查询参数）；令牌只写入用户数据目录的 `client-files-runtime.json`，不写入仓库/日志。
 
@@ -138,6 +139,11 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - 每个驱动器读取下方全部约定文件夹，不需要逐个配置子文件夹是否存在；约定文件夹以胶囊形式增删（+ 添加，右上角 × 移除，立即保存）。
 - 默认约定文件夹：`Keep / Fin / Renamed / RemoveFolder / NeedToMerge / OkToUpload / NotFound / Temp / VR / US / Uncensored / Download`。
 
+### 文件控制功能
+- **开关**：配置中心「文件控制功能（服务器）」复选框（保存到 `runtime-config.json` 的 `fileControl.enabled`），**默认关闭**，只控制服务器 Web 端；桌面客户端另有本机开关（`client-files.json` 的 `fileControlEnabled`），**默认开启**，独立控制客户端，不受服务器开关影响。
+- **关闭时隐藏/禁用**：清理文件夹、批量重命名、手动重命名、去重、选择保留的侧边栏入口与页面不展示；播放卡片库和最近播放中的删除按钮隐藏；对应修改文件接口返回 403（服务器与客户端本机服务都校验）。
+- **不受影响**：补封面、番号播放/本机索引、卡片库加载与播放、缩略图、字幕生成、目录浏览、扫描/列表等读取或处理类功能。
+
 ### 抓取与爬虫
 - **FlareSolverr 组件地址**：例如 `http://127.0.0.1:9099/v1` 或局域网 Docker 实例；留空表示未配置组件。
 - **JavLibrary / JavBus 抓取优先级**：每个来源 3 个下拉，对应优先级 1 → 2 → 3，每个下拉可选：
@@ -171,7 +177,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 ## 5. 门户页面功能速览
 
-侧边栏顺序：
+侧边栏顺序（清理文件夹、批量重命名、手动重命名、去重、选择保留仅在文件控制功能开启时显示）：
 
 1. **仪表盘**：Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；连接数；115 会话；文件搜索等。
 2. **清理文件夹**：统计/移动 `RemoveFolder` 中的视频（≥ 阈值，默认 0.5GB）。

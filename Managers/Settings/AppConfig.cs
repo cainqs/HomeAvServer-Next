@@ -195,6 +195,9 @@ public static class AppConfig
         var playRecentSize = _configuration["Management:PlayRecentSizeGB"];
         if (!string.IsNullOrEmpty(playRecentSize) && decimal.TryParse(playRecentSize, out var prs)) ManagementSetting.PlayRecentSizeGB = prs;
 
+        var fileControl = _configuration["Management:FileControlEnabled"];
+        if (!string.IsNullOrEmpty(fileControl) && bool.TryParse(fileControl, out var fce)) ManagementSetting.FileControlEnabled = fce;
+
         var wolPort = _configuration["Management:WakeOnLanPort"];
         if (!string.IsNullOrEmpty(wolPort) && int.TryParse(wolPort, out var wp)) ManagementSetting.WakeOnLanPort = wp;
 

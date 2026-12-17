@@ -9,6 +9,7 @@ import { Textarea } from '../components/ui/textarea'
 import { PasswordInput } from '../components/ui/password-input'
 import { FolderPicker } from '../components/FolderPicker'
 import { getDesktopNative, type DesktopConfig, type DesktopConfigUpdate, type HomeAvNative } from '../lib/desktop'
+import { refreshFileControlEnabled } from '../lib/fileControl'
 
 interface CrawlerConfig {
   fetchMode?: string
@@ -40,6 +41,7 @@ interface ConfigSnapshot {
   ports: { avPlayer: number; management: number; portal: number; jellyfin: number; d115: number }
   ignore: { prefixes: string[] }
   wol: { broadcast: string; port: number }
+  fileControl?: { enabled: boolean }
 }
 
 interface DriveRow {
@@ -56,6 +58,7 @@ interface DrivesConfigResponse {
 interface LocalFilesConfig {
   indexMode: string
   everythingBaseUrl: string
+  fileControlEnabled?: boolean
   configFile?: string
   configDir?: string
   dataDir?: string
@@ -189,6 +192,7 @@ export function ConfigPage() {
     setError('')
     try {
       const snap = await get<ConfigSnapshot>('/api/config')
+      snap.fileControl = { enabled: snap.fileControl?.enabled === true }
       setCfg(snap)
       const keys = snap.bark?.keys ?? {}
       setBarkKeyRows(Object.entries(keys).map(([name, value]) => ({ name, value })))
@@ -215,7 +219,7 @@ export function ConfigPage() {
           const info = await native.getLocalService().catch(() => null)
           if (info?.ok) {
             const lc = await get<LocalFilesConfig>('/api/client-files/config').catch(() => null)
-            if (lc) setLocalFiles(lc)
+            if (lc) setLocalFiles({ ...lc, fileControlEnabled: lc.fileControlEnabled !== false })
           }
         } catch (e) {
           setDesktopError((e as Error).message)
@@ -352,6 +356,7 @@ export function ConfigPage() {
           targetFolders: evFoldersText.split(',').map((s) => s.trim()).filter(Boolean),
         },
         ignore: { prefixes: lines(ignoreText) },
+        fileControl: { enabled: cfg.fileControl?.enabled === true },
         schedule: {
           ...cfg.schedule,
           crawlHours: hoursText
@@ -362,7 +367,9 @@ export function ConfigPage() {
       }
       await put('/api/config', payload)
       await saveDrives(false)
+      if (localFiles) await saveLocalFiles()
       setCfg(payload)
+      void refreshFileControlEnabled(true)
       setNotice('已保存（含驱动器列表）。端口 / 监听地址等改动需要重启服务后生效；其余配置多数热生效。')
       const dr = await get<DrivesConfigResponse>('/api/drives-config').catch(() => null)
       if (dr) {
@@ -390,9 +397,13 @@ export function ConfigPage() {
     setLocalFilesError('')
     setLocalFilesMsg('')
     try {
-      const res = await put<{ ok?: boolean; indexMode?: string; everythingBaseUrl?: string; configFile?: string; message?: string }>(
+      const res = await put<{ ok?: boolean; indexMode?: string; everythingBaseUrl?: string; fileControlEnabled?: boolean; configFile?: string; message?: string }>(
         '/api/client-files/config',
-        { indexMode: localFiles.indexMode, everythingBaseUrl: localFiles.everythingBaseUrl },
+        {
+          indexMode: localFiles.indexMode,
+          everythingBaseUrl: localFiles.everythingBaseUrl,
+          fileControlEnabled: localFiles.fileControlEnabled !== false,
+        },
       )
       setLocalFiles((prev) =>
         prev
@@ -400,11 +411,13 @@ export function ConfigPage() {
               ...prev,
               indexMode: res.indexMode ?? prev.indexMode,
               everythingBaseUrl: res.everythingBaseUrl ?? prev.everythingBaseUrl,
+              fileControlEnabled: res.fileControlEnabled ?? prev.fileControlEnabled,
               configFile: res.configFile ?? prev.configFile,
             }
           : prev,
       )
-      setLocalFilesMsg(res.message || '已保存本机文件索引配置')
+      void refreshFileControlEnabled(true)
+      setLocalFilesMsg(res.message || '已保存本机文件设置')
     } catch (e) {
       setLocalFilesError((e as Error).message)
     } finally {
@@ -746,16 +759,55 @@ export function ConfigPage() {
         </CardContent>
       </Card>
 
-      {/* 客户端本机文件索引 */}
+      {/* 文件控制功能（服务器） */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>文件控制功能{localFiles ? '（服务器）' : ''}</CardTitle>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            控制是否在服务器 Web 端提供会修改/移动/删除现有文件的功能：清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等。
+            服务器默认关闭；关闭后只影响服务器 Web 端，不影响已连接的桌面客户端（客户端由自己的本机开关控制）。补封面、番号播放等文件读取类功能不受影响。
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <CheckField
+            label="提供文件控制功能（清理、重命名、保留、去重等修改文件操作）"
+            checked={cfg.fileControl?.enabled === true}
+            onChange={(v) => {
+              setCfg((prev) => (prev ? { ...prev, fileControl: { enabled: v } } : prev))
+              setNotice('')
+              setError('')
+            }}
+          />
+          {localFiles && cfg.fileControl?.enabled === true && localFiles.fileControlEnabled === false && (
+            <p className="text-xs text-[var(--warn,#f59e0b)]">服务器已开启文件控制，但本机客户端开关已关闭，本机客户端仍不会展示这些功能。</p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 客户端本机文件索引/设置 */}
       {localFiles && (
         <Card className="mt-6">
           <CardHeader>
-            <CardTitle>本机文件索引（客户端）</CardTitle>
+            <CardTitle>本机文件设置（客户端）</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
               客户端可选择「内置本机扫描」或「Everything HTTP」作为本机文件索引（用于番号播放等本机查找）；索引只覆盖上方本机配置的驱动器与约定文件夹，不会同步到服务器。
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="space-y-1 rounded-lg border border-[var(--border)] p-3">
+              <CheckField
+                label="在本机客户端提供文件控制功能（清理、重命名、保留、去重等修改文件操作）"
+                checked={localFiles.fileControlEnabled !== false}
+                onChange={(v) => {
+                  setLocalFiles((prev) => (prev ? { ...prev, fileControlEnabled: v } : prev))
+                  setLocalFilesMsg('')
+                  setLocalFilesError('')
+                }}
+              />
+              <p className="text-xs text-[var(--text-muted)]">
+                客户端默认开启，独立于服务器开关；本机开关关闭时客户端不展示这些功能。服务器文件控制开关只影响服务器 Web 端，不影响桌面客户端。补封面、番号播放等文件读取类功能不受影响。
+              </p>
+            </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field
                 label="本机索引方式"
@@ -788,7 +840,7 @@ export function ConfigPage() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" onClick={() => void saveLocalFiles()} disabled={localFilesSaving}>
-                {localFilesSaving ? '保存中…' : '保存本机索引设置'}
+                {localFilesSaving ? '保存中…' : '保存本机文件设置'}
               </Button>
               {localFiles.configFile && (
                 <span className="break-all text-xs text-[var(--text-muted)]">
