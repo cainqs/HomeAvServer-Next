@@ -842,6 +842,30 @@ public sealed class MainForm : Form
                 });
                 break;
 
+            case "pickFolder":
+            {
+                var title = ParamString(p, "title") ?? "选择文件夹";
+                var initial = ParamString(p, "initialPath") ?? "";
+                Ui(() =>
+                {
+                    using var dlg = new FolderBrowserDialog
+                    {
+                        Description = string.IsNullOrWhiteSpace(title) ? "选择文件夹" : title,
+                        UseDescriptionForTitle = true,
+                        ShowNewFolderButton = false,
+                        SelectedPath = !string.IsNullOrWhiteSpace(initial) && Directory.Exists(initial) ? initial : "",
+                    };
+                    var ok = dlg.ShowDialog(this) == DialogResult.OK;
+                    Reply(id, true, new JsonObject
+                    {
+                        ["ok"] = ok,
+                        ["path"] = ok ? dlg.SelectedPath : "",
+                        ["cancelled"] = !ok
+                    });
+                });
+                break;
+            }
+
             case "quit":
                 Reply(id, true, JsonValue.Create(true));
                 BeginInvoke(new Action(async () => await QuitAppAsync()));

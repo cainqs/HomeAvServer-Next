@@ -31,7 +31,7 @@ HomeAvServer 为「**NAS + 常开小主机**」的家庭组合而设计，让合
 - **报表**：本地报表与 115 报表（仅读 Redis 索引 + DB 元数据）
 - **收藏「喜爱」**：三端共享（`favorite_codes`）
 - **Bark 推送**：爬虫开始/完成多设备推送；支持随包 bark-server / 公共 `https://api.day.app` / 自建服务
-- **DB 备份 / 恢复**：导出/导入 PostgreSQL 全量 zip；支持立即备份到指定文件夹、初始化向导导入备份
+- **DB 备份 / 恢复**：导出/导入 PostgreSQL 全量 zip；支持立即备份到指定文件夹、备份恢复页导入备份
 - **缓存**：Redis（CSRedis + StackExchange.Redis）
 - **多端**：Windows 桌面客户端（WinForms）+ 跨平台无头服务（macOS / Windows / Linux）+ 桌面 WebView 壳（HomeAvDesktop）
 
@@ -107,7 +107,7 @@ dotnet run --project Playground/Playground.csproj
 
 ## 部署
 
-- **单机启动器（MVP，推荐新用户）**：`HomeAvServerLauncher` 首次运行选择「本机运行服务 / 连接外部服务器」；本机服务自动拉起 PostgreSQL、Redis 与 Headless 引擎，门户「初始化向导」可在空库时导入备份 zip。详见 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)。
+- **单机启动器（MVP，推荐新用户）**：`HomeAvServerLauncher` 首次运行选择「本机运行服务 / 连接外部服务器」；本机服务自动拉起 PostgreSQL、Redis 与 Headless 引擎，门户「备份恢复」可在空库时导入备份 zip。详见 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)。
 
 - **新环境使用 / 部署**：[`docs/USAGE.md`](docs/USAGE.md)（使用指南）+ [`docs/LAUNCHER.md`](docs/LAUNCHER.md)（启动器）
 - **macOS + NAS 挂载**：Headless 部署于本机，NAS 共享通过 `~/mnt/{盘符}` 固定挂载点接入，重挂载 / 重启路径永不漂移（LaunchAgent 掉线看门狗）。完整方案见 [`scripts/mount-smb-README.md`](scripts/mount-smb-README.md)，诊断脚本 `scripts/check-mounts.sh`

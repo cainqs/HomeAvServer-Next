@@ -675,6 +675,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     self.reply(id, ok: true, result: payload)
                 }
             }
+        case "pickFolder":
+            let title = params["title"] as? String ?? "选择文件夹"
+            let initial = params["initialPath"] as? String ?? ""
+            DispatchQueue.main.async {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = false
+                panel.canCreateDirectories = false
+                panel.message = title
+                if !initial.isEmpty { panel.directoryURL = URL(fileURLWithPath: initial) }
+                panel.begin { resp in
+                    if resp == .OK, let url = panel.url {
+                        self.reply(id, ok: true, result: ["ok": true, "path": url.path])
+                    } else {
+                        self.reply(id, ok: true, result: ["ok": false, "cancelled": true, "path": ""])
+                    }
+                }
+            }
         case "quit":
             reply(id, ok: true, result: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { NSApp.terminate(nil) }

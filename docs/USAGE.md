@@ -120,7 +120,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 首次启动会生成 `<dataDir>/config/appsettings.json`。引擎默认只监听 `127.0.0.1`；如需局域网访问，修改 `config/appsettings.json` 的 `Host` 并建议设置 `AvPlayer:AuthToken`（门户「配置中心 → 服务与网络」可配置访问令牌，或直接编辑 appsettings）。
 
-浏览器打开 `http://127.0.0.1:<端口>/`，进入门户。数据库为空时可进入侧边栏「初始化向导」上传备份 zip 导入。
+浏览器打开 `http://127.0.0.1:<端口>/`，进入门户。数据库为空时可进入侧边栏「备份恢复」上传备份 zip 导入。
 
 ### 3.4 桌面 WebView 壳
 
@@ -199,8 +199,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 14. **显示器切换**：LG/DDC 输入源切换（macOS + `m1ddc`）；顺序 HDMI1 / HDMI2 / DP / Type-C。
 --- 分割线 ---
 15. **配置中心**（`/config`）
-16. **初始化向导**（`/setup`）：查看数据库状态，空库/覆盖导入备份 zip。
-17. **备份恢复**（`/backup`）：立即备份（可选文件夹）与从备份 zip 文件恢复。
+16. **备份恢复**（`/backup`）：立即备份（可选文件夹）与从备份 zip 文件恢复。
 
 顶部导航还包含 **AvPlayer**（`/avplayer`）与 **抓取任务**（`/crawler/tasks`，任务列表 → 详情页查看磁力、复制选中、删除任务）。
 

@@ -244,10 +244,31 @@ export function ConfigPage() {
     setCfg((prev) => (prev ? { ...prev, crawler: { ...prev.crawler, ...value } } : prev))
   }
 
-  function addDrive() {
-    setDriveRows((prev) => [...prev, { letter: '', mountPath: '' }])
+  async function addDrive() {
     setDrivesMsg('')
     setDrivesError('')
+    const native = getDesktopNative()
+    if (native && typeof native.pickFolder === 'function') {
+      try {
+        const res = await native.pickFolder({ title: '选择驱动器或文件夹' })
+        if (!res?.ok || !res.path) {
+          if (res?.error) setDrivesError(res.error)
+          return
+        }
+        const mountPath = res.path.trim()
+        if (driveRows.some((r) => r.mountPath.trim().toLowerCase() === mountPath.toLowerCase())) {
+          setDrivesMsg(`驱动器已存在：${mountPath}`)
+          return
+        }
+        const nextRows = [...driveRows, { letter: deriveDriveLetter(mountPath), mountPath }]
+        setDriveRows(nextRows)
+        await saveDrives(true, nextRows)
+      } catch (e) {
+        setDrivesError((e as Error).message)
+      }
+      return
+    }
+    setDriveRows((prev) => [...prev, { letter: '', mountPath: '' }])
   }
 
   function removeDrive(index: number) {
@@ -274,12 +295,13 @@ export function ConfigPage() {
     setDrivesError('')
   }
 
-  async function saveDrives(showMessage = true) {
+  async function saveDrives(showMessage = true, rowsOverride?: DriveRow[]) {
     setDrivesSaving(true)
     setDrivesError('')
     if (showMessage) setDrivesMsg('')
     try {
-      const cleaned = driveRows
+      const sourceRows = rowsOverride ?? driveRows
+      const cleaned = sourceRows
         .map((r) => ({
           letter: (r.letter.trim() || deriveDriveLetter(r.mountPath)).trim(),
           mountPath: r.mountPath.trim(),
@@ -654,7 +676,7 @@ export function ConfigPage() {
                 : '每个驱动器默认读取下方全部约定文件夹（本地扫描 / AvPlayer / 爬虫共用）；不需要逐个配置子文件夹，也不校验子文件夹是否存在。'}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={addDrive}>
+          <Button variant="outline" size="sm" onClick={() => void addDrive()}>
             <Plus size={14} /> 添加驱动器
           </Button>
         </CardHeader>
@@ -672,11 +694,10 @@ export function ConfigPage() {
                 title="盘符（留空时自动取挂载路径最后一段）"
                 onChange={(e) => patchDrive(i, { letter: e.target.value })}
               />
-              <Input
-                className="min-w-0 flex-1"
+              <FolderPicker
                 value={d.mountPath}
+                onChange={(v) => patchDrive(i, { mountPath: v })}
                 placeholder={d.mountPath.startsWith('/') ? '挂载路径，如 /Volumes/G 或 ~/mnt/G' : '挂载路径，如 G:\ 或 /Volumes/G'}
-                onChange={(e) => patchDrive(i, { mountPath: e.target.value })}
               />
               <Button
                 variant="ghost"

@@ -31,7 +31,6 @@ import { D115Page } from './pages/D115Page'
 import { CoverSyncPage } from './pages/CoverSyncPage'
 import { DisplaySwitchPage } from './pages/DisplaySwitchPage'
 import { SubtitlePage } from './pages/SubtitlePage'
-import { SetupPage } from './pages/SetupPage'
 import { ConfigPage } from './pages/ConfigPage'
 import { BackupPage } from './pages/BackupPage'
 
@@ -61,6 +60,5 @@ export const pages: PageDef[] = [
   { path: '/cover-sync', title: '补封面', icon: <ImagePlus size={17} />, element: <CoverSyncPage /> },
   { path: '/display', title: '显示器切换', icon: <Monitor size={17} />, element: <DisplaySwitchPage /> },
   { path: '/config', title: '配置中心', icon: <Settings size={17} />, element: <ConfigPage />, dividerBefore: true },
-  { path: '/setup', title: '初始化向导', icon: <Settings size={17} />, element: <SetupPage /> },
   { path: '/backup', title: '备份恢复', icon: <DatabaseBackup size={17} />, element: <BackupPage /> },
 ]
