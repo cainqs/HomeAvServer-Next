@@ -8,6 +8,7 @@ import { CrawlerLayout } from './pages/crawler/CrawlerLayout'
 import { CrawlerHome } from './pages/crawler/CrawlerHome'
 import { TasksPage } from './pages/crawler/TasksPage'
 import { TaskDetailsPage } from './pages/crawler/TaskDetailsPage'
+import { TaskDetailWindowPage } from './pages/crawler/TaskDetailWindowPage'
 import { CodePlayPage } from './pages/CodePlayPage'
 
 function FileControlDisabledPage() {
@@ -43,6 +44,7 @@ export default function App() {
             <Route path="/global-duplicate" element={<Navigate to="/duplicate" replace />} />
           </Route>
           <Route path="/avplayer" element={<AvPlayerPage />} />
+          <Route path="/crawler/tasks-window" element={<TaskDetailWindowPage />} />
           <Route path="/crawler" element={<CrawlerLayout />}>
             <Route index element={<CrawlerHome />} />
             <Route path="tasks" element={<TasksPage />} />

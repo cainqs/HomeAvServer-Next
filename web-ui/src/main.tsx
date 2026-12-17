@@ -5,6 +5,9 @@ import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import { PlayerProvider } from './components/player/PlayerProvider'
 import './index.css'
+import { applyCoverMosaic, isCoverMosaicEnabled } from './lib/mosaic'
+
+applyCoverMosaic(isCoverMosaicEnabled())
 
 const queryClient = new QueryClient({
   defaultOptions: {

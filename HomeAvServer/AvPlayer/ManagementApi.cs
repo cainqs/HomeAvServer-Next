@@ -14,7 +14,9 @@ using Npgsql;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 
 namespace HomeAvServer.AvPlayer;
 
@@ -36,12 +38,6 @@ public class ManagementApi
 
     // 全库恢复互斥：同一时刻只允许一个导入在跑
     private static int _dbRestoreRunning;
-
-    // Cover hotlink proxy: fetch remote images with a Referer header (JavBus/JavLibrary 防盗链)
-    private static readonly HttpClient _imageClient = new()
-    {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
 
     // PlayTab 播放列表：内存暂存生成的 .m3u 内容，供 Windows 端 PotPlayer 经 HTTP 拉取
     // （Mac 上的临时文件在 Windows 机器不可达）。条目 15 分钟 TTL，GET 消费 + POST 时顺带清理。
@@ -1647,26 +1643,22 @@ public class ManagementApi
 
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                var referer = "";
                 try
                 {
                     var uri = new Uri(url);
-                    request.Headers.Referrer = new Uri($"{uri.Scheme}://{uri.Host}/");
+                    referer = $"{uri.Scheme}://{uri.Host}/";
                 }
-                catch
-                {
-                    // 无法解析 URL 时忽略 Referer
-                }
+                catch { /* 无法解析 URL 时忽略 Referer */ }
 
-                using var response = await _imageClient.SendAsync(request);
-                if (!response.IsSuccessStatusCode)
-                {
-                    return Results.Json(new { error = $"upstream {(int)response.StatusCode}" }, statusCode: 502);
-                }
-
-                var bytes = await response.Content.ReadAsByteArrayAsync();
-                var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
-                return Results.Bytes(bytes, contentType);
+                var cached = await CoverImageCache.GetAsync(url, referer, context.RequestAborted);
+                if (cached == null)
+                    return Results.Json(new { error = "upstream image fetch failed" }, statusCode: 502);
+                return Results.Bytes(cached.Value.Bytes, cached.Value.ContentType);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                return Results.StatusCode(499);
             }
             catch (Exception ex)
             {

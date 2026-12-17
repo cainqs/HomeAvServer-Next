@@ -23,6 +23,7 @@ export function Cover({ url, className }: { url?: string | null; className?: str
   return (
     <img
       src={src}
+      data-cover="1"
       alt=""
       loading="lazy"
       className={cn('h-full w-full max-w-full object-cover', className)}

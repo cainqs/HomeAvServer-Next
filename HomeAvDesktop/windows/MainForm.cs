@@ -23,15 +23,21 @@ public sealed class MainForm : Form
     private bool _trayHintShown;
     private bool _initialized;
     private CoreWebView2Environment _webViewEnv;
+    private Form _detailForm;
+    private WebView2 _detailWebView;
 
     public MainForm()
     {
         _service = new ServiceManager(_store);
         Text = "HomeAV Next";
-        Width = 1280;
-        Height = 820;
-        MinimumSize = new Size(980, 640);
+        var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+        var targetW = Math.Min(wa.Width, Math.Max(1280, (int)(wa.Width * 0.90)));
+        var targetH = Math.Min(wa.Height, Math.Max(820, (int)(wa.Height * 0.90)));
+        Width = targetW;
+        Height = targetH;
+        MinimumSize = new Size(Math.Min(1100, wa.Width), Math.Min(700, wa.Height));
         StartPosition = FormStartPosition.CenterScreen;
+        WindowState = FormWindowState.Maximized;
         Icon = SystemIcons.Application;
         BackColor = Color.FromArgb(20, 22, 26);
 
@@ -241,8 +247,7 @@ public sealed class MainForm : Form
         core.NewWindowRequested += (_, ev) =>
         {
             ev.Handled = true;
-            if (IsInternalPortalUrl(ev.Uri)) OpenInternalWindow(ev.Uri);
-            else OpenProtocol(ev.Uri);
+            HandleNewWindow(ev.Uri);
         };
         core.NavigationStarting += (_, ev) =>
         {
@@ -399,15 +404,48 @@ public sealed class MainForm : Form
         return uri.Host.Equals(baseUri.Host, StringComparison.OrdinalIgnoreCase) && uri.Port == baseUri.Port;
     }
 
-    private void OpenInternalWindow(string url)
+    private static bool IsTaskDetailWindowUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        var p = uri.AbsolutePath;
+        if (p.Equals("/crawler/tasks-window", StringComparison.OrdinalIgnoreCase) || p.StartsWith("/crawler/tasks-window/", StringComparison.OrdinalIgnoreCase)) return true;
+        if (p.StartsWith("/crawler/tasks/", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = p.Substring("/crawler/tasks/".Length);
+            return rest.Length > 0 && rest.All(char.IsDigit);
+        }
+        return false;
+    }
+
+    private void HandleNewWindow(string url)
+    {
+        if (IsInternalPortalUrl(url)) OpenInternalWindow(url, IsTaskDetailWindowUrl(url));
+        else OpenProtocol(url);
+    }
+
+    private void OpenInternalWindow(string url, bool isDetail = false)
     {
         if (_webViewEnv == null) return;
+        if (isDetail && _detailForm != null && !_detailForm.IsDisposed)
+        {
+            try
+            {
+                if (_detailWebView?.CoreWebView2 != null) _detailWebView.CoreWebView2.Navigate(url);
+                else if (_detailWebView != null) _detailWebView.Source = new Uri(url);
+            }
+            catch { }
+            if (_detailForm.WindowState == FormWindowState.Minimized) _detailForm.WindowState = FormWindowState.Normal;
+            _detailForm.Show();
+            _detailForm.Activate();
+            return;
+        }
+        var dwa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
         var form = new Form
         {
             Text = "HomeAV Next - 任务详情",
-            Width = 1280,
-            Height = 820,
-            MinimumSize = new Size(900, 600),
+            Width = Math.Min(dwa.Width, Math.Max(1280, (int)(dwa.Width * 0.88))),
+            Height = Math.Min(dwa.Height, Math.Max(820, (int)(dwa.Height * 0.88))),
+            MinimumSize = new Size(Math.Min(1000, dwa.Width), Math.Min(660, dwa.Height)),
             StartPosition = FormStartPosition.CenterParent,
             Icon = SystemIcons.Application,
             BackColor = Color.FromArgb(20, 22, 26),
@@ -430,8 +468,7 @@ public sealed class MainForm : Form
                 c.NewWindowRequested += (_, ev) =>
                 {
                     ev.Handled = true;
-                    if (IsInternalPortalUrl(ev.Uri)) OpenInternalWindow(ev.Uri);
-                    else OpenProtocol(ev.Uri);
+                    HandleNewWindow(ev.Uri);
                 };
                 c.NavigationStarting += (_, ev) =>
                 {
@@ -452,6 +489,19 @@ public sealed class MainForm : Form
             }
             catch { }
         };
+        if (isDetail)
+        {
+            _detailForm = form;
+            _detailWebView = wv;
+            form.FormClosed += (_, _) =>
+            {
+                if (ReferenceEquals(_detailForm, form))
+                {
+                    _detailForm = null;
+                    _detailWebView = null;
+                }
+            };
+        }
         form.Show(this);
     }
 

@@ -14,6 +14,21 @@ public sealed class D115AvScanner : ICloudAvScanner
     {
         var svc = new D115Service();
         var files = await svc.ScanRootFolderAsync("av", progress, ct);
+        // 同时纳入 115 云下载（离线任务）列表中的视频，避免只比对 AV 文件夹而漏掉云下载里的文件；
+        // 云下载接口单独失败时不让 AV 文件夹索引整体作废（保留上一次成功索引，下次再补）。
+        try
+        {
+            var cloud = await svc.ScanOfflineTasksAsync(progress, ct);
+            files.AddRange(cloud);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            progress?.Invoke($"115 云下载任务扫描失败，本次仅使用 AV 文件夹索引：{ex.Message}");
+        }
         return files
             .Select(f => new CloudAvFile
             {

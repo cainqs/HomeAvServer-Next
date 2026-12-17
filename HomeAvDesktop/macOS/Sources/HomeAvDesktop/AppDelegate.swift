@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var lastServiceError: String = ""
     private var didInitialLoad = false
     private var childWindows: [NSWindow] = []
+    private var detailWindow: NSWindow?
+    private var detailWebView: WKWebView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         service = ServiceManager(store: store)
@@ -132,14 +134,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         webView.allowsBackForwardNavigationGestures = false
         webView.translatesAutoresizingMaskIntoConstraints = false
 
+        let firstFrame: NSRect
+        if let vf = NSScreen.main?.visibleFrame {
+            let w = min(max(1440, vf.width * 0.90), max(1200, vf.width - 48))
+            let h = min(max(900, vf.height * 0.90), max(760, vf.height - 48))
+            firstFrame = NSRect(x: 0, y: 0, width: w, height: h)
+        } else {
+            firstFrame = NSRect(x: 0, y: 0, width: 1500, height: 940)
+        }
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            contentRect: firstFrame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "HomeAV"
-        window.minSize = NSSize(width: 980, height: 640)
+        window.minSize = NSSize(width: 1100, height: 700)
         window.center()
         window.delegate = self
         window.contentView = NSView()
@@ -222,6 +232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     @objc private func traySwitchMonitor(_ sender: NSMenuItem) {
         guard let source = sender.representedObject as? String else { return }
+        switchMonitor(source: source)
+    }
+
+    private func switchMonitor(source: String) {
         let cfg = store.read()
         let portal = normalizedPortalUrl(cfg)
         guard !portal.isEmpty,
@@ -759,29 +773,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return uHost.lowercased() == bHost.lowercased() && url.port == b.port
     }
 
-    private func openChildWindow(configuration: WKWebViewConfiguration, url: URL) -> WKWebView {
+    private func isTaskDetailWindowURL(_ url: URL) -> Bool {
+        let p = url.path
+        if p == "/crawler/tasks-window" || p.hasPrefix("/crawler/tasks-window/") { return true }
+        // 兼容旧版缓存页面：/crawler/tasks/<数字>
+        if p.hasPrefix("/crawler/tasks/") {
+            let rest = String(p.dropFirst("/crawler/tasks/".count))
+            return !rest.isEmpty && rest.allSatisfy { $0.isNumber }
+        }
+        return false
+    }
+
+    private func openChildWindow(configuration: WKWebViewConfiguration, url: URL, isDetail: Bool = false) -> WKWebView {
         let child = WKWebView(frame: .zero, configuration: configuration)
         child.uiDelegate = self
         child.navigationDelegate = self
         child.allowsBackForwardNavigationGestures = true
 
+        let detailFrame: NSRect
+        if let vf = NSScreen.main?.visibleFrame {
+            let w = min(max(1400, vf.width * 0.88), max(1160, vf.width - 56))
+            let h = min(max(880, vf.height * 0.88), max(740, vf.height - 56))
+            detailFrame = NSRect(x: 0, y: 0, width: w, height: h)
+        } else {
+            detailFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        }
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            contentRect: detailFrame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "HomeAV - 任务详情"
-        win.minSize = NSSize(width: 900, height: 600)
+        win.minSize = NSSize(width: 1000, height: 660)
         win.isReleasedWhenClosed = false
         win.contentView = child
         win.center()
         win.makeKeyAndOrderFront(nil)
         childWindows.append(win)
+        if isDetail {
+            detailWindow = win
+            detailWebView = child
+        }
 
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self, weak win] _ in
             guard let self = self, let win = win else { return }
             self.childWindows.removeAll { $0 === win }
+            if self.detailWindow === win {
+                self.detailWindow = nil
+                self.detailWebView = nil
+            }
         }
         // WebKit 会把 navigationAction 的请求加载到返回的 WKWebView 中
         return child
@@ -790,7 +831,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
             if isInternalPortalURL(url) {
-                return openChildWindow(configuration: configuration, url: url)
+                if isTaskDetailWindowURL(url), let dw = detailWindow, let dv = detailWebView {
+                    dv.load(URLRequest(url: url))
+                    dw.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                    return nil
+                }
+                return openChildWindow(configuration: configuration, url: url, isDetail: isTaskDetailWindowURL(url))
             }
             let scheme = url.scheme?.lowercased() ?? ""
             if scheme == "http" || scheme == "https" || ["iina", "potplayer", "vlc", "magnet", "file"].contains(scheme) {
