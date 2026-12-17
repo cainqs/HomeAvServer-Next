@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **AI 入口与部署记忆**：新环境使用先读 [`docs/USAGE.md`](docs/USAGE.md)；部署/架构总览先读 [`AGENTS.md`](AGENTS.md) 与 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)；架构变更（组件/端口/配置/Redis key/DB 表/定时任务/部署流程）必须在同一提交同步更新这些文档。
+> **AI 入口与部署记忆**：新环境使用先读 [`docs/USAGE.md`](docs/USAGE.md)；部署/架构总览先读 [`AGENTS.md`](AGENTS.md) 与 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)；架构或功能变更（组件/端口/配置/Redis key/DB 表/定时任务/部署流程/用户可见行为）必须在同一提交同步更新这些文档与 [`README.md`](README.md)。
 
 ## 项目描述（所有修改的基础）
 
