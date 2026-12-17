@@ -59,6 +59,7 @@ export interface HomeAvNative {
   deleteFiles: (paths: string[]) => Promise<{ ok: boolean; deleted?: number; failed?: string[] }>
   openLocalPlaylist: (paths: string[]) => Promise<{ ok: boolean; error?: string }>
   getLocalService: () => Promise<LocalServiceInfo>
+  pickFolder: (opts?: { title?: string; initialPath?: string }) => Promise<{ ok: boolean; path?: string; cancelled?: boolean; error?: string }>
 }
 
 export function getDesktopNative(): HomeAvNative | null {

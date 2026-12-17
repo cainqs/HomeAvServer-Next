@@ -15,7 +15,7 @@
 | 门户「配置中心」页（`/config`） | 按区域编辑服务端口/鉴权、驱动器与约定文件夹、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等（写入 `runtime-config.json`，多数热生效，端口需重启） |
 | `extensions/115-session-uploader/` + `/api/d115/extension/*` | Chrome MV3 扩展：读取 115 登录 Cookie 并定时 POST `/api/d115/session`；门户「115 下载」页提供下载 zip、准备本地文件夹、打开 `chrome://extensions/`、一键启动带调试端口+扩展的浏览器 |
 | `HomeAvDesktop/`（macOS WKWebView / Windows WebView2） | 桌面 WebView 壳：加载统一门户；托盘/菜单栏、关闭到托盘或彻底退出、启动最小化、自动拉起 `HomeAvServerLauncher` 并可优雅停止（stdin `quit`）、打开外部链接/下载文件/文件选择；client 模式经原生桥 `getLocalService` 向页面提供本机文件服务地址/令牌，文件类请求由前端路由到本机服务；配置中心「桌面应用」区经 `window.homeAvNative` 读写 `launcher.json`/`desktop.json`。详见 `HomeAvDesktop/README.md` |
-| 门户「初始化向导」页（`/setup`） | 查看数据库连接/影片数；选择备份 zip 导入；已有数据时需勾选「覆盖已有数据」 |
+| 门户「备份恢复」页（`/backup`） | 查看数据库连接/影片数；选择备份 zip 导入；已有数据时需勾选「覆盖已有数据」 |
 
 ## 2. 快速使用（开发/未打包形态）
 
@@ -139,7 +139,7 @@ POST /api/setup/restore
 ## 5. 验证清单（MVP）
 
 1. `HomeAvServerLauncher --mode server`：日志依次出现 PostgreSQL 就绪、Redis 就绪、引擎就绪，浏览器打开 `http://127.0.0.1:3000`。
-2. 门户「初始化向导」显示数据库已连接；空库时显示导入卡片。
+2. 门户「备份恢复」显示数据库已连接；空库时显示导入卡片。
 3. 上传备份 zip 导入成功后 `GET /api/setup/status` 的 `tableCount/videoCount/hasData` 更新；数据库有数据时不带 `replace` 导入会被拒绝。
 4. `HomeAvServerLauncher --mode client --server-url http://<host>:3000` 写入 `launcher.json`，本机文件服务就绪（日志出现本机端口、`client-files-runtime.json` 生成，`GET /api/local/health` 带 `X-Local-Token` 返回 ok）并可打开远端门户；桌面壳客户端模式下文件操作全部走本机服务（`client-config/drives-config.json` 独立保存），服务器只提供元数据与接收索引刷新通知；stdin `quit` 后本机文件服务退出且 runtime 文件清理。再次 `--mode server` 切回本机服务。
 5. Ctrl+C / SIGINT 后引擎、Redis、PostgreSQL（或 client 模式本机文件服务）全部退出（`ps`/端口检查无残留）。
