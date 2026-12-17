@@ -64,8 +64,8 @@ export function PlayPage() {
   const [loadOpId, setLoadOpId] = useState<string | null>(null)
   // 加载完成后回调：用于 "随机25个" 一次性触发；onLoad 接受 afterLoad 回调，files 写入后调用
   const [afterLoadHook, setAfterLoadHook] = useState<(() => void) | null>(null)
-  // 随机 25 抽到的 filePath 集合（视图层只展示这些）；null = 看全部
-  const [randomPicks, setRandomPicks] = useState<Set<string> | null>(null)
+  // 随机打乱后的全部文件顺序（filePath 数组，可翻页浏览全部）；null = 顺序查看全部
+  const [randomOrder, setRandomOrder] = useState<string[] | null>(null)
   // 当前页（1 起）。每次视图数据（加载/筛选/随机）变化会重置回第 1 页
   const [page, setPage] = useState(1)
   // 只看喜爱（页面内临时勾选，不持久化）：展示与随机都只在喜爱范围内
@@ -232,24 +232,26 @@ export function PlayPage() {
     })
   }, [files, query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, favorites])
 
-  // 视图层最终显示的列表：randomPicks 非空时只展示那 25 个；否则展示筛选后
-  const display = useMemo(() => {
-    if (randomPicks) {
-      const picks = randomPicks
-      return files.filter((f) => picks.has(f.filePath))
-    }
-    return filtered
-  }, [randomPicks, files, filtered])
+  // 随机模式列表：只依赖打乱顺序和文件库，不受筛选/收藏后台刷新影响（避免翻页时被重置回第 1 页）
+  const shuffledDisplay = useMemo(() => {
+    if (!randomOrder) return null
+    const byPath = new Map(files.map((f) => [f.filePath, f]))
+    return randomOrder.map((path) => byPath.get(path)).filter(Boolean) as PlayTabFile[]
+  }, [randomOrder, files])
 
-  // 分页：视图每次变化回到第 1 页；一页 PLAY_PAGE_SIZE 个。
-  // 注意只依赖 display 的身份变化（加载/筛选/随机），勾选 selected 变化不会翻回首页。
+  // 视图层最终显示的列表：随机模式下按打乱后的完整顺序展示全部文件（可翻页）；否则展示筛选后
+  const display = shuffledDisplay ?? filtered
+
+  // 分页：视图每次变化回到第 1 页；翻页不会改变已打乱的顺序。
+  // 随机视图单页展示 25 个，仍可在全部打乱结果中翻页；其它视图维持 PLAY_PAGE_SIZE。
   useEffect(() => {
     setPage(1)
   }, [display])
 
-  const totalPages = display.length > 0 ? Math.ceil(display.length / PLAY_PAGE_SIZE) : 1
+  const pageSize = randomOrder ? 25 : PLAY_PAGE_SIZE
+  const totalPages = display.length > 0 ? Math.ceil(display.length / pageSize) : 1
   const currentPage = Math.max(1, Math.min(page, totalPages))
-  const paged = display.slice((currentPage - 1) * PLAY_PAGE_SIZE, currentPage * PLAY_PAGE_SIZE)
+  const paged = display.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
   function toggle(filePath: string) {
     setSelected((prev) => {
@@ -296,19 +298,19 @@ export function PlayPage() {
   }
 
   // Fisher–Yates 抽 25 个；只有当前 filtered 列表为空时返回
-  function pickRandom<T>(arr: T[], n: number): T[] {
-    if (arr.length <= n) return arr.slice()
+  function shuffleAll<T>(arr: T[]): T[] {
     const a = arr.slice()
     for (let i = a.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       ;[a[i], a[j]] = [a[j], a[i]]
     }
-    return a.slice(0, n)
+    return a
   }
 
-  // 从当前 files 抽 25：要求 files 已加载；只展示这 25 个，不自动选中
-  // 勾选「只看喜爱」时只在喜爱范围内抽
-  function doRandom25() {
+  // 随机：打乱全部文件顺序（不截断），单页展示 25 个，可继续翻页查看其余随机结果；
+  // 再次点击随机会重新打乱全部并回到第 1 页；翻页不重新打乱。
+  // 勾选「只看喜爱」时只在喜爱范围内打乱。
+  function doRandomShuffle() {
     if (files.length === 0) {
       setMsg('文件库为空')
       return
@@ -318,9 +320,8 @@ export function PlayPage() {
       setMsg(favoriteOnly ? '喜爱范围内没有文件' : '文件库为空')
       return
     }
-    const picks = pickRandom(pool, 25)
-    const paths = new Set(picks.map((f) => f.filePath))
-    setRandomPicks(paths)
+    const shuffled = shuffleAll(pool)
+    setRandomOrder(shuffled.map((f) => f.filePath))
     setQuery('')
     setFilterActor('')
     setFilterDirector('')
@@ -328,19 +329,19 @@ export function PlayPage() {
     setFilterCode('')
     setMsg(
       favoriteOnly
-        ? `已从喜爱范围（${pool.length} 个）中随机抽取 ${picks.length} 个（未预选，可点击切换选中）`
-        : `已从全部 ${pool.length} 个文件中随机抽取 ${picks.length} 个（未预选，可点击切换选中）`,
+        ? `已打乱喜爱范围内全部 ${shuffled.length} 个文件（每页 25 个，可翻页浏览）`
+        : `已打乱全部 ${shuffled.length} 个文件（每页 25 个，可翻页浏览）`,
     )
   }
 
-  // 随机 25：files 为空时自动先加载再抽，无需用户先点"加载卡片库"
+  // 随机：files 为空时自动先加载再打乱，无需用户先点"加载卡片库"
   async function onRandom25() {
     if (files.length === 0) {
       setMsg('文件库未加载，正在加载全部文件…')
-      await onLoad(() => doRandom25())
+      await onLoad(() => doRandomShuffle())
       return
     }
-    doRandom25()
+    doRandomShuffle()
   }
 
   // 清除：还原所有筛选项（搜索/演员/导演/发行商/番号/随机视图/勾选），并重新加载卡片库刷新页面
@@ -351,7 +352,7 @@ export function PlayPage() {
     setFilterPublisher('')
     setFilterCode('')
     setFavoriteOnly(false)
-    setRandomPicks(null)
+    setRandomOrder(null)
     setMsg('已清除全部筛选，正在刷新…')
     void onLoad()
   }
@@ -364,7 +365,7 @@ export function PlayPage() {
     const val = value.slice(sep + 1)
     if (!val) return
     setQuery('')
-    setRandomPicks(null)
+    setRandomOrder(null)
     setFilterActor('')
     setFilterDirector('')
     setFilterPublisher('')
@@ -413,6 +414,8 @@ export function PlayPage() {
   useHotkeys(
     {
       ' ': () => onPlay(),
+      PageUp: () => { if (currentPage > 1) setPage(currentPage - 1) },
+      PageDown: () => { if (currentPage < totalPages) setPage(currentPage + 1) },
     },
     files.length > 0,
   )
@@ -439,14 +442,14 @@ export function PlayPage() {
           </label>
           <label
             className="flex items-center gap-1.5 text-sm text-[var(--text-muted)]"
-            title="只看「喜爱」番号；展示、分页和随机 25 个都只在喜爱范围内"
+            title="只看「喜爱」番号；展示、分页和随机打乱都只在喜爱范围内"
           >
             <input
               type="checkbox"
               checked={favoriteOnly}
               onChange={(e) => {
                 setFavoriteOnly(e.target.checked)
-                setRandomPicks(null)
+                setRandomOrder(null)
               }}
               className="accent-[var(--accent)]"
             />
@@ -463,14 +466,14 @@ export function PlayPage() {
             variant="outline"
             onClick={onRandom25}
             disabled={loading}
-            title="从全部已加载文件中随机抽 25 个；若文件未加载，会先触发加载再抽"
+            title="打乱全部已加载文件的顺序（每页 25 个，可继续翻页；再次点击重新打乱）"
           >
-            <Shuffle size={15} /> 随机 25 个
+            <Shuffle size={15} /> 随机打乱
           </Button>
-          {randomPicks && (
+          {randomOrder && (
             <Button
               variant="ghost"
-              onClick={() => setRandomPicks(null)}
+              onClick={() => setRandomOrder(null)}
               title="返回查看全部文件"
             >
               <List size={15} /> 查看全部
@@ -540,7 +543,7 @@ export function PlayPage() {
       {display.length > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-[var(--text-muted)]">
-            {randomPicks ? `随机 ${display.length} 个：` : `共 ${display.length} 个`}
+            {randomOrder ? `随机打乱 ${display.length} 个：` : `共 ${display.length} 个`}
             （已选 {selected.size} 个）
           </p>
           <div className="flex items-center gap-2">
@@ -567,7 +570,7 @@ export function PlayPage() {
         </div>
       )}
 
-      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className={randomOrder ? 'mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5' : 'mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'}>
         {paged.map((f) => (
           <div
             key={f.filePath}
@@ -579,7 +582,7 @@ export function PlayPage() {
             title={f.title}
           >
             <div className="relative">
-              <Cover url={f.cover} className="aspect-video w-full object-top" />
+              <Cover url={f.cover} localFile={f.filePath} promptText="需要补封面" className="aspect-video w-full object-top" />
               <div className="absolute left-2 top-2">
                 <FavoriteButton code={f.code} overlay />
               </div>

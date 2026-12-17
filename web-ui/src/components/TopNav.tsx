@@ -1,9 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor } from 'lucide-react'
 import { cn } from '../lib/utils'
 import { useCoverMosaic } from '../lib/mosaic'
 import { post } from '../api/client'
+import { useHotkeys } from '../lib/useHotkeys'
+import { getCurrentMonitorSource, setCurrentMonitorSource, subscribeMonitorSource } from '../lib/monitorInput'
+import { getDesktopNative } from '../lib/desktop'
 
 const links = [
   { to: '/config', label: '管理', icon: <LayoutGrid size={16} />, section: 'manage' },
@@ -24,6 +27,26 @@ export function TopNav() {
   const [mosaic, setMosaic] = useCoverMosaic()
   const [switching, setSwitching] = useState<string | null>(null)
   const [monitorTip, setMonitorTip] = useState('')
+  const [activeSource, setActiveSource] = useState<string>(() => getCurrentMonitorSource())
+
+  useEffect(() => subscribeMonitorSource(setActiveSource), [])
+
+  // M：切换脱敏模式（全局快捷键）
+  useHotkeys({ m: () => setMosaic(!mosaic) })
+
+  // Ctrl/Cmd+M：最小化当前窗口（桌面壳内生效）
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      if (e.key.toLowerCase() !== 'm') return
+      const native = getDesktopNative() as { minimizeWindow?: () => Promise<unknown> } | null
+      if (!native?.minimizeWindow) return
+      e.preventDefault()
+      void native.minimizeWindow()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
 
   async function quickSwitchMonitor(key: string, label: string) {
     if (switching) return
@@ -33,6 +56,7 @@ export function TopNav() {
       const res = await post<{ ok: boolean; error?: string }>('/api/monitor/input', { source: key })
       if (!res.ok) throw new Error(res.error || '切换失败')
       setMonitorTip(`已切换到 ${label}`)
+      setCurrentMonitorSource(key)
     } catch (e) {
       setMonitorTip(`切换失败：${(e as Error).message}`)
     } finally {
@@ -79,7 +103,7 @@ export function TopNav() {
           role="switch"
           aria-checked={mosaic}
           onClick={() => setMosaic(!mosaic)}
-          title={mosaic ? '脱敏模式已开启：所有 AV 封面以大面积马赛克显示，点击关闭' : '开启脱敏模式：所有 AV 封面以大面积马赛克显示'}
+          title={mosaic ? '脱敏模式已开启（快捷键 M）：所有 AV 封面以大面积马赛克显示，点击关闭' : '开启脱敏模式（快捷键 M）：所有 AV 封面以大面积马赛克显示'}
           className={cn(
             'ml-2 flex h-7 items-center gap-1.5 rounded-full border px-2 text-xs transition-colors',
             mosaic
@@ -110,9 +134,12 @@ export function TopNav() {
             disabled={switching != null}
             onClick={() => void quickSwitchMonitor(s.key, s.label)}
             title={`切换显示器输入源：${s.label}`}
+            aria-pressed={activeSource === s.key}
             className={cn(
-              'h-7 rounded-md border border-[var(--border)] px-2 text-[11px] font-medium text-[var(--text-muted)] transition-colors',
-              'hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+              'h-7 rounded-md border px-2 text-[11px] font-medium transition-colors',
+              activeSource === s.key
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
               switching === s.key && 'border-[var(--accent)] text-[var(--accent)]',
               switching != null && switching !== s.key && 'opacity-50',
             )}

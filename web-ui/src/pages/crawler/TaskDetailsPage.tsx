@@ -9,6 +9,7 @@ import { javCoverUrl } from '../../lib/javCover'
 import { cn, formatSize } from '../../lib/utils'
 import { copyText } from '../../lib/clipboard'
 import { confirmDialog } from '../../lib/confirm'
+import { useHotkeys } from '../../lib/useHotkeys'
 
 interface MagnetInfo {
   id: number
@@ -202,6 +203,11 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   }
 
   const selectedCount = Object.keys(selected).length
+
+  useHotkeys({
+    PageUp: () => { if (currentPage > 1) setPage(currentPage - 1) },
+    PageDown: () => { if (currentPage < pageCount) setPage(currentPage + 1) },
+  })
 
   return (
     <div className="p-6" ref={topRef}>

@@ -329,7 +329,7 @@ public class ManagementApi
                     "打开 Chrome → 扩展程序（chrome://extensions/），开启右上角「开发者模式」",
                     "点击「加载已解压的扩展程序」，选择解压后的 115-session-uploader 文件夹",
                     $"在扩展选项里核对服务器地址（默认 {serverUrl}，可改为本机实际地址/端口），点击「立即上传登录态」",
-                    "保持 115 网页已登录；扩展每 30 分钟自动上传一次 Cookie 到 /api/d115/session"
+                    "保持 115 网页已登录；扩展每 30 分钟自动上传一次 Cookie 到 /api/d115/session，并在有批量离线任务时自动在 115 云下载页提交"
                 }
             });
         })
@@ -442,6 +442,102 @@ public class ManagementApi
         .WithSummary("列出 115 离线（云下载）任务")
         .WithDescription("通过 CDP 读取登录 Cookie 后调用 clouddownload.115.com/web/?ac=task_lists（stat=0 全部状态）。返回结构化任务列表（name/type/size/status/percentDone/progress/pickCode/time/raw），字段不稳定时保留 raw 供排查。");
 
+        // ── 扩展诊断信息（角标扫描等，仅保存最近一条，TTL 1 天）──
+        app.MapPost("/api/d115/diag", async (HttpContext context) =>
+        {
+            try
+            {
+                using var reader = new StreamReader(context.Request.Body);
+                var raw = await reader.ReadToEndAsync();
+                if (raw.Length > 8000) raw = raw[..8000];
+                await new RedisClient().SetASync("d115:extension:diag", raw, 86400);
+                return Results.Json(new { ok = true });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("ReportD115ExtensionDiag")
+        .WithSummary("115 扩展上报诊断信息");
+
+        app.MapGet("/api/d115/diag", async () =>
+        {
+            try
+            {
+                var raw = await new RedisClient().GetASync<string>("d115:extension:diag");
+                return Results.Json(new { ok = true, raw = raw ?? "" });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("GetD115ExtensionDiag")
+        .WithSummary("读取 115 扩展最近上报的诊断信息");
+
+        // ── 115 离线下载批量队列（由 Chrome 扩展在已登录的 115 页面中执行）──
+        app.MapPost("/api/d115/offline-add/enqueue", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<D115OfflineEnqueueRequest>();
+                var urls = body?.Urls ?? new List<string>();
+                var batch = await D115OfflineBatchQueue.EnqueueAsync(urls);
+                var st = await D115OfflineBatchQueue.GetStatusAsync();
+                return Results.Json(new { ok = true, batchId = batch.Id, count = batch.Urls.Count, urls = batch.Urls, pending = st.Pending });
+            }
+            catch (ArgumentException ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("EnqueueD115OfflineBatch")
+        .WithSummary("批量入队 115 离线下载链接（一个请求 = 一个批次消息）");
+
+        app.MapPost("/api/d115/offline-add/claim", async () =>
+        {
+            try
+            {
+                var batch = await D115OfflineBatchQueue.ClaimAsync();
+                if (batch == null) return Results.Json(new { ok = true, batch = (object?)null });
+                return Results.Json(new { ok = true, batch = new { id = batch.Id, urls = batch.Urls, createdAt = batch.CreatedAt, claimedAt = batch.ClaimedAt } });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("ClaimD115OfflineBatch")
+        .WithSummary("扩展认领一个待处理的 115 离线下载批次（batch 包含多个链接）");
+
+        app.MapPost("/api/d115/offline-add/result", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<D115OfflineResultRequest>();
+                if (body == null || string.IsNullOrWhiteSpace(body.BatchId))
+                    return Results.Json(new { ok = false, msg = "batchId is required" });
+                var removed = await D115OfflineBatchQueue.CompleteAsync(body.BatchId, body.Ok, body.Msg ?? "", body.Added);
+                return Results.Json(new { ok = true, removed });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("ReportD115OfflineBatchResult")
+        .WithSummary("扩展回报 115 离线下载批次结果，并清理队列消息");
+
+        app.MapGet("/api/d115/offline-add/status", async () =>
+        {
+            var st = await D115OfflineBatchQueue.GetStatusAsync();
+            return Results.Json(new { ok = true, pending = st.Pending, processing = st.Processing, lastResult = st.LastResult });
+        })
+        .WithOpenApi()
+        .WithName("GetD115OfflineBatchStatus")
+        .WithSummary("查询 115 离线下载批量队列状态与最近结果");
+
+        app.MapPost("/api/d115/offline-add/clear", async () =>
+        {
+            await D115OfflineBatchQueue.ClearAsync();
+            return Results.Json(new { ok = true });
+        })
+        .WithOpenApi()
+        .WithName("ClearD115OfflineBatches")
+        .WithSummary("清空 115 离线下载待处理队列");
+
         // POST /api/d115/download-url { pickCode }   取文件下载直链，浏览器/下载器直接拉取
         app.MapPost("/api/d115/download-url", async (D115DownloadUrlRequest req) =>
         {
@@ -487,6 +583,18 @@ public class ManagementApi
 
         // ── Browse folders (directory tree for folder picker) ──
         app.MapGet("/api/browse", HandleBrowse);
+
+        // ── 本地同名封面（视频同目录同名 .jpg/.jpeg/.png）──
+        app.MapGet("/api/local-cover", (string? file) =>
+        {
+            var coverPath = Utility.ResolveLocalCoverPath(file ?? "");
+            if (coverPath == null) return Results.NotFound();
+            var contentType = coverPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+            return Results.File(coverPath, contentType);
+        })
+        .WithOpenApi()
+        .WithName("LocalCover")
+        .WithSummary("读取视频同目录同名封面（jpg/jpeg/png），不存在返回 404");
 
         // ── Scan for small files in a folder ──
         app.MapPost("/api/remove-folder/scan", (Delegate)HandleRemoveFolderScan);
@@ -3276,4 +3384,17 @@ public class D115SessionSaveRequest
 public class D115DownloadUrlRequest
 {
     public string? PickCode { get; set; }
+}
+
+public class D115OfflineEnqueueRequest
+{
+    public List<string>? Urls { get; set; }
+}
+
+public class D115OfflineResultRequest
+{
+    public string? BatchId { get; set; }
+    public bool Ok { get; set; }
+    public string? Msg { get; set; }
+    public int Added { get; set; }
 }

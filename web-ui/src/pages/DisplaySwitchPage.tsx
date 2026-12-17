@@ -3,6 +3,7 @@ import { Monitor, RefreshCw } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
+import { setCurrentMonitorSource } from '../lib/monitorInput'
 
 interface MonitorInfo {
   available: boolean
@@ -76,6 +77,7 @@ export function DisplaySwitchPage() {
       const res = await post<SwitchRes>('/api/monitor/input', { source: source.key })
       if (res.ok) {
         setMsg({ ok: true, text: `已切换到 ${source.label}` })
+        setCurrentMonitorSource(source.key)
       } else {
         setMsg({ ok: false, text: `切换失败：${res.error ?? '未知错误'}` })
       }

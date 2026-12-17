@@ -198,10 +198,8 @@ public class AvPlayerApi
                 var title = "";
                 var cover = "";
 
-                // 封面优先用本地落盘的同名 .jpg / .jpeg（秒开）
-                var localJpg = Path.ChangeExtension(video.Path, ".jpg");
-                var localJpeg = Path.ChangeExtension(video.Path, ".jpeg");
-                var hasLocal = File.Exists(localJpg) || File.Exists(localJpeg);
+                // 封面优先用本地落盘的同名 .jpg / .jpeg / .png（秒开）
+                var hasLocal = Utility.ResolveLocalCoverPath(video.Path) != null;
                 if (hasLocal) cover = $"/cover/{id}";
 
                 if (!string.IsNullOrEmpty(code))
@@ -230,10 +228,10 @@ public class AvPlayerApi
         {
             var video = _scanner.GetVideoById(id);
             if (video == null) return Results.NotFound();
-            var jpg = Path.ChangeExtension(video.Path, ".jpg");
-            if (!File.Exists(jpg)) jpg = Path.ChangeExtension(video.Path, ".jpeg");
-            if (!File.Exists(jpg)) return Results.NotFound();
-            return Results.File(jpg, "image/jpeg");
+            var jpg = Utility.ResolveLocalCoverPath(video.Path);
+            if (jpg == null) return Results.NotFound();
+            var contentType = jpg.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+            return Results.File(jpg, contentType);
         });
 
         // ── Refresh scan ──

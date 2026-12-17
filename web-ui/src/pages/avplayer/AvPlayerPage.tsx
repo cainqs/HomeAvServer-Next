@@ -10,6 +10,7 @@ import { copyText } from '../../lib/clipboard'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { Spinner } from '../../components/ui/spinner'
+import { Cover } from '../../components/Cover'
 import { cn } from '../../lib/utils'
 
 interface AvVideo {
@@ -289,6 +290,14 @@ export function AvPlayerPage() {
     playingId != null,
   )
 
+  useHotkeys(
+    {
+      PageUp: () => { if (!searching && currentFolder !== 'random' && currentPage > 1) void loadVideos(currentFolder, currentPage - 1) },
+      PageDown: () => { if (!searching && currentFolder !== 'random' && currentPage < totalPages) void loadVideos(currentFolder, currentPage + 1) },
+    },
+    playingId == null,
+  )
+
   const playing = useMemo(() => currentList().find((v) => v.id === playingId) ?? null, [currentList, playingId])
 
   const statsText = searching
@@ -473,26 +482,21 @@ function Tab({ active, onClick, children }: { active: boolean; onClick: () => vo
 }
 
 function VideoCard({ video, cover, onClick }: { video: AvVideo; cover?: AvCover; onClick: () => void }) {
-  const [imgFailed, setImgFailed] = useState(false)
   const code = cover?.code ?? ''
+  const coverSrc = cover?.cover
+    ? (cover.cover.startsWith('/') ? `${avplayerOrigin()}${cover.cover}` : cover.cover)
+    : ''
   return (
     <div
       onClick={onClick}
       className="group cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)] transition-colors hover:border-[var(--accent)]"
     >
       <div className="relative aspect-video w-full overflow-hidden bg-[var(--bg-hover)]">
-        {cover?.cover && !imgFailed ? (
-          <img
-            src={cover.cover.startsWith('/') ? `${avplayerOrigin()}${cover.cover}` : cover.cover}
-            data-cover="1"
-            alt=""
-            loading="lazy"
-            className="h-full w-full object-cover transition-transform group-hover:scale-105"
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]">🎬</div>
-        )}
+        <Cover
+          url={coverSrc}
+          promptText="需要补封面"
+          className="h-full w-full object-cover transition-transform group-hover:scale-105"
+        />
         <span className="absolute right-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">
           {video.ext?.toUpperCase()}
         </span>

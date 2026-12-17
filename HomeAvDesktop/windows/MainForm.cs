@@ -38,7 +38,7 @@ public sealed class MainForm : Form
         MinimumSize = new Size(Math.Min(1100, wa.Width), Math.Min(700, wa.Height));
         StartPosition = FormStartPosition.CenterScreen;
         WindowState = FormWindowState.Maximized;
-        Icon = SystemIcons.Application;
+        Icon = LoadAppIcon();
         BackColor = Color.FromArgb(20, 22, 26);
 
         _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 26) };
@@ -51,6 +51,21 @@ public sealed class MainForm : Form
         {
             try { _tray.Visible = false; } catch { }
         };
+    }
+
+    private static Icon LoadAppIcon()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe))
+            {
+                var ic = Icon.ExtractAssociatedIcon(exe);
+                if (ic != null) return ic;
+            }
+        }
+        catch { }
+        return SystemIcons.Application;
     }
 
     private void SetupTray()
@@ -69,7 +84,7 @@ public sealed class MainForm : Form
 
         _tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = LoadAppIcon(),
             Text = "HomeAV Next",
             Visible = true,
             ContextMenuStrip = _trayMenu
@@ -447,7 +462,7 @@ public sealed class MainForm : Form
             Height = Math.Min(dwa.Height, Math.Max(820, (int)(dwa.Height * 0.88))),
             MinimumSize = new Size(Math.Min(1000, dwa.Width), Math.Min(660, dwa.Height)),
             StartPosition = FormStartPosition.CenterParent,
-            Icon = SystemIcons.Application,
+            Icon = LoadAppIcon(),
             BackColor = Color.FromArgb(20, 22, 26),
         };
         var wv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 26) };
@@ -947,6 +962,19 @@ public sealed class MainForm : Form
 
             case "showWindow":
                 Ui(ShowMainWindow);
+                Reply(id, true, JsonValue.Create(true));
+                break;
+
+            case "minimizeWindow":
+                Ui(() =>
+                {
+                    try
+                    {
+                        var f = Form.ActiveForm ?? this;
+                        f.WindowState = FormWindowState.Minimized;
+                    }
+                    catch { }
+                });
                 Reply(id, true, JsonValue.Create(true));
                 break;
 

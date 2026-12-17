@@ -6,6 +6,7 @@ import { Card } from '../../components/ui/card'
 import { Spinner } from '../../components/ui/spinner'
 import { Pill } from '../../components/ui/pill'
 import { confirmDialog } from '../../lib/confirm'
+import { useHotkeys } from '../../lib/useHotkeys'
 
 interface TaskListItem {
   id: number
@@ -171,6 +172,11 @@ export function TasksPage() {
       setBatchDeleting(false)
     }
   }
+
+  useHotkeys({
+    PageUp: () => { if (!logTask && !loading && page > 1) void load(page - 1) },
+    PageDown: () => { if (!logTask && !loading && page < totalPages) void load(page + 1) },
+  })
 
   return (
     <div className="p-6">

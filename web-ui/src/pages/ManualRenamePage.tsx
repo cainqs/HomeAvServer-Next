@@ -272,7 +272,12 @@ export function ManualRenamePage() {
                             : 'border-[var(--border)] hover:border-[var(--text-muted)]'
                         }`}
                       >
-                        <Cover url={c.cover} className="aspect-video w-full" />
+                        <Cover
+                          url={c.cover}
+                          localFile={selected && c.code && selected.name.toUpperCase().includes(c.code.toUpperCase()) ? selected.fullName : null}
+                          promptText="需要补封面"
+                          className="aspect-video w-full"
+                        />
                         <div className="p-2">
                           <p className="truncate text-xs font-semibold text-[var(--accent)]">{c.code}</p>
                           <p className="line-clamp-2 text-xs text-[var(--text-muted)]">{c.title}</p>
