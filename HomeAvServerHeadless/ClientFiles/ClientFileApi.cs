@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.StaticFiles;
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Text.Json;
 
 namespace HomeAvServerHeadless.ClientFiles;
@@ -942,6 +943,152 @@ public static class ClientFileApi
         {
             _coverSyncCts?.Cancel();
             return Results.Json(new { ok = true });
+        });
+
+        // ── 客户端本机配置备份 / 恢复（config/*.json + launcher.json/desktop.json）──
+        app.MapGet("/api/config-backup/export", () =>
+        {
+            try
+            {
+                var configDir = _opts.ConfigDir;
+                var dataDir = _opts.DataDir;
+                var files = new List<(string archivePath, string fullPath)>();
+                if (Directory.Exists(configDir))
+                {
+                    foreach (var f in Directory.EnumerateFiles(configDir, "*.json", SearchOption.TopDirectoryOnly)
+                                 .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    {
+                        files.Add(("config/" + Path.GetFileName(f), f));
+                    }
+                }
+                foreach (var name in new[] { "launcher.json", "desktop.json" })
+                {
+                    var p = Path.Combine(dataDir, name);
+                    if (File.Exists(p)) files.Add((name, p));
+                }
+                if (files.Count == 0)
+                    return Results.Json(new { ok = false, error = "没有可备份的配置文件" }, statusCode: 404);
+
+                using var ms = new MemoryStream();
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
+                {
+                    var manifest = new
+                    {
+                        type = "homeav-config-backup",
+                        version = 1,
+                        scope = "client",
+                        createdAt = DateTimeOffset.UtcNow.ToString("o"),
+                        files = files.Select(x =>
+                        {
+                            var fi = new FileInfo(x.fullPath);
+                            return new { path = x.archivePath, size = fi.Length, modifiedAt = fi.LastWriteTimeUtc.ToString("o") };
+                        }).ToList()
+                    };
+                    var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
+                    using (var es = manifestEntry.Open())
+                    using (var sw = new StreamWriter(es, new System.Text.UTF8Encoding(false)))
+                    {
+                        sw.Write(JsonSerializer.Serialize(manifest));
+                    }
+                    foreach (var (archivePath, fullPath) in files)
+                    {
+                        var entry = zip.CreateEntry(archivePath, CompressionLevel.Optimal);
+                        using var es = entry.Open();
+                        using var fs = File.OpenRead(fullPath);
+                        fs.CopyTo(es);
+                    }
+                }
+                var bytes = ms.ToArray();
+                return Results.File(bytes, "application/zip", $"homeav-client-config-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        });
+
+        app.MapPost("/api/config-backup/restore", async (HttpContext ctx) =>
+        {
+            try
+            {
+                if (!ctx.Request.HasFormContentType)
+                    return ErrorResults.BadRequest("multipart/form-data file 必填");
+                var form = await ctx.Request.ReadFormAsync();
+                var upload = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+                if (upload == null || upload.Length == 0)
+                    return ErrorResults.BadRequest("请选择配置备份 zip 文件");
+                if (upload.Length > 10 * 1024 * 1024)
+                    return ErrorResults.BadRequest("配置文件备份不能超过 10MB");
+
+                var configDir = _opts.ConfigDir;
+                var dataDir = _opts.DataDir;
+                var allowed = new List<(string archivePath, string destPath, byte[] bytes)>();
+                using (var zip = new ZipArchive(upload.OpenReadStream(), ZipArchiveMode.Read, leaveOpen: false))
+                {
+                    foreach (var entry in zip.Entries)
+                    {
+                        if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+                        var archivePath = entry.FullName.Replace('\\', '/').TrimStart('/');
+                        if (archivePath == "manifest.json") continue;
+                        string destPath;
+                        if (archivePath.StartsWith("config/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var name = archivePath.Substring("config/".Length);
+                            if (name.Length == 0 || name.Contains('/') || name.Contains('\\') || !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                                return ErrorResults.BadRequest($"备份包包含不允许的文件：{archivePath}");
+                            if (name.Contains("..")) return ErrorResults.BadRequest($"备份包路径非法：{archivePath}");
+                            destPath = Path.Combine(configDir, name);
+                        }
+                        else if (string.Equals(archivePath, "launcher.json", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(archivePath, "desktop.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            destPath = Path.Combine(dataDir, Path.GetFileName(archivePath));
+                        }
+                        else
+                        {
+                            return ErrorResults.BadRequest($"备份包包含不支持的文件：{archivePath}");
+                        }
+                        using var entryStream = entry.Open();
+                        using var ms = new MemoryStream();
+                        await entryStream.CopyToAsync(ms);
+                        if (ms.Length > 2 * 1024 * 1024)
+                            return ErrorResults.BadRequest($"配置文件过大：{archivePath}");
+                        var bytes = ms.ToArray();
+                        try
+                        {
+                            using var _ = JsonDocument.Parse(System.Text.Encoding.UTF8.GetString(bytes));
+                        }
+                        catch
+                        {
+                            return ErrorResults.BadRequest($"配置文件不是合法 JSON：{archivePath}");
+                        }
+                        allowed.Add((archivePath, destPath, bytes));
+                    }
+                }
+                if (allowed.Count == 0)
+                    return ErrorResults.BadRequest("备份包中没有可恢复的配置文件");
+
+                Directory.CreateDirectory(configDir);
+                Directory.CreateDirectory(dataDir);
+                foreach (var (archivePath, destPath, bytes) in allowed)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                    var tmp = destPath + ".restore-" + Guid.NewGuid().ToString("N") + ".tmp";
+                    await File.WriteAllBytesAsync(tmp, bytes);
+                    File.Move(tmp, destPath, overwrite: true);
+                }
+
+                try { DriveConfigStore.LoadClient(); } catch { }
+                try { ClientFilesConfigStore.Initialize(configDir); } catch { }
+                try { ApiConfigStore.Load(configDir); } catch { }
+                InvalidateLocalCaches();
+
+                return Results.Json(new
+                {
+                    ok = true,
+                    restored = allowed.Select(x => x.archivePath).ToList(),
+                    restartRequired = true,
+                    msg = $"已恢复客户端本机配置 {allowed.Count} 个文件；服务地址/启动模式等改动需重启客户端生效"
+                });
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
         });
     }
 

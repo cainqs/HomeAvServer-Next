@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArchiveRestore, DatabaseBackup, RefreshCw, ShieldAlert } from 'lucide-react'
+import { ArchiveRestore, DatabaseBackup, Download, RefreshCw, ShieldAlert, Upload } from 'lucide-react'
 import { get, post, upload } from '../api/client'
 import { OperationProgress } from '../components/OperationProgress'
 import { FolderPicker } from '../components/FolderPicker'
@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { confirmDialog } from '../lib/confirm'
+import { getLocalServiceInfo } from '../lib/localService'
 
 interface SetupStatus {
   dbConnected: boolean
@@ -52,6 +53,11 @@ export function BackupPage() {
   const [restoreMsg, setRestoreMsg] = useState('')
   const [restoreError, setRestoreError] = useState('')
   const finishedOpRef = useRef<string | null>(null)
+  const [configDownloading, setConfigDownloading] = useState(false)
+  const [configRestoring, setConfigRestoring] = useState(false)
+  const [configFile, setConfigFile] = useState<File | null>(null)
+  const [configMsg, setConfigMsg] = useState('')
+  const [configError, setConfigError] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -120,6 +126,67 @@ export function BackupPage() {
       setRestoreError((e as Error).message)
     } finally {
       setUploading(false)
+    }
+  }
+
+  async function downloadConfigBackup() {
+    setConfigDownloading(true)
+    setConfigError('')
+    setConfigMsg('')
+    try {
+      const token = (() => { try { return localStorage.getItem('avAuthToken') ?? '' } catch { return '' } })()
+      const headers: Record<string, string> = {}
+      if (token) headers['X-Auth-Token'] = token
+      const local = await getLocalServiceInfo()
+      const base = local?.url ? local.url.replace(/\/+$/, '') : ''
+      if (local?.token) headers['X-Local-Token'] = local.token
+      const res = await fetch(`${base}/api/config-backup/export`, { headers })
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`
+        try { const j = await res.json(); if (j?.error || j?.msg) msg = j.error || j.msg } catch { /* ignore */ }
+        throw new Error(msg)
+      }
+      const blob = await res.blob()
+      const cd = res.headers.get('Content-Disposition') || ''
+      const m = cd.match(/filename=([^;]+)/i)
+      const name = m ? m[1].replace(/"/g, '').trim() : `homeav-config-${Date.now()}.zip`
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      setConfigMsg(`已下载配置备份：${name}`)
+    } catch (e) {
+      setConfigError((e as Error).message)
+    } finally {
+      setConfigDownloading(false)
+    }
+  }
+
+  async function restoreConfig() {
+    if (!configFile) {
+      setConfigError('请先选择配置备份 zip 文件')
+      return
+    }
+    if (!await confirmDialog('确认用所选配置备份覆盖当前服务端配置？恢复后会立即重新加载配置，部分启动项需要重启服务。')) return
+    setConfigRestoring(true)
+    setConfigError('')
+    setConfigMsg('')
+    try {
+      const fd = new FormData()
+      fd.append('file', configFile)
+      const res = await upload<{ ok: boolean; restored?: string[]; msg?: string; error?: string }>('/api/config-backup/restore', fd)
+      if (!res.ok) throw new Error(res.error || res.msg || '恢复失败')
+      setConfigMsg(res.msg || `已恢复 ${res.restored?.length ?? 0} 个配置文件`)
+      setConfigFile(null)
+      await load()
+    } catch (e) {
+      setConfigError((e as Error).message)
+    } finally {
+      setConfigRestoring(false)
     }
   }
 
@@ -245,6 +312,40 @@ export function BackupPage() {
               }}
             />
           )}
+        </CardContent>
+      </Card>
+
+      <Card className="mt-6">
+        <CardHeader><CardTitle>配置备份与恢复</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-[var(--text-muted)]">
+            导出当前端配置目录中的 JSON 配置（服务端或 Windows/Mac 客户端本机配置：runtime-config.json、驱动器、约定文件夹、抓取、Bark、Jellyfin、launcher/desktop 等）。
+            备份包包含密码、密钥和 token，请妥善保管；不包含数据库数据（数据库请使用上方全库备份）。
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" onClick={downloadConfigBackup} disabled={configDownloading}>
+              <Download size={15} /> {configDownloading ? '打包中…' : '下载配置备份'}
+            </Button>
+          </div>
+          {configError && <p className="text-sm text-[var(--danger)]"><ShieldAlert size={14} className="inline" /> {configError}</p>}
+          {configMsg && <p className="text-xs text-[var(--text-muted)]">{configMsg}</p>}
+          <div className="border-t border-[var(--border)] pt-4 space-y-2">
+            <p className="text-sm font-medium">从配置备份恢复</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="file"
+                accept=".zip,application/zip"
+                onChange={(e) => { setConfigFile(e.target.files?.[0] ?? null); setConfigError(''); setConfigMsg('') }}
+                className="text-sm text-[var(--text)]"
+              />
+              <Button variant="danger" onClick={restoreConfig} disabled={configRestoring || !configFile}>
+                <Upload size={15} /> {configRestoring ? '恢复中…' : '恢复配置'}
+              </Button>
+            </div>
+            <p className="text-xs text-[var(--text-muted)]">
+              恢复会覆盖当前端配置并立即重新加载；端口/监听地址/服务地址等启动项需要重启对应服务或客户端后生效。执行前会再次确认。
+            </p>
+          </div>
         </CardContent>
       </Card>
     </div>
