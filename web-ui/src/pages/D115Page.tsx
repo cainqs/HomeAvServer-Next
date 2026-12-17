@@ -124,6 +124,12 @@ export function D115Page() {
   const [extError, setExtError] = useState('')
   const [preparedPath, setPreparedPath] = useState('')
 
+  // ── 115 离线下载批量队列（扩展执行）──
+  const [offlineUrls, setOfflineUrls] = useState('')
+  const [offlineSubmitting, setOfflineSubmitting] = useState(false)
+  const [offlineMsg, setOfflineMsg] = useState('')
+  const [offlineQueue, setOfflineQueue] = useState<{ pending: number; processing: number; lastResult: { batchId: string; ok: boolean; msg: string; added: number; urlCount?: number } | null }>({ pending: 0, processing: 0, lastResult: null })
+
   // ── 文件多选下载 ──
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -131,6 +137,41 @@ export function D115Page() {
   useEffect(() => {
     setSelected(new Set())
   }, [browseRows])
+
+  async function loadOfflineQueue() {
+    try {
+      const r = await get<{ ok: boolean; pending?: number; processing?: number; lastResult?: { batchId: string; ok: boolean; msg: string; added: number; urlCount?: number } | null }>('/api/d115/offline-add/status')
+      if (r?.ok) setOfflineQueue({ pending: r.pending ?? 0, processing: r.processing ?? 0, lastResult: r.lastResult ?? null })
+    } catch { /* ignore */ }
+  }
+
+  async function submitOfflineBatch() {
+    const urls = offlineUrls.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+    if (urls.length === 0) { setOfflineMsg('请先输入至少一个磁力链接或 HTTP 链接'); return }
+    setOfflineSubmitting(true)
+    setOfflineMsg('')
+    try {
+      const r = await post<{ ok: boolean; batchId?: string; count?: number; pending?: number; msg?: string }>('/api/d115/offline-add/enqueue', { urls })
+      if (!r.ok) throw new Error(r.msg || '入队失败')
+      setOfflineMsg(`已入队批次 ${r.batchId}（${r.count} 个链接），等待 115 扩展处理…`)
+      setOfflineUrls('')
+      await loadOfflineQueue()
+    } catch (e) {
+      setOfflineMsg((e as Error).message)
+    } finally {
+      setOfflineSubmitting(false)
+    }
+  }
+
+  async function clearOfflineQueue() {
+    try {
+      await post('/api/d115/offline-add/clear', {})
+      setOfflineMsg('已清空待处理队列')
+      await loadOfflineQueue()
+    } catch (e) {
+      setOfflineMsg((e as Error).message)
+    }
+  }
 
   async function loadSession() {
     try {
@@ -383,6 +424,12 @@ export function D115Page() {
   const sessionValid = !!(session && session.cookie)
   const statusValid = !!(status && status.ok)
 
+  useEffect(() => {
+    void loadOfflineQueue()
+    const t = setInterval(() => { void loadOfflineQueue() }, 4000)
+    return () => clearInterval(t)
+  }, [])
+
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">115 网盘</h1>
@@ -466,6 +513,41 @@ export function D115Page() {
 
       {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
       {notice && <p className="mt-3 text-sm text-[var(--success)]">{notice}</p>}
+
+      {/* 批量添加离线下载（由扩展在 115 页面执行） */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>批量添加离线下载（扩展执行）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-[var(--text-muted)]">
+            每行一个磁力链接或 HTTP 链接；整个批次作为一条队列消息入队，由已安装的 115 Chrome 扩展在已登录的 115 云下载页中批量提交。
+          </p>
+          <textarea
+            className="min-h-28 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text)] shadow-[inset_0_1px_2px_rgb(0_0_0/0.25)] transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--ring)]"
+            placeholder={'magnet:?xt=urn:btih:...\nmagnet:?xt=urn:btih:...\nhttps://...'}
+            value={offlineUrls}
+            onChange={(e) => setOfflineUrls(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={submitOfflineBatch} disabled={offlineSubmitting || !offlineUrls.trim()}>
+              {offlineSubmitting ? '入队中…' : '批量添加到 115 离线下载'}
+            </Button>
+            <Button variant="outline" onClick={clearOfflineQueue} disabled={offlineQueue.pending === 0 && offlineQueue.processing === 0}>
+              清空待处理队列
+            </Button>
+            <span className="text-xs text-[var(--text-muted)]">
+              待处理 {offlineQueue.pending} 批 · 处理中 {offlineQueue.processing} 批
+            </span>
+          </div>
+          {offlineMsg && <p className="text-xs text-[var(--text-muted)]">{offlineMsg}</p>}
+          {offlineQueue.lastResult && (
+            <p className={`text-xs ${offlineQueue.lastResult.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
+              最近结果：批次 {offlineQueue.lastResult.batchId}（{offlineQueue.lastResult.urlCount ?? 0} 个链接）· {offlineQueue.lastResult.ok ? '成功' : '失败'}{offlineQueue.lastResult.added > 0 ? ` · 新增 ${offlineQueue.lastResult.added} 个` : ''} · {offlineQueue.lastResult.msg}
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       {/* 离线任务列表（只读） */}
       <Card className="mt-6">

@@ -49,6 +49,23 @@ namespace Managers.Helper
         const string macCheckRegexString = @"^([0-9a-fA-F]{2})(([/s:-][0-9a-fA-F]{2}){5})$";
         private static readonly Regex MacCheckRegex = new(macCheckRegexString);
 
+        /// <summary>
+        /// 查找视频文件同目录下的同名封面（.jpg / .jpeg / .png，大小写不敏感）。
+        /// 仅对视频扩展名的文件生效；找不到返回 null。
+        /// </summary>
+        public static string ResolveLocalCoverPath(string videoPath)
+        {
+            if (string.IsNullOrWhiteSpace(videoPath)) return null;
+            var ext = Path.GetExtension(videoPath);
+            if (string.IsNullOrEmpty(ext) || !VideoExtensionSet.Contains(ext.TrimStart('.'))) return null;
+            foreach (var coverExt in new[] { ".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG" })
+            {
+                var candidate = Path.ChangeExtension(videoPath, coverExt);
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+
         public static string GetFileName(string fullName, bool extension)
         {
             FileInfo f = new FileInfo(fullName);

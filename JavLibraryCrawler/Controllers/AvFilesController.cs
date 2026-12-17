@@ -69,6 +69,41 @@ public class AvFilesController : ControllerBase
         });
     }
 
+    /// <summary>批量判断一批番号在本地索引（source=everything）中是否存在；供 115 扩展云下载页角标使用。</summary>
+    [HttpPost("local-exists")]
+    public async Task<ActionResult> LocalExists([FromBody] LocalExistsRequest? req)
+    {
+        var codes = (req?.Codes ?? new List<string>())
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (codes.Count == 0) return Ok(new { ok = true, existing = Array.Empty<string>(), results = new Dictionary<string, object>() });
+
+        var map = await _index.LookupAsync(codes, AvFileSources.Everything);
+        var existing = new List<string>();
+        var results = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in codes)
+        {
+            var norm = FavoriteCode.Normalize(code);
+            if (norm.Length > 0 && map.TryGetValue(norm, out var list) && list.Count > 0)
+            {
+                existing.Add(code);
+                results[norm] = new
+                {
+                    files = list.Select(e => new
+                    {
+                        fileName = e.FileName,
+                        fileSize = e.FileSize,
+                        path = e.Path,
+                        driveLetter = e.DriveLetter,
+                    }).ToList()
+                };
+            }
+        }
+        return Ok(new { ok = true, existing, results });
+    }
+
     /// <summary>
     /// 手动触发扫描。source=all|everything|115；wait=false（默认）后台执行立即返回，wait=true 等待完成并返回结果。
     /// </summary>
@@ -104,4 +139,9 @@ public class AvFilesController : ControllerBase
         }
         return Ok(new { started = true, outcomes });
     }
+}
+
+public class LocalExistsRequest
+{
+    public List<string>? Codes { get; set; }
 }

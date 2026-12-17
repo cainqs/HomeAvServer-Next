@@ -6,6 +6,7 @@ import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { confirmDialog } from '../lib/confirm'
+import { useHotkeys } from '../lib/useHotkeys'
 
 interface KeepFile {
   fullName: string
@@ -128,6 +129,11 @@ export function ChooseKeepPage() {
     }
   }
 
+  useHotkeys({
+    PageUp: () => setPage((p) => Math.max(0, p - 1)),
+    PageDown: () => setPage((p) => Math.min(totalPages - 1, p + 1)),
+  })
+
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">选择保留</h1>
@@ -197,7 +203,7 @@ export function ChooseKeepPage() {
               }`}
             >
               <div className="relative">
-                <Cover url={c.cover} className="aspect-video w-full" />
+                <Cover url={c.cover} localFile={c.fullName} promptText="需要补封面" className="aspect-video w-full" />
                 <input
                   type="checkbox"
                   checked={selected.has(c.fullName)}

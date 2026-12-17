@@ -178,6 +178,15 @@ public static class ClientFileApi
         // ── 本机目录浏览 ──
         app.MapGet("/api/browse", HandleBrowse);
 
+        // ── 本地同名封面（视频同目录同名 .jpg/.jpeg/.png）──
+        app.MapGet("/api/local-cover", (string? file) =>
+        {
+            var coverPath = Utility.ResolveLocalCoverPath(file ?? "");
+            if (coverPath == null) return Results.NotFound();
+            var contentType = coverPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+            return Results.File(coverPath, contentType);
+        });
+
         // ── 设置（阈值来自服务器配置；服务器不可达时回退默认 0.5GB）──
         app.MapGet("/api/settings", async (HttpContext ctx) =>
         {

@@ -36,6 +36,27 @@
     <button id="upload">立即上传登录态</button>
   </div>
   <div id="status">加载中…</div>
+
+  <h2 style="font-size:15px;margin-top:28px;">115 批量离线下载</h2>
+  <p class="hint">扩展会定时从 HomeAvServer 拉取「批量离线任务」队列，在 Chrome 已登录的 115 云下载页中自动填入磁力链接并提交。</p>
+  <label style="display:flex;align-items:center;gap:8px;font-weight:500;">
+    <input id="offlineEnabled" type="checkbox" checked /> 启用自动处理批量离线任务
+  </label>
+  <label>队列检查间隔（分钟）
+    <input id="offlineIntervalMinutes" type="number" min="0.5" step="0.5" value="1" />
+  </label>
+  <div class="row">
+    <button class="primary" id="pollOffline">立即检查离线任务队列</button>
+  </div>
+  <div id="offlineStatus" style="margin-top:16px;padding:10px;background:#f5f5f5;border-radius:6px;font-size:13px;white-space:pre-wrap;">尚无记录</div>
+
+  <h2 style="font-size:15px;margin-top:28px;">云下载页本地文件角标</h2>
+  <p class="hint">在 115 云下载页面浏览时，在 AV 文件/文件夹（按文件夹内最大文件）旁显示「本地已有 / 本地没有」。</p>
+  <label style="display:flex;align-items:center;gap:8px;font-weight:500;">
+    <input id="showLocalBadges" type="checkbox" checked /> 显示本地是否存在角标
+  </label>
+  <div id="badgeStatus" style="margin-top:16px;padding:10px;background:#f5f5f5;border-radius:6px;font-size:13px;white-space:pre-wrap;">尚无角标扫描记录</div>
+
   <script src="options.js"></script>
 </body>
 </html>

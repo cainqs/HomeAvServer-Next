@@ -728,6 +728,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "showWindow":
             DispatchQueue.main.async { self.showWindow() }
             reply(id, ok: true, result: true)
+        case "minimizeWindow":
+            DispatchQueue.main.async {
+                if let key = NSApp.keyWindow ?? self.window {
+                    key.miniaturize(nil)
+                }
+            }
+            reply(id, ok: true, result: true)
         default:
             reply(id, ok: false, error: "未知的原生方法：\(method)")
         }

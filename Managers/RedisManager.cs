@@ -18,6 +18,11 @@ public interface IRedisClient
     Task<T> GetASync<T>(string key);
     Task<bool> SetASync(string key, string value, int expire = -1, RedisExistence? redisExistence = null);
     Task<bool> SetHashWithExpireInSecondsAsync(string key, string field, string value, int seconds);
+    Task<long> LPushAsync(string key, string value);
+    Task<string> RPopLPushAsync(string source, string destination);
+    Task<long> LRemAsync(string key, long count, string value);
+    Task<long> LLenAsync(string key);
+    Task<string[]> LRangeAsync(string key, long start, long stop);
 }
 
 public class RedisClient : IRedisClient
@@ -107,4 +112,19 @@ public class RedisClient : IRedisClient
 
     public Task<bool> DeleteAllKeyAsync(string key) =>
         ExecuteAsync(nameof(DeleteAllKeyAsync), () => _client.DelAsync(key).ContinueWith(_ => true, TaskContinuationOptions.OnlyOnRanToCompletion));
+
+    public Task<long> LPushAsync(string key, string value) =>
+        ExecuteAsync(nameof(LPushAsync), () => _client.LPushAsync(key, value), 0L);
+
+    public Task<string> RPopLPushAsync(string source, string destination) =>
+        ExecuteAsync(nameof(RPopLPushAsync), () => _client.RPopLPushAsync(source, destination), (string)null);
+
+    public Task<long> LRemAsync(string key, long count, string value) =>
+        ExecuteAsync(nameof(LRemAsync), () => _client.LRemAsync(key, count, value), 0L);
+
+    public Task<long> LLenAsync(string key) =>
+        ExecuteAsync(nameof(LLenAsync), () => _client.LLenAsync(key), 0L);
+
+    public Task<string[]> LRangeAsync(string key, long start, long stop) =>
+        ExecuteAsync(nameof(LRangeAsync), () => _client.LRangeAsync(key, start, stop), Array.Empty<string>());
 }
