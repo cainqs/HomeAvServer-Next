@@ -764,8 +764,8 @@ export function ConfigPage() {
         <CardHeader>
           <CardTitle>文件控制功能{localFiles ? '（服务器）' : ''}</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            控制是否提供会修改/移动/删除现有文件的功能：清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等。
-            服务器默认关闭；关闭后服务器 Web 端以及连接本服务器的桌面客户端都不展示这些功能。补封面、番号播放等文件读取类功能不受影响。
+            控制是否在服务器 Web 端提供会修改/移动/删除现有文件的功能：清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等。
+            服务器默认关闭；关闭后只影响服务器 Web 端，不影响已连接的桌面客户端（客户端由自己的本机开关控制）。补封面、番号播放等文件读取类功能不受影响。
           </p>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -805,11 +805,8 @@ export function ConfigPage() {
                 }}
               />
               <p className="text-xs text-[var(--text-muted)]">
-                客户端默认开启。仅当服务器与本机客户端都开启时才生效；服务器未开启时客户端也不展示这些功能。补封面、番号播放等文件读取类功能不受影响。
+                客户端默认开启，独立于服务器开关；本机开关关闭时客户端不展示这些功能。服务器文件控制开关只影响服务器 Web 端，不影响桌面客户端。补封面、番号播放等文件读取类功能不受影响。
               </p>
-              {cfg.fileControl?.enabled === false && localFiles.fileControlEnabled !== false && (
-                <p className="text-xs text-[var(--warn,#f59e0b)]">服务器端文件控制功能当前未开启，本机客户端的修改文件功能不会展示。</p>
-              )}
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field
