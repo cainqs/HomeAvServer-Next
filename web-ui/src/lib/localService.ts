@@ -69,6 +69,8 @@ export function isLocalFileApi(path: string): boolean {
   }
   if (
     p === '/api/operations' ||
+    p === '/api/config-backup/export' ||
+    p === '/api/config-backup/restore' ||
     p === '/api/settings' ||
     p === '/api/drives' ||
     p === '/api/browse' ||
