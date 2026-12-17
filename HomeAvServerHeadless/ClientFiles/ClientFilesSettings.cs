@@ -12,6 +12,10 @@ public sealed class ClientFilesConfig
 
     /// <summary>Everything HTTP Base URL（仅 everything 模式使用），例如 http://127.0.0.1:61010。</summary>
     public string EverythingBaseUrl { get; set; } = "";
+
+    /// <summary>是否在本机客户端提供文件控制功能（清理/重命名/保留/去重等修改文件操作）。客户端默认开启；
+    /// 实际生效还需服务器端文件控制开关也开启。</summary>
+    public bool FileControlEnabled { get; set; } = true;
 }
 
 public sealed class ClientFilesRuntimeOptions
@@ -76,6 +80,6 @@ public static class ClientFilesConfigStore
         var mode = (cfg.IndexMode ?? "").Trim().ToLowerInvariant();
         if (mode != "everything") mode = "builtin";
         var baseUrl = (cfg.EverythingBaseUrl ?? "").Trim().TrimEnd('/');
-        return new ClientFilesConfig { IndexMode = mode, EverythingBaseUrl = baseUrl };
+        return new ClientFilesConfig { IndexMode = mode, EverythingBaseUrl = baseUrl, FileControlEnabled = cfg.FileControlEnabled };
     }
 }

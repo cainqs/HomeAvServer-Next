@@ -86,6 +86,14 @@ public class ManagementApi
             : ErrorResults.Forbidden("路径不在受管盘内，已拒绝该操作");
     }
 
+    /// <summary>文件控制功能开关守卫：服务器未开启文件控制时拒绝修改文件类操作。</summary>
+    private static IResult? GuardFileControl()
+    {
+        return ManagementSetting.FileControlEnabled
+            ? null
+            : ErrorResults.Forbidden("文件控制功能未启用：请在配置中心开启后再使用清理、重命名、保留、去重等修改文件操作");
+    }
+
     /// <summary>解析展示源别名 → LG input-alt 编码。返回 -1 表示未知别名。</summary>
     private static int MonitorInputCode(string source)
     {
@@ -496,6 +504,9 @@ public class ManagementApi
                 return ErrorResults.BadRequest("Path is required");
             }
 
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
+
             var blocked = GuardPath(body.Path);
             if (blocked != null) return blocked;
 
@@ -534,6 +545,9 @@ public class ManagementApi
             {
                 return ErrorResults.BadRequest("Path is required");
             }
+
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
 
             var blocked = GuardPath(body.Path);
             if (blocked != null) return blocked;
@@ -698,6 +712,9 @@ public class ManagementApi
                 return ErrorResults.BadRequest("moveFile and finalName are required");
             }
 
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
+
             var blocked = GuardPath(body.MoveFile);
             if (blocked != null) return blocked;
 
@@ -757,6 +774,9 @@ public class ManagementApi
             {
                 return ErrorResults.BadRequest("No files");
             }
+
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
 
             // 整批做路径白名单校验：任一文件不在受管盘内，整请求拒绝，避免部分删除。
             foreach (var p in body.Files.Where(p => !string.IsNullOrWhiteSpace(p)))
@@ -836,6 +856,9 @@ public class ManagementApi
                 return ErrorResults.BadRequest("files and dest are required");
             }
 
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
+
             // 目标目录必须在受管盘内，防止把文件批量移出受管区覆盖任意位置
             var destBlocked = GuardPath(body.Dest);
             if (destBlocked != null) return destBlocked;
@@ -879,6 +902,9 @@ public class ManagementApi
             {
                 return ErrorResults.BadRequest("No files");
             }
+
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
 
             foreach (var f in files)
             {
@@ -1226,6 +1252,9 @@ public class ManagementApi
                 return ErrorResults.BadRequest("file is required");
             }
 
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
+
             var blocked = GuardPath(body.File);
             if (blocked != null) return blocked;
 
@@ -1516,6 +1545,9 @@ public class ManagementApi
                 return ErrorResults.BadRequest("No groups");
             }
 
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
+
             try
             {
                 var data = groups.ToDictionary(
@@ -1539,6 +1571,9 @@ public class ManagementApi
             {
                 return ErrorResults.BadRequest("Path is required");
             }
+
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
 
             var (opId, response) = OperationRunner.StartBackground("fixcode", "",
                 async op =>
@@ -1777,7 +1812,8 @@ public class ManagementApi
                 port = ManagementSetting.Port,
                 avPlayerPort = AvPlayerSetting.Port,
                 portalPort = PortalSetting.Port,
-                managedDrives = ManagementSetting.ManagedDrives
+                managedDrives = ManagementSetting.ManagedDrives,
+                fileControlEnabled = ManagementSetting.FileControlEnabled
             });
         });
 
@@ -2217,6 +2253,9 @@ public class ManagementApi
         {
             return ErrorResults.BadRequest("No data");
         }
+
+        var fcBlocked = GuardFileControl();
+        if (fcBlocked != null) return fcBlocked;
 
         var files = body.Groups.SelectMany(g => g.Files)
             .Select(f => new MyFileInfoWin

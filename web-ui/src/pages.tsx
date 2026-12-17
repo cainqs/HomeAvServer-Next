@@ -41,15 +41,17 @@ export interface PageDef {
   icon: ReactNode
   element: ReactNode
   dividerBefore?: boolean
+  /** 修改文件类功能：服务器/客户端未开启文件控制时隐藏且不注册页面。 */
+  requiresFileControl?: boolean
 }
 
 export const pages: PageDef[] = [
   { path: '/dashboard', title: '仪表盘', icon: <LayoutDashboard size={17} />, element: <DashboardPage /> },
-  { path: '/remove-folder', title: '清理文件夹', icon: <Trash2 size={17} />, element: <RemoveFolderPage /> },
-  { path: '/rename', title: '批量重命名', icon: <Tags size={17} />, element: <RenamePage /> },
-  { path: '/manual-rename', title: '手动重命名', icon: <FileEdit size={17} />, element: <ManualRenamePage /> },
-  { path: '/duplicate', title: '去重', icon: <CopyCheck size={17} />, element: <DuplicatePage /> },
-  { path: '/choose-keep', title: '选择保留', icon: <FolderCheck size={17} />, element: <ChooseKeepPage /> },
+  { path: '/remove-folder', title: '清理文件夹', icon: <Trash2 size={17} />, element: <RemoveFolderPage />, requiresFileControl: true },
+  { path: '/rename', title: '批量重命名', icon: <Tags size={17} />, element: <RenamePage />, requiresFileControl: true },
+  { path: '/manual-rename', title: '手动重命名', icon: <FileEdit size={17} />, element: <ManualRenamePage />, requiresFileControl: true },
+  { path: '/duplicate', title: '去重', icon: <CopyCheck size={17} />, element: <DuplicatePage />, requiresFileControl: true },
+  { path: '/choose-keep', title: '选择保留', icon: <FolderCheck size={17} />, element: <ChooseKeepPage />, requiresFileControl: true },
   { path: '/play-recent', title: '最近播放', icon: <Clock3 size={17} />, element: <PlayRecentPage /> },
   { path: '/play', title: '播放', icon: <PlayCircle size={17} />, element: <PlayPage /> },
   { path: '/db', title: '数据库', icon: <Database size={17} />, element: <DbPage /> },
