@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ExternalLink, FilterX, Heart, List, RefreshCw, Search, Shuffle, Trash2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ExternalLink, FilterX, Heart, List, RefreshCw, Search, Shuffle, Subtitles, Trash2, X } from 'lucide-react'
 import { post } from '../api/client'
 import { useOperation } from '../api/useOperation'
 import { Cover } from '../components/Cover'
@@ -17,6 +17,7 @@ import { copyText } from '../lib/clipboard'
 import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
 import { confirmDialog } from '../lib/confirm'
+import { generateSubtitle } from '../lib/subtitle'
 
 interface PlayTabFile {
   filePath: string
@@ -37,6 +38,17 @@ function codePrefix(code: string): string {
 
 // 封面网格每页条数（与桌面端 PlayTab 的 PlayPageSize=20 对齐）
 const PLAY_PAGE_SIZE = 20
+
+function compareByCode(a: PlayTabFile, b: PlayTabFile): number {
+  const ca = (a.code || '').trim()
+  const cb = (b.code || '').trim()
+  if (!ca && !cb) return a.filePath.localeCompare(b.filePath, undefined, { numeric: true, sensitivity: 'base' })
+  if (!ca) return 1
+  if (!cb) return -1
+  const byCode = ca.localeCompare(cb, undefined, { numeric: true, sensitivity: 'base' })
+  if (byCode !== 0) return byCode
+  return a.filePath.localeCompare(b.filePath, undefined, { numeric: true, sensitivity: 'base' })
+}
 
 // 磁盘未挂载自愈：列表为空且检测到离线盘时，每 45s 自动重拉一次
 const AUTO_RETRY_MS = 45000
@@ -136,6 +148,7 @@ export function PlayPage() {
     setLoading(true)
     setError('')
     setMsg('')
+    setPage(1)
     setSelected(new Set())
     setLoadOpId(null)
     if (afterLoad) setAfterLoadHook(() => afterLoad)
@@ -227,7 +240,7 @@ export function PlayPage() {
       if (!q) return true
       const hay = `${f.code} ${f.title} ${(f.actors ?? []).join(' ')} ${f.director} ${f.publisher}`.toLowerCase()
       return hay.includes(q)
-    })
+    }).sort(compareByCode)
   }, [files, query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, favorites])
 
   // 随机模式列表：只依赖打乱顺序和文件库，不受筛选/收藏后台刷新影响（避免翻页时被重置回第 1 页）
@@ -240,11 +253,11 @@ export function PlayPage() {
   // 视图层最终显示的列表：随机模式下按打乱后的完整顺序展示全部文件（可翻页）；否则展示筛选后
   const display = shuffledDisplay ?? filtered
 
-  // 分页：视图每次变化回到第 1 页；翻页不会改变已打乱的顺序。
+  // 只在用户主动切换筛选/随机时回到第 1 页；收藏后台刷新等不重置页码。
   // 随机视图单页展示 25 个，仍可在全部打乱结果中翻页；其它视图维持 PLAY_PAGE_SIZE。
   useEffect(() => {
     setPage(1)
-  }, [display])
+  }, [query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, randomOrder])
 
   const pageSize = randomOrder ? 25 : PLAY_PAGE_SIZE
   const totalPages = display.length > 0 ? Math.ceil(display.length / pageSize) : 1
@@ -656,6 +669,16 @@ export function PlayPage() {
                 }}
               >
                 刷新封面
+              </button>
+              <button
+                type="button"
+                className="flex items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] hover:bg-[var(--border)]"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void generateSubtitle(f.filePath)
+                }}
+              >
+                <Subtitles size={11} /> 生成字幕
               </button>
               {fileControl && (
                 <button

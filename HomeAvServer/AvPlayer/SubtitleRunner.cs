@@ -20,7 +20,22 @@ public static class SubtitleRunner
     private static readonly string FFprobe = Environment.GetEnvironmentVariable("HOMEAV_FFPROBE") ?? "/opt/homebrew/bin/ffprobe";
     private static readonly string Mw = Environment.GetEnvironmentVariable("HOMEAV_MW") ?? "/opt/homebrew/bin/mw";
     private static readonly string Python3 = Environment.GetEnvironmentVariable("HOMEAV_PYTHON3") ?? "/usr/bin/python3";
-    private static readonly string ScriptsDir = Environment.GetEnvironmentVariable("HOMEAV_SUBTITLE_SCRIPTS") ?? Path.Combine(HomeDir, "HomeAvServer", "scripts", "avsub");
+    private static string ResolveScriptsDir()
+    {
+        var candidates = new List<string>();
+        var env = Environment.GetEnvironmentVariable("HOMEAV_SUBTITLE_SCRIPTS");
+        if (!string.IsNullOrWhiteSpace(env)) candidates.Add(env);
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "scripts", "avsub"));
+        candidates.Add(Path.Combine(HomeDir, "Code", "HomeAvServer-Next", "scripts", "avsub"));
+        candidates.Add(Path.Combine(HomeDir, "Code", "HomeAvServer", "scripts", "avsub"));
+        candidates.Add(Path.Combine(HomeDir, "HomeAvServer", "scripts", "avsub"));
+        foreach (var c in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(c) && File.Exists(Path.Combine(c, "local_translate.py"))) return c;
+        }
+        return candidates[0] ?? Path.Combine(HomeDir, "HomeAvServer", "scripts", "avsub");
+    }
+    private static readonly string ScriptsDir = ResolveScriptsDir();
     private static readonly string TranslatePy = Path.Combine(ScriptsDir, "local_translate.py");
     private static readonly string StyleRef = Path.Combine(ScriptsDir, "style-ref-example.json");
     private static readonly string TermsRef = Path.Combine(ScriptsDir, "terms.json");
@@ -382,8 +397,16 @@ public static class SubtitleRunner
         else await p.WaitForExitAsync(ct);
         await Task.WhenAll(errTask, outTask);
         var err = (await errTask).Trim();
+        var outp = (await outTask).Trim();
         if (p.ExitCode != 0)
-            throw new InvalidOperationException($"{Path.GetFileName(exe)} 退出码 {p.ExitCode}: {err}");
+        {
+            var detail = err;
+            if (string.IsNullOrEmpty(detail) && outp.Length > 0)
+                detail = outp.Length > 600 ? outp[^600..] : outp;
+            else if (!string.IsNullOrEmpty(outp))
+                detail = (detail + " | stdout尾: " + (outp.Length > 400 ? outp[^400..] : outp));
+            throw new InvalidOperationException($"{Path.GetFileName(exe)} 退出码 {p.ExitCode}: {detail}");
+        }
         return err;
     }
 }

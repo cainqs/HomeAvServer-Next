@@ -68,7 +68,6 @@ export function isLocalFileApi(path: string): boolean {
     return p.slice('/api/operation/'.length).startsWith('lf')
   }
   if (
-    p === '/api/operations' ||
     p === '/api/config-backup/export' ||
     p === '/api/config-backup/restore' ||
     p === '/api/settings' ||
@@ -94,8 +93,6 @@ export function isLocalFileApi(path: string): boolean {
     p === '/api/codeplay/find' ||
     p === '/api/thumbnail' ||
     p === '/api/subtitle/videos' ||
-    p === '/api/subtitle/generate' ||
-    p === '/api/subtitle/stop' ||
     p === '/api/cover-sync/start' ||
     p === '/api/cover-sync/stop'
   ) {

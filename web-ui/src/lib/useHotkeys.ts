@@ -39,7 +39,9 @@ export function useHotkeys(
       // 确认弹窗等模态框打开时，不触发页面快捷键（交给弹窗自己处理 Enter/Escape）
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
       const target = e.target as HTMLElement | null
-      if (isTextEditingTarget(target)) return
+      const isPagingKey = e.key === 'PageUp' || e.key === 'PageDown'
+      // 输入框聚焦时：除翻页键外不触发页面快捷键（翻页键仍交给分页页面处理）
+      if (isTextEditingTarget(target) && !isPagingKey) return
       // 回车交给当前聚焦的交互组件（按钮/链接/输入等）原生处理
       if (e.key === 'Enter' && isInteractiveTarget(target)) return
       const handler = ref.current[e.key] || (e.code === 'Space' || e.key === 'Spacebar' ? ref.current[' '] : undefined)

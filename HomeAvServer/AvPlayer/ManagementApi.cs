@@ -1845,51 +1845,68 @@ public class ManagementApi
         .WithName("StopCoverSync")
         .WithSummary("停止正在运行的补封面任务");
 
-        // ── 字幕生成：对一部 AV 走本地链路产出 -C.mkv（ffmpeg 提音轨 → mw 转写 ja → qwen 本地译中 → ffmpeg 封装）──
+        // ── 字幕生成队列：一次只执行 1 个，其余排队；支持重排队列顺序 / 移除排队任务 ──
         app.MapPost("/api/subtitle/generate", (SubtitleRequest? req) =>
         {
-            var videoPath = (req?.Path ?? req?.VideoPath ?? "").Trim();
+            var videoPath = ResolveSubtitleServerPath((req?.Path ?? req?.VideoPath ?? "").Trim());
             if (videoPath.Length == 0)
                 return ErrorResults.BadRequest("缺少视频路径（body: {\"path\":\"/挂载/xx.mp4\"}）");
             if (!File.Exists(videoPath))
                 return ErrorResults.BadRequest($"视频不存在: {videoPath}");
-
-            if (Interlocked.CompareExchange(ref _subtitleRunning, 1, 0) != 0)
-                return Results.Json(new { ok = false, error = "已有字幕生成任务在运行中", msg = "已有字幕生成任务在运行中" }, statusCode: 409);
-
-            var cts = new CancellationTokenSource();
-            _subtitleCts = cts;
-            var (opId, _) = OperationRunner.StartBackground("subtitle", $"开始为 {Path.GetFileName(videoPath)} 生成本地中文字幕…", async op =>
+            var engaged = string.IsNullOrWhiteSpace(req?.Engine) ? "whisperjav" : req!.Engine!;
+            var (taskId, fileName, taskOpId, queued, position) = SubtitleQueue.Enqueue(videoPath, engaged);
+            return Results.Json(new
             {
-                try
-                {
-                    await SubtitleRunner.RunAsync(op, videoPath, cts.Token, string.IsNullOrWhiteSpace(req?.Engine) ? "whisperjav" : req!.Engine);
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref _subtitleRunning, 0);
-                    _subtitleCts = null;
-                    cts.Dispose();
-                }
+                ok = true,
+                taskId,
+                id = taskId,
+                opId = taskOpId,
+                video = fileName,
+                queued,
+                position
             });
-            return Results.Json(new { ok = true, opId, video = Path.GetFileName(videoPath) });
         })
         .WithOpenApi()
         .WithName("StartSubtitleGenerate")
-        .WithSummary("字幕生成：对一部 AV 生成带中文字幕的 -C.mkv（WhisperJAV 转写 + 本地 Qwen 译中，内容不出机）");
+        .WithSummary("提交字幕生成任务（正在执行时自动排队，返回队列位置）");
+
+        app.MapGet("/api/subtitle/queue", () => Results.Json(SubtitleQueue.Snapshot()))
+        .WithOpenApi()
+        .WithName("GetSubtitleQueue")
+        .WithSummary("查询字幕任务队列（正在执行 + 排队中）");
+
+        app.MapPost("/api/subtitle/queue/reorder", (SubtitleReorderRequest? req) =>
+        {
+            var ids = req?.Ids ?? new List<string>();
+            var ok = SubtitleQueue.Reorder(ids);
+            return Results.Json(new { ok, msg = ok ? "" : "队列顺序参数无效（ids 必须与当前排队任务一致）" });
+        })
+        .WithOpenApi()
+        .WithName("ReorderSubtitleQueue")
+        .WithSummary("调整字幕排队任务顺序（提交排队 id 的完整新顺序）");
+
+        app.MapPost("/api/subtitle/queue/remove", (SubtitleRemoveRequest? req) =>
+        {
+            var ok = SubtitleQueue.RemoveQueued(req?.Id ?? "");
+            return Results.Json(new { ok, msg = ok ? "" : "未找到该排队任务" });
+        })
+        .WithOpenApi()
+        .WithName("RemoveSubtitleQueueItem")
+        .WithSummary("移除一个字幕排队任务");
 
         app.MapPost("/api/subtitle/stop", () =>
         {
-            _subtitleCts?.Cancel();
-            return Results.Json(new { ok = true });
+            var stopped = SubtitleQueue.StopRunning();
+            return Results.Json(new { ok = true, stopped });
         })
         .WithOpenApi()
         .WithName("StopSubtitleGenerate")
-        .WithSummary("停止正在运行的字幕生成任务");
+        .WithSummary("停止当前正在运行的字幕生成任务（队列中的下一个会自动继续）");
 
         // ── 字幕选片辅助：列目录下的视频文件（前端用于定位到具体 AV 文件）──
         app.MapGet("/api/subtitle/videos", (string? dir) =>
         {
+            dir = ResolveSubtitleServerPath(dir ?? "");
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
                 return ErrorResults.BadRequest($"目录不存在: {dir}");
             var files = Directory.GetFiles(dir)
@@ -3138,6 +3155,368 @@ public class ManagementApi
     /// 成功置 done / 异常置 error 并记日志。work 内自行创建 Progress、填充 Result 与成功日志；
     /// onError 用于需要额外 error 日志的端点（global-scan / playtab）。返回 opId 与「running」响应。
     /// </summary>
+    private static class SubtitleQueue
+    {
+        private sealed class SubtitleTask
+        {
+            public string Id { get; set; } = "";
+            public string FilePath { get; set; } = "";
+            public string FileName { get; set; } = "";
+            public string Engine { get; set; } = "whisperjav";
+            public string OpId { get; set; } = "";
+            public long CreatedAt { get; set; }
+        }
+
+        private sealed class HistoryEntry
+        {
+            public string Id { get; set; } = "";
+            public string FileName { get; set; } = "";
+            public string FilePath { get; set; } = "";
+            public string Engine { get; set; } = "";
+            public string Status { get; set; } = ""; // done / error / stopped
+            public string Error { get; set; } = "";
+            public long CreatedAt { get; set; }
+            public long StartedAt { get; set; }
+            public long FinishedAt { get; set; }
+        }
+
+        private sealed class HistoryState
+        {
+            public int Done { get; set; }
+            public int Error { get; set; }
+            public int Stopped { get; set; }
+            public List<HistoryEntry> Items { get; set; } = new();
+        }
+
+        private static readonly object Sync = new();
+        private static readonly List<SubtitleTask> Queued = new();
+        private static SubtitleTask Running;
+        private static CancellationTokenSource RunningCts;
+        private static DateTime RunningStartedUtc;
+        private static HistoryState History = new();
+        private static bool HistoryLoaded;
+        private static bool StateLoaded;
+
+        private sealed class QueueFileState
+        {
+            public SubtitleTask Running { get; set; }
+            public List<SubtitleTask> Queued { get; set; } = new();
+        }
+
+        private static string StateFile() => Path.Combine(GetDataDirOrDefault(), "subtitle-queue.json");
+
+        private static void EnsureStateLoaded()
+        {
+            if (StateLoaded) return;
+            StateLoaded = true;
+            try
+            {
+                var file = StateFile();
+                if (File.Exists(file))
+                {
+                    var saved = System.Text.Json.JsonSerializer.Deserialize<QueueFileState>(File.ReadAllText(file), HistoryJson);
+                    if (saved != null)
+                    {
+                        if (saved.Queued != null)
+                        {
+                            foreach (var t in saved.Queued)
+                            {
+                                if (t == null || string.IsNullOrWhiteSpace(t.FilePath)) continue;
+                                if (string.IsNullOrWhiteSpace(t.Id)) t.Id = Guid.NewGuid().ToString("N")[..8];
+                                if (string.IsNullOrWhiteSpace(t.FileName)) t.FileName = Path.GetFileName(t.FilePath);
+                                if (string.IsNullOrWhiteSpace(t.Engine)) t.Engine = "whisperjav";
+                                if (t.CreatedAt == 0) t.CreatedAt = Now();
+                                Queued.Add(t);
+                            }
+                        }
+                        // 上次进程退出时正在运行的任务：重新放回队首，重启后继续执行（从头开始该任务）
+                        if (saved.Running != null && !string.IsNullOrWhiteSpace(saved.Running.FilePath))
+                        {
+                            var r = saved.Running;
+                            if (string.IsNullOrWhiteSpace(r.Id)) r.Id = Guid.NewGuid().ToString("N")[..8];
+                            if (string.IsNullOrWhiteSpace(r.FileName)) r.FileName = Path.GetFileName(r.FilePath);
+                            if (string.IsNullOrWhiteSpace(r.Engine)) r.Engine = "whisperjav";
+                            if (r.CreatedAt == 0) r.CreatedAt = Now();
+                            r.OpId = "";
+                            Queued.Insert(0, r);
+                        }
+                    }
+                }
+            }
+            catch { /* 损坏则忽略，从空队列开始 */ }
+
+            if (Running == null && Queued.Count > 0)
+            {
+                var first = Queued[0];
+                Queued.RemoveAt(0);
+                StartLocked(first);
+            }
+            SaveStateLocked();
+        }
+
+        private static void SaveStateLocked()
+        {
+            try
+            {
+                var file = StateFile();
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                var state = new QueueFileState { Running = Running, Queued = Queued };
+                var tmp = file + ".tmp";
+                File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(state, HistoryJson));
+                File.Move(tmp, file, overwrite: true);
+            }
+            catch { /* 忽略队列状态写盘失败 */ }
+        }
+        private static readonly System.Text.Json.JsonSerializerOptions HistoryJson = new()
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true
+        };
+
+        private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        private static string HistoryFile()
+        {
+            var dir = GetDataDirOrDefault();
+            return Path.Combine(dir, "subtitle-history.json");
+        }
+
+        private static void EnsureHistoryLoaded()
+        {
+            if (HistoryLoaded) return;
+            HistoryLoaded = true;
+            try
+            {
+                var file = HistoryFile();
+                if (!File.Exists(file)) return;
+                var loaded = System.Text.Json.JsonSerializer.Deserialize<HistoryState>(File.ReadAllText(file), HistoryJson);
+                if (loaded != null)
+                {
+                    History = loaded;
+                    if (History.Items == null) History.Items = new();
+                }
+            }
+            catch { /* 损坏则从空历史开始 */ }
+        }
+
+        private static void SaveHistory()
+        {
+            try
+            {
+                var file = HistoryFile();
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                var tmp = file + ".tmp";
+                File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(History, HistoryJson));
+                File.Move(tmp, file, overwrite: true);
+            }
+            catch { /* 忽略历史写盘失败 */ }
+        }
+
+        private static SubtitleTask StartLocked(SubtitleTask task)
+        {
+            Running = task;
+            var cts = new CancellationTokenSource();
+            RunningCts = cts;
+            RunningStartedUtc = DateTime.UtcNow;
+            var path = task.FilePath;
+            var engine = task.Engine;
+            var id = task.Id;
+            var fileName = task.FileName;
+            var (opId, _) = OperationRunner.StartBackground("subtitle", $"开始为 {fileName} 生成本地中文字幕…", async op =>
+            {
+                var status = "done";
+                string err = null;
+                try
+                {
+                    await SubtitleRunner.RunAsync(op, path, cts.Token, engine);
+                }
+                catch (Exception ex)
+                {
+                    if (cts.IsCancellationRequested || ex is OperationCanceledException)
+                    {
+                        status = "stopped";
+                        err = "已停止";
+                    }
+                    else
+                    {
+                        status = "error";
+                        err = ex.Message;
+                    }
+                    throw;
+                }
+                finally
+                {
+                    CompleteTask(id, cts, status, err ?? "");
+                }
+            });
+            task.OpId = opId;
+            return task;
+        }
+
+        private static void CompleteTask(string taskId, CancellationTokenSource cts, string status, string error)
+        {
+            lock (Sync)
+            {
+                EnsureHistoryLoaded();
+                if (Running != null && Running.Id == taskId)
+                {
+                    var doneStatus = status == "done" ? "done" : (status == "stopped" ? "stopped" : "error");
+                    if (doneStatus == "done") History.Done++;
+                    else if (doneStatus == "stopped") History.Stopped++;
+                    else History.Error++;
+                    History.Items.Insert(0, new HistoryEntry
+                    {
+                        Id = Running.Id,
+                        FileName = Running.FileName,
+                        FilePath = Running.FilePath,
+                        Engine = Running.Engine,
+                        Status = doneStatus,
+                        Error = error ?? "",
+                        CreatedAt = Running.CreatedAt,
+                        StartedAt = new DateTimeOffset(RunningStartedUtc).ToUnixTimeSeconds(),
+                        FinishedAt = Now()
+                    });
+                    if (History.Items.Count > 300) History.Items = History.Items.Take(300).ToList();
+                    SaveHistory();
+
+                    Running = null;
+                    RunningCts = null;
+                    try { cts.Dispose(); } catch { }
+                }
+                if (Running == null && Queued.Count > 0)
+                {
+                    var next = Queued[0];
+                    Queued.RemoveAt(0);
+                    StartLocked(next);
+                }
+                SaveStateLocked();
+            }
+        }
+
+        public static (string Id, string FileName, string OpId, bool Queued, int Position) Enqueue(string filePath, string engine)
+        {
+            lock (Sync)
+            {
+                EnsureHistoryLoaded();
+                EnsureStateLoaded();
+                var task = new SubtitleTask
+                {
+                    Id = Guid.NewGuid().ToString("N")[..8],
+                    FilePath = filePath,
+                    FileName = Path.GetFileName(filePath),
+                    Engine = string.IsNullOrWhiteSpace(engine) ? "whisperjav" : engine,
+                    CreatedAt = Now()
+                };
+                if (Running == null)
+                {
+                    StartLocked(task);
+                    SaveStateLocked();
+                    return (task.Id, task.FileName, task.OpId, false, 0);
+                }
+                Queued.Add(task);
+                SaveStateLocked();
+                return (task.Id, task.FileName, task.OpId, true, Queued.Count);
+            }
+        }
+
+        public static bool StopRunning()
+        {
+            lock (Sync)
+            {
+                if (RunningCts == null) return false;
+                try { RunningCts.Cancel(); return true; } catch { return false; }
+            }
+        }
+
+        public static bool Reorder(List<string> ids)
+        {
+            lock (Sync)
+            {
+                if (ids == null || ids.Count != Queued.Count || Queued.Count == 0) return false;
+                var map = Queued.ToDictionary(t => t.Id, t => t);
+                var next = new List<SubtitleTask>();
+                foreach (var id in ids)
+                {
+                    if (string.IsNullOrWhiteSpace(id) || !map.TryGetValue(id, out var t)) return false;
+                    if (next.Contains(t)) return false;
+                    next.Add(t);
+                }
+                Queued.Clear();
+                Queued.AddRange(next);
+                SaveStateLocked();
+                return true;
+            }
+        }
+
+        public static bool RemoveQueued(string id)
+        {
+            lock (Sync)
+            {
+                if (string.IsNullOrWhiteSpace(id)) return false;
+                var idx = Queued.FindIndex(t => t.Id == id);
+                if (idx < 0) return false;
+                Queued.RemoveAt(idx);
+                SaveStateLocked();
+                return true;
+            }
+        }
+
+        public static object Snapshot()
+        {
+            lock (Sync)
+            {
+                EnsureHistoryLoaded();
+                EnsureStateLoaded();
+                object running = null;
+                if (Running != null)
+                {
+                    running = new
+                    {
+                        id = Running.Id,
+                        name = Running.FileName,
+                        fileName = Running.FileName,
+                        path = Running.FilePath,
+                        opId = Running.OpId,
+                        createdAt = Running.CreatedAt
+                    };
+                }
+                var queued = Queued.Select((t, i) => new
+                {
+                    id = t.Id,
+                    name = t.FileName,
+                    fileName = t.FileName,
+                    path = t.FilePath,
+                    createdAt = t.CreatedAt,
+                    position = i + 1
+                }).ToList();
+                var history = History.Items.Take(100).Select(h => new
+                {
+                    id = h.Id,
+                    name = h.FileName,
+                    fileName = h.FileName,
+                    path = h.FilePath,
+                    engine = h.Engine,
+                    status = h.Status,
+                    error = h.Error,
+                    createdAt = h.CreatedAt,
+                    startedAt = h.StartedAt,
+                    finishedAt = h.FinishedAt
+                }).ToList();
+                var counts = new
+                {
+                    running = Running != null ? 1 : 0,
+                    queued = Queued.Count,
+                    done = History.Done,
+                    error = History.Error,
+                    stopped = History.Stopped,
+                    total = History.Done + History.Error + History.Stopped
+                };
+                return new { running, queued, history, counts };
+            }
+        }
+    }
+
     private static class OperationRunner
     {
         public static (string OpId, IResult Response) StartBackground(
@@ -3299,6 +3678,39 @@ public class ManagementApi
         var env = Environment.GetEnvironmentVariable("HOMEAV_CONFIG_DIR");
         if (!string.IsNullOrWhiteSpace(env)) return env;
         return Path.Combine(GetDataDirOrDefault(), "config");
+    }
+
+    // 客户端（Windows）提交本地字幕任务时：把 Windows 盘符路径映射为服务器挂载路径
+    // 例如 P:\Download\115\a.mp4 → /Users/.../mnt/P/Download/115/a.mp4（按服务器 drives-config 的盘符挂载点）
+    private static string ResolveSubtitleServerPath(string path)
+    {
+        var raw = (path ?? "").Trim();
+        if (raw.Length == 0) return raw;
+        if (File.Exists(raw) || Directory.Exists(raw)) return raw;
+        var m = System.Text.RegularExpressions.Regex.Match(raw, @"^([A-Za-z]):[\\/](.*)$");
+        if (!m.Success) return raw;
+        var letter = m.Groups[1].Value.ToUpperInvariant();
+        var rest = m.Groups[2].Value.Replace('\\', '/');
+        var drive = DriveConfigStore.Drives.FirstOrDefault(d =>
+            !string.IsNullOrWhiteSpace(d.Letter) && d.Letter.Trim().Equals(letter, StringComparison.OrdinalIgnoreCase));
+        if (drive == null)
+        {
+            drive = DriveConfigStore.Drives.FirstOrDefault(d =>
+                !string.IsNullOrWhiteSpace(d.MountPath) &&
+                d.MountPath.Replace('\\', '/').TrimEnd('/').EndsWith("/" + letter, StringComparison.OrdinalIgnoreCase));
+        }
+        if (drive != null && !string.IsNullOrWhiteSpace(drive.MountPath))
+        {
+            var mapped = Path.Combine(drive.MountPath.TrimEnd('/', '\\').Replace('\\', '/'),
+                rest.Replace('/', Path.DirectorySeparatorChar));
+            return mapped;
+        }
+        if (!string.IsNullOrWhiteSpace(ManagementSetting.MountRoot))
+        {
+            return Path.Combine(ManagementSetting.MountRoot.TrimEnd('/', '\\').Replace('\\', '/'),
+                letter, rest.Replace('/', Path.DirectorySeparatorChar));
+        }
+        return raw;
     }
 
     // 扩展默认连接地址跟随用户访问服务时的实际 origin（含配置的 app 端口）
@@ -3578,4 +3990,14 @@ public class D115OfflineResultRequest
     public bool Ok { get; set; }
     public string? Msg { get; set; }
     public int Added { get; set; }
+}
+
+public class SubtitleReorderRequest
+{
+    public List<string>? Ids { get; set; }
+}
+
+public class SubtitleRemoveRequest
+{
+    public string? Id { get; set; }
 }

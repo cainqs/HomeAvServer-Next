@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { TopNav } from './components/TopNav'
+import { GlobalToast } from './components/GlobalToast'
 import { ManageLayout } from './pages/ManageLayout'
 import { pages } from './pages'
 import { useFileControlEnabled } from './lib/fileControl'
@@ -9,7 +10,6 @@ import { CrawlerHome } from './pages/crawler/CrawlerHome'
 import { TasksPage } from './pages/crawler/TasksPage'
 import { TaskDetailsPage } from './pages/crawler/TaskDetailsPage'
 import { TaskDetailWindowPage } from './pages/crawler/TaskDetailWindowPage'
-import { CodePlayPage } from './pages/CodePlayPage'
 
 function FileControlDisabledPage() {
   return (
@@ -38,8 +38,6 @@ export default function App() {
                 element={p.requiresFileControl && !fileControl ? <FileControlDisabledPage /> : p.element}
               />
             ))}
-            {/* 番号播放保留路由（侧栏不显示） */}
-            <Route path="/code-play" element={<CodePlayPage />} />
             {/* 旧全局去重链接重定向到合并后的去重页 */}
             <Route path="/global-duplicate" element={<Navigate to="/duplicate" replace />} />
           </Route>
@@ -52,6 +50,7 @@ export default function App() {
           </Route>
         </Routes>
       </div>
+      <GlobalToast />
     </div>
   )
 }

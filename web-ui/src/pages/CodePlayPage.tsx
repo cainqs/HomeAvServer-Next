@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ExternalLink, FolderInput, Heart, Play, SearchCode } from 'lucide-react'
+import { ExternalLink, FolderInput, Heart, Play, SearchCode, Subtitles } from 'lucide-react'
 import { post } from '../api/client'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
@@ -9,6 +9,7 @@ import { addFavoriteCodes } from '../lib/favorites'
 import { getMountPrefix, localPlayFailMessage, setMountPrefix, setMountRoot } from '../components/player/playLocal'
 import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { copyText } from '../lib/clipboard'
+import { generateSubtitle } from '../lib/subtitle'
 
 interface Match {
   code: string
@@ -200,9 +201,14 @@ export function CodePlayPage() {
                   <td className="px-3 py-2 font-semibold text-[var(--accent)]">{m.code}</td>
                   <td className="max-w-0 truncate px-3 py-2 text-[var(--text-muted)]">{m.file}</td>
                   <td className="px-3 py-2 text-right">
-                    <Button size="sm" onClick={() => void playSingleLocal(m.file)}>
-                      <ExternalLink size={14} /> 本地播放
-                    </Button>
+                    <div className="flex justify-end gap-1">
+                      <Button size="sm" onClick={() => void playSingleLocal(m.file)}>
+                        <ExternalLink size={14} /> 本地播放
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => void generateSubtitle(m.file)} title="提交到字幕生成任务">
+                        <Subtitles size={14} /> 生成字幕
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               ))}

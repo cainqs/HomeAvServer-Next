@@ -16,6 +16,7 @@ import {
   Subtitles,
   Settings,
   DatabaseBackup,
+  SearchCode,
 } from 'lucide-react'
 import { DashboardPage } from './pages/DashboardPage'
 import { RemoveFolderPage } from './pages/RemoveFolderPage'
@@ -25,6 +26,7 @@ import { DuplicatePage } from './pages/DuplicatePage'
 import { ChooseKeepPage } from './pages/ChooseKeepPage'
 import { PlayRecentPage } from './pages/PlayRecentPage'
 import { PlayPage } from './pages/PlayPage'
+import { CodePlayPage } from './pages/CodePlayPage'
 import { DbPage } from './pages/DbPage'
 import { ReportsPage } from './pages/ReportsPage'
 import { D115Page } from './pages/D115Page'
@@ -53,6 +55,7 @@ export const pages: PageDef[] = [
   { path: '/choose-keep', title: '选择保留', icon: <FolderCheck size={17} />, element: <ChooseKeepPage />, requiresFileControl: true },
   { path: '/play-recent', title: '最近播放', icon: <Clock3 size={17} />, element: <PlayRecentPage /> },
   { path: '/play', title: '播放', icon: <PlayCircle size={17} />, element: <PlayPage /> },
+  { path: '/code-play', title: '番号播放', icon: <SearchCode size={17} />, element: <CodePlayPage /> },
   { path: '/db', title: '数据库', icon: <Database size={17} />, element: <DbPage /> },
   { path: '/reports', title: '报表', icon: <BarChart3 size={17} />, element: <ReportsPage /> },
   { path: '/d115', title: '115下载', icon: <Download size={17} />, element: <D115Page /> },
