@@ -815,6 +815,7 @@ public class ManagementApi
                 await FileManager.RemoveFolders(body.Path, ManagementSetting.RemoveFolderSizeGB, progress);
 
                 _operations[opId].Status = "done";
+                FileCacheInvalidator.NotifyServer("清理文件夹");
                 return Results.Json(new { opId, status = "done" });
             }
             catch (Exception ex)
@@ -864,6 +865,7 @@ public class ManagementApi
                     });
 
                     await FileManager.RenameAvs(body.Path, progress);
+                    FileCacheInvalidator.NotifyServer("批量重命名");
                     op.Logs.Add("✅ 重命名完成");
                 });
 
@@ -955,6 +957,7 @@ public class ManagementApi
                     failed = res.Failed
                 };
                 op.Logs.Add($"✅ 去无字幕清理完成：清理普通版 {res.DeletedFiles} 个，复制封面 {res.CopiedCovers} 个，回收多余封面 {res.TrashedCovers} 个，跳过 {res.Skipped}，失败 {res.Failed}");
+                FileCacheInvalidator.NotifyServer("去无字幕清理");
                 return Task.CompletedTask;
             });
             return response;
@@ -1079,6 +1082,7 @@ public class ManagementApi
             try
             {
                 var (ok, message) = FileManager.ExecuteManualRename(body.MoveFile, body.FinalName, body.Location);
+                if (ok) FileCacheInvalidator.NotifyServer("手动重命名");
                 return Results.Json(ok
                     ? new { success = true, target = message }
                     : new { success = false, error = message });
@@ -1248,6 +1252,7 @@ public class ManagementApi
                 }
             }
 
+            if (moved > 0) FileCacheInvalidator.NotifyServer("最近播放移动");
             return Results.Json(new { moved, failed });
         });
 
@@ -1289,6 +1294,7 @@ public class ManagementApi
                 }
             }
 
+            if (deleted > 0) FileCacheInvalidator.NotifyServer("最近播放删除");
             return Results.Json(new { deleted, failed });
         });
 
@@ -1644,6 +1650,7 @@ public class ManagementApi
                 if (File.Exists(body.File))
                 {
                     File.Delete(body.File);
+                    FileCacheInvalidator.NotifyServer("播放文件删除");
                     return Results.Json(new { success = true });
                 }
                 return Results.Json(new { success = false, error = "文件不存在" });
@@ -1936,6 +1943,7 @@ public class ManagementApi
                     g => g.Files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList());
 
                 var ret = FileManager.RealGenerateAutoCombineFile(data, FolderSetting.MergeFile);
+                if (string.IsNullOrEmpty(ret)) FileCacheInvalidator.NotifyServer("生成合并文件");
                 return Results.Json(new { success = string.IsNullOrEmpty(ret), error = ret });
             }
             catch (Exception ex)
@@ -2102,6 +2110,7 @@ public class ManagementApi
                 }
                 finally
                 {
+                    FileCacheInvalidator.NotifyServer("补封面");
                     Interlocked.Exchange(ref _coverSyncRunning, 0);
                     _coverSyncCts = null;
                     cts.Dispose();
@@ -2896,6 +2905,7 @@ public class ManagementApi
                 {
                     op.Logs.Add(error);
                 }
+                FileCacheInvalidator.NotifyServer("去重清理");
 
                 op.Logs.Add("✅ 清理完成");
                 return Task.CompletedTask;
@@ -3659,6 +3669,7 @@ public class ManagementApi
                 }
                 finally
                 {
+                    if (status == "done") FileCacheInvalidator.NotifyServer("字幕生成");
                     CompleteTask(id, cts, status, err ?? "");
                 }
             });

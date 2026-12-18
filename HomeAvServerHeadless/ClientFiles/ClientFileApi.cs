@@ -684,6 +684,7 @@ public static class ClientFileApi
                 var mergeDir = FolderSetting.MergeFile;
                 if (!string.IsNullOrWhiteSpace(mergeDir)) Directory.CreateDirectory(mergeDir);
                 var ret = FileManager.RealGenerateAutoCombineFile(data, mergeDir);
+                InvalidateLocalCaches();
                 NotifyServerRescan(TokenOf(ctx));
                 return Results.Json(new { success = string.IsNullOrEmpty(ret), error = ret });
             }
@@ -960,6 +961,7 @@ public static class ClientFileApi
                 try
                 {
                     await SubtitleRunner.RunAsync(op, videoPath, cts.Token, engine);
+                    InvalidateLocalCaches();
                     NotifyServerRescan(token);
                 }
                 finally
@@ -1023,6 +1025,7 @@ public static class ClientFileApi
                 try
                 {
                     await CoverSyncRunner.RunAsync(op, cts.Token);
+                    InvalidateLocalCaches();
                     NotifyServerRescan(token);
                 }
                 finally

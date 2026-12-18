@@ -147,6 +147,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - **开关**：配置中心「文件控制功能（服务器）」复选框（保存到 `runtime-config.json` 的 `fileControl.enabled`），**默认关闭**，只控制服务器 Web 端；桌面客户端另有本机开关（`client-files.json` 的 `fileControlEnabled`），**默认开启**，独立控制客户端，不受服务器开关影响。
 - **关闭时隐藏/禁用**：清理文件夹、批量重命名、手动重命名、去重、选择保留的侧边栏入口与页面不展示；播放卡片库和最近播放中的删除按钮隐藏；对应修改文件接口返回 403（服务器与客户端本机服务都校验）。
 - **不受影响**：补封面、番号播放/本机索引、卡片库加载与播放、缩略图、字幕生成、目录浏览、扫描/列表等读取或处理类功能。
+- **文件缓存自动清理**：通过 App 移动 / 删除 / 重命名 / 清理 / 生成合并文件 / 补封面 / 字幕生成等文件变更后，自动清除卡片库 Redis 缓存、刷新 AvPlayer 扫描缓存、重扫本地文件索引（客户端同时清本机索引缓存并通知 server 重扫）。
 
 ### 抓取与爬虫
 - **FlareSolverr 组件地址**：例如 `http://127.0.0.1:9099/v1` 或局域网 Docker 实例；留空表示未配置组件。FlareSolverr 为外部可选组件，Next 启动器不会自启动它（需 Docker/外部实例单独运行）。

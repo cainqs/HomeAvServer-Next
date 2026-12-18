@@ -57,6 +57,17 @@ function compareByCode(a: PlayTabFile, b: PlayTabFile): number {
   return a.filePath.localeCompare(b.filePath, undefined, { numeric: true, sensitivity: 'base' })
 }
 
+// 翻页后自动回到页面最上方（管理台滚动容器为 main；兼容窗口滚动）
+function scrollPlayPageToTop() {
+  requestAnimationFrame(() => {
+    try {
+      const main = document.querySelector('main')
+      if (main) main.scrollTo({ top: 0, behavior: 'auto' })
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    } catch { /* ignore */ }
+  })
+}
+
 // 磁盘未挂载自愈：列表为空且检测到离线盘时，每 45s 自动重拉一次
 const AUTO_RETRY_MS = 45000
 
@@ -289,6 +300,20 @@ export function PlayPage() {
   const currentPage = Math.max(1, Math.min(page, totalPages))
   const paged = display.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
+  function goToPage(next: number) {
+    setPage(next)
+    scrollPlayPageToTop()
+  }
+
+  // 页码实际变化（按钮/快捷键/筛选重置等）后滚回页面顶部
+  const prevPageRef = useRef(currentPage)
+  useEffect(() => {
+    if (prevPageRef.current !== currentPage) {
+      prevPageRef.current = currentPage
+      scrollPlayPageToTop()
+    }
+  }, [currentPage])
+
   function toggle(filePath: string) {
     setSelected((prev) => {
       const next = new Set(prev)
@@ -457,6 +482,7 @@ export function PlayPage() {
     setFilterCode('')
     const basis = favored.length > 0 ? `根据 ${favored.length} 个喜爱番号的偏好` : '暂无喜爱数据，先随机推荐'
     setMsg(`猜我喜欢（实验性）：${basis}，为你挑选 ${picked.length} 个${chineseOnly ? '（仅中文）' : ''}，再次点击可换一批`)
+    scrollPlayPageToTop()
   }
 
   async function onGuessLikes() {
@@ -541,8 +567,18 @@ export function PlayPage() {
   useHotkeys(
     {
       ' ': () => onPlay(),
-      PageUp: () => { if (currentPage > 1) setPage(currentPage - 1) },
-      PageDown: () => { if (currentPage < totalPages) setPage(currentPage + 1) },
+      PageUp: () => {
+        if (guessOrder) return
+        if (currentPage > 1) goToPage(currentPage - 1)
+      },
+      PageDown: () => {
+        // 猜我喜欢模式下 PageDown = 换一批 25 个
+        if (guessOrder) {
+          void onGuessLikes()
+          return
+        }
+        if (currentPage < totalPages) goToPage(currentPage + 1)
+      },
     },
     files.length > 0,
   )
@@ -704,7 +740,7 @@ export function PlayPage() {
               variant="outline"
               size="sm"
               disabled={currentPage <= 1}
-              onClick={() => setPage(currentPage - 1)}
+              onClick={() => goToPage(currentPage - 1)}
             >
               <ChevronLeft size={15} /> 上一页
             </Button>
@@ -715,7 +751,7 @@ export function PlayPage() {
               variant="outline"
               size="sm"
               disabled={currentPage >= totalPages}
-              onClick={() => setPage(currentPage + 1)}
+              onClick={() => goToPage(currentPage + 1)}
             >
               下一页 <ChevronRight size={15} />
             </Button>
