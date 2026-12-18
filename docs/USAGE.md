@@ -149,7 +149,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - **不受影响**：补封面、番号播放/本机索引、卡片库加载与播放、缩略图、字幕生成、目录浏览、扫描/列表等读取或处理类功能。
 
 ### 抓取与爬虫
-- **FlareSolverr 组件地址**：例如 `http://127.0.0.1:9099/v1` 或局域网 Docker 实例；留空表示未配置组件。
+- **FlareSolverr 组件地址**：例如 `http://127.0.0.1:9099/v1` 或局域网 Docker 实例；留空表示未配置组件。FlareSolverr 为外部可选组件，Next 启动器不会自启动它（需 Docker/外部实例单独运行）。
 - **JavLibrary / JavBus 抓取优先级**：每个来源 3 个下拉，对应优先级 1 → 2 → 3，每个下拉可选：
   - `直连`：直接用 HTTP 请求抓取；
   - `FlareSolverr`：调用组件（跳过直连，或作为失败后的下一优先级）；
@@ -162,8 +162,20 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 ### Bark 推送
 - 服务器地址：随包 bark-server（启动器托管时默认 `http://127.0.0.1:9096`）、公共 `https://api.day.app` 或自建地址；
+- 随包 Bark 服务：配置「对外提供服务（允许局域网访问）」开关与端口（不暴露 host）；开启时监听 `0.0.0.0:<端口>`，关闭时仅 `127.0.0.1`；保存后自动同步 `launcher.json` 并由启动器自动重启 Bark；
 - 设备 key 多目标（如 `device1`、`device2`），默认目标可选；密码类输入框支持眼睛切换明文/密文；
 - 仪表盘可测试发送；爬虫开始/完成会推送。
+
+### 显示器切换配置
+- 配置文件：server 端 `config/monitor-config.json`（默认 LG 32UN880，`m1ddc` `input-alt` 码值 HDMI1=144 / HDMI2=145 / DP=208 / Type-C=209）。
+- 结构：`activeProfile` + `profiles[]`（`id/name/description/sources[]`）；输入源字段 `key/label/desc/enabled/action`：
+  - `action.type = "m1ddc"`：`channel`（默认 `input-alt`）+ `value`，或显式 `args`；
+  - `action.type = "command"`：`command` + `args`（自定义脚本/工具）。
+- 配置中心「显示器切换」可直接选择型号并编辑 JSON 保存/恢复默认；显示器页面、顶部快捷按钮按配置文件展示输入源，点击按配置 action 执行；URL `/display?source=<key>` 仍可用于快捷指令。
+
+### 本地小模型（重命名兜底，仅 server 配置）
+- 配置中心「本地小模型（重命名兜底）」：启用开关、模型 URL（OpenAI 兼容 `/v1/chat/completions` 或 Ollama `/api/chat`，默认 `http://127.0.0.1:11434/api/chat`）、模型名（默认 `avsub:qwen2.5-14b`）；保存在 server `runtime-config.json` 的 `smallModel`。
+- 规则提取不到番号时调用小模型：返回番号（格式校验后使用）或固定噪声模式（prefix/suffix/regex）→ 存入 DB 表 `filename_patterns`，后续重命名先应用替换规则再提取番号；模型不可用自动回退原逻辑。
 
 ### Jellyfin
 - 启用后提供 Jellyfin/Infuse 兼容 API（独立端口），可配置用户名/密码/库名/目录。
@@ -194,12 +206,15 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 9. **数据库**：影片元数据搜索与查看。
 10. **报表**：本地库报表与 115 报表（只读 Redis 索引 + DB 元数据）。
 11. **115下载**（只读）：115 会话状态、网盘浏览/搜索、离线任务列表（只读）、下载直链；**不提供添加 115 离线任务**。
-12. **字幕生成**：调用本机 ffmpeg/WhisperJAV/Ollama 链路生成中文字幕（可选外部依赖）。
-13. **补封面**：为 `keep/fin` 下缺封面视频从 DB 或 JavLibrary/JavBus 查封面下载为同名 `.jpg`。
-14. **显示器切换**：LG/DDC 输入源切换（macOS + `m1ddc`）；顺序 HDMI1 / HDMI2 / DP / Type-C。
+12. **字幕生成**：调用本机 ffmpeg/WhisperJAV/Ollama 链路生成中文字幕（可选外部依赖）；支持排队/调整顺序/完成历史/重新入队；转写前做音频预检（瞬时失败重试、损坏文件快速报错）；失败完整日志写到 `<dataDir>/subtitle-logs/`。
+13. **补封面**：为 `keep/fin` 下缺封面视频从 DB 或 JavLibrary/JavBus 查封面下载为同名 `.jpg`；扫描时同步回填历史 `-C` 同名封面，并把无同名视频的孤儿 `.jpg` 移入同目录 `.trash/`（字幕生成成功后也会自动复制 `-C` 同名封面）。
+14. **显示器切换**：按 server `config/monitor-config.json` 当前型号配置展示/执行输入源（默认 LG 32UN880：HDMI1 / HDMI2 / DP / Type-C，可配置 `m1ddc` 或 `command` 行为）。
+15. **播放**：卡片库支持 `仅中文`（`-C` / `[中文字幕]`）筛选（展示/翻页/随机均只在中文内）；实验性 `猜我喜欢` 按收藏的演员/导演/发行商/类型/系列偏好加权随机出 25 个，每次点击换一批。
+16. **最近播放**：已播放行使用主题紫红高亮；播放成功立即更新播放次数与高亮，Backspace 重置后立即清零并取消高亮；无行前复选框（表头提供全选/取消全选）。
+17. **去重页「去无字幕 / 多余封面」**：同目录 `XXX-C.*` 与 `XXX.*` 配对，先复制 `XXX.jpg → XXX-C.jpg`，再把普通版视频及普通版 `.jpg` 移入同目录 `.trash/` 回收站（可单选文件夹或全部驱动器）。
 --- 分割线 ---
-15. **配置中心**（`/config`）
-16. **备份恢复**（`/backup`）：立即备份（可选文件夹）与从备份 zip 文件恢复。
+18. **配置中心**（`/config`）
+19. **备份恢复**（`/backup`）：立即备份（可选文件夹）与从备份 zip 文件恢复。
 
 顶部导航还包含 **AvPlayer**（`/avplayer`）与 **抓取任务**（`/crawler/tasks`，任务列表 → 详情页查看磁力、复制选中、删除任务）。
 

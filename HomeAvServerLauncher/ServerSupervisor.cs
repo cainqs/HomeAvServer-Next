@@ -22,6 +22,8 @@ public sealed class ServerSupervisor
     private string? _redisBinDir;
     private string _pgData = "";
     private string _redisData = "";
+    private string _barkSig = "";
+    private DateTime _launcherConfigMtime = DateTime.MinValue;
 
     public ServerSupervisor(LauncherConfig config, string dataDir)
     {
@@ -92,6 +94,9 @@ public sealed class ServerSupervisor
             await StartPostgresAsync();
             await StartRedisAsync();
             await StartBarkAsync();
+            _launcherConfigMtime = File.Exists(LauncherConfigStore.ConfigPath(_dataDir))
+                ? File.GetLastWriteTimeUtc(LauncherConfigStore.ConfigPath(_dataDir))
+                : DateTime.MinValue;
             await StartEngineAsync();
 
             var url = $"http://127.0.0.1:{_config.PortalPort}";
@@ -106,6 +111,7 @@ public sealed class ServerSupervisor
                     LauncherLog.Error($"引擎进程已退出（exit code {_engine.ExitCode}），停止其余服务。日志：{Path.Combine(_logsDir, "engine.log")}");
                     return 1;
                 }
+                await CheckBarkConfigChangeAsync();
                 await Task.Delay(500);
             }
             return 0;
@@ -277,9 +283,41 @@ public sealed class ServerSupervisor
 
     // ───────────────────────── Bark（随包 bark-server，可选）─────────────────────────
 
+    private static string BarkSignature(BarkServiceConfig? c)
+    {
+        c ??= new BarkServiceConfig();
+        return $"{c.Mode}|{c.Host}|{c.Port}|{c.BinDir}|{c.DataDir}|{c.Url}";
+    }
+
+    /// <summary>配置中心保存 Bark 端口/对外访问选项会写入 launcher.json；检测到变化自动重启随包 Bark。</summary>
+    private async Task CheckBarkConfigChangeAsync()
+    {
+        try
+        {
+            var path = LauncherConfigStore.ConfigPath(_dataDir);
+            if (!File.Exists(path)) return;
+            var mtime = File.GetLastWriteTimeUtc(path);
+            if (mtime == _launcherConfigMtime) return;
+            _launcherConfigMtime = mtime;
+            var latest = LauncherConfigStore.Load(_dataDir, out _);
+            var nb = latest.Bark ?? new BarkServiceConfig();
+            var sig = BarkSignature(nb);
+            if (sig == _barkSig) { _config.Bark = nb; return; }
+            LauncherLog.Info($"Bark 配置已变更，重启随包 Bark（host={nb.Host}, port={nb.Port}, mode={nb.Mode}）…");
+            _config.Bark = nb;
+            await StopBarkAsync();
+            await StartBarkAsync();
+        }
+        catch (Exception ex)
+        {
+            LauncherLog.Warn($"重新加载 Bark 配置失败：{ex.Message}");
+        }
+    }
+
     private async Task StartBarkAsync()
     {
         var cfg = _config.Bark ?? new BarkServiceConfig();
+        _barkSig = BarkSignature(cfg);
         var mode = (cfg.Mode ?? "managed").Trim().ToLowerInvariant();
         if (mode == "disabled")
         {
@@ -311,7 +349,8 @@ public sealed class ServerSupervisor
         var exe = ProcessHelpers.FindInDir(binDir, "bark-server")!;
         var data = string.IsNullOrWhiteSpace(cfg.DataDir) ? Path.Combine(_dataDir, "data", "bark") : cfg.DataDir;
         Directory.CreateDirectory(data);
-        var args = new[] { "-addr", $"127.0.0.1:{port}", "-data", data };
+        var bindHost = string.IsNullOrWhiteSpace(cfg.Host) ? "0.0.0.0" : cfg.Host.Trim();
+        var args = new[] { "-addr", $"{bindHost}:{port}", "-data", data };
         _bark = ProcessHelpers.StartLogged("bark", exe, args, null, data, Path.Combine(_logsDir, "bark.log"));
         if (!await ProcessHelpers.WaitTcpAsync("127.0.0.1", port, TimeSpan.FromSeconds(15), _bark))
         {
@@ -319,7 +358,7 @@ public sealed class ServerSupervisor
             LauncherLog.Warn($"Bark 启动失败或超时（端口 {port}）：{tail}");
             return;
         }
-        LauncherLog.Info($"Bark 已就绪：http://127.0.0.1:{port}（数据目录 {data}）");
+        LauncherLog.Info($"Bark 已就绪：http://{bindHost}:{port}（数据目录 {data}）");
     }
 
     private async Task StopBarkAsync()

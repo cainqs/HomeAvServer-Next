@@ -45,6 +45,8 @@ public class BarkServiceConfig
 {
     /// <summary>managed | public | external | disabled</summary>
     public string Mode { get; set; } = "managed";
+    /// <summary>随包 bark-server 监听地址：默认 127.0.0.1 仅本机；配置中心开启「对外提供服务」时由服务端写入 0.0.0.0</summary>
+    public string Host { get; set; } = "127.0.0.1";
     public int Port { get; set; } = 9096;
     /// <summary>bark-server 可执行文件所在目录；留空自动查找 runtime/bark-server 或 PATH。</summary>
     public string BinDir { get; set; } = "";

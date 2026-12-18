@@ -5,32 +5,28 @@ import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { setCurrentMonitorSource } from '../lib/monitorInput'
 
+interface MonitorSource {
+  key: string
+  label: string
+  desc: string
+  enabled: boolean
+  actionType?: string
+}
+
 interface MonitorInfo {
   available: boolean
-  sources: string[]
+  configFile?: string
+  profile?: { id: string; name: string; description?: string }
+  sources: MonitorSource[]
 }
 
 interface SwitchRes {
   ok: boolean
   input?: string
+  label?: string
   code?: number
   error?: string
 }
-
-interface SourceDef {
-  key: string
-  label: string
-  desc: string
-  enabled: boolean
-}
-
-// 输入源全部露出：hdmi1/typec 实测（144/209）；hdmi2/dp 为候选码（145/208），当前接口硬件未实测/可能无设备。
-const SOURCES: SourceDef[] = [
-  { key: 'hdmi1', label: 'HDMI1', desc: '输入源 1', enabled: true },
-  { key: 'hdmi2', label: 'HDMI2', desc: '输入源 2', enabled: true },
-  { key: 'dp', label: 'DP', desc: '输入源 3', enabled: true },
-  { key: 'typec', label: 'Type-C', desc: '输入源 4', enabled: true },
-]
 
 export function DisplaySwitchPage() {
   const [info, setInfo] = useState<MonitorInfo | null>(null)
@@ -45,7 +41,7 @@ export function DisplaySwitchPage() {
     setMsg(null)
     try {
       const res = await get<MonitorInfo>('/api/monitor/input')
-      setInfo(res)
+      setInfo({ ...res, sources: res.sources ?? [] })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -53,30 +49,13 @@ export function DisplaySwitchPage() {
     }
   }, [])
 
-  // URL 直达切换：/display?source=hdmi1|hdmi2|dp|typec —— Siri 快捷指令/主屏幕书签贴链接即可一键切
-  useEffect(() => {
-    const wanted = new URLSearchParams(window.location.search).get('source')
-    if (!wanted) return
-    const def = SOURCES.find((s) => s.key === wanted)
-    if (def) {
-      switchTo(def)
-      // 清掉 query，避免刷新再次触发
-      window.history.replaceState(null, '', window.location.pathname)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  useEffect(() => {
-    onLoad()
-  }, [onLoad])
-
-  async function switchTo(source: SourceDef) {
+  async function switchTo(source: MonitorSource) {
     setSwitching(source.key)
     setMsg(null)
     try {
       const res = await post<SwitchRes>('/api/monitor/input', { source: source.key })
       if (res.ok) {
-        setMsg({ ok: true, text: `已切换到 ${source.label}` })
+        setMsg({ ok: true, text: `已切换到 ${res.label || source.label}` })
         setCurrentMonitorSource(source.key)
       } else {
         setMsg({ ok: false, text: `切换失败：${res.error ?? '未知错误'}` })
@@ -88,6 +67,35 @@ export function DisplaySwitchPage() {
     }
   }
 
+  // URL 直达切换：/display?source=<配置输入源 key>
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get('source')
+    if (!wanted) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await get<MonitorInfo>('/api/monitor/input')
+        if (cancelled) return
+        const def = (res.sources ?? []).find((s) => s.key.toLowerCase() === wanted.toLowerCase())
+        if (def) await switchTo(def)
+        window.history.replaceState(null, '', window.location.pathname)
+      } catch { /* ignore */ }
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => { onLoad() }, [onLoad])
+
+  function onMonitorConfigChanged() { void onLoad() }
+  useEffect(() => {
+    window.addEventListener('homeav:monitor-config-changed', onMonitorConfigChanged)
+    return () => window.removeEventListener('homeav:monitor-config-changed', onMonitorConfigChanged)
+  }, [])
+
+  const profile = info?.profile
+  const sources = info?.sources ?? []
+
   return (
     <div className="p-6">
       <div className="flex items-center justify-between">
@@ -96,7 +104,9 @@ export function DisplaySwitchPage() {
             <Monitor size={18} className="text-[var(--accent)]" />
             显示器切换
           </h1>
-          <p className="mt-1 text-sm text-[var(--text-muted)]">显示器输入源切换（本机需 macOS + m1ddc）</p>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">
+            {profile ? `当前型号：${profile.name}${profile.description ? ` · ${profile.description}` : ''}` : '按服务器端显示器配置文件展示输入源'}
+          </p>
         </div>
         <Button variant="outline" size="sm" onClick={onLoad} disabled={loading}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
@@ -109,22 +119,24 @@ export function DisplaySwitchPage() {
 
       {info && !info.available && (
         <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-400">
-          当前服务所在机器不支持切换：需要 macOS 且安装 m1ddc（brew install m1ddc），且显示器接该本机。
+          当前服务所在机器不支持切换：需要 macOS，且配置为 m1ddc 时需安装 m1ddc（brew install m1ddc）并使显示器接该本机。
         </p>
       )}
 
       {loading ? (
         <p className="mt-8 text-center text-sm text-[var(--text-muted)]">加载中...</p>
+      ) : sources.length === 0 ? (
+        <p className="mt-8 text-center text-sm text-[var(--text-muted)]">当前显示器配置没有输入源，请在配置中心「显示器切换」中编辑配置文件。</p>
       ) : (
         <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {SOURCES.map((s) => {
+          {sources.map((s) => {
             const unavailable = !s.enabled || (info ? !info.available : false)
             const isBusy = switching === s.key
             return (
               <Card key={s.key} className={unavailable || isBusy ? 'grayscale opacity-45' : undefined}>
                 <CardContent className="flex flex-col items-center gap-3 py-6 text-center">
                   <span className="text-sm font-semibold">{s.label}</span>
-                  <span className="text-xs text-[var(--text-muted)]">{s.desc}</span>
+                  <span className="text-xs text-[var(--text-muted)]">{s.desc || s.actionType || ''}</span>
                   <Button
                     variant={isBusy ? 'secondary' : unavailable ? 'outline' : 'default'}
                     size="sm"
@@ -132,7 +144,7 @@ export function DisplaySwitchPage() {
                     disabled={unavailable || switching != null}
                     onClick={() => switchTo(s)}
                   >
-                    {isBusy ? '切换中...' : unavailable ? '暂不支持' : '切换到此输入'}
+                    {isBusy ? '切换中...' : unavailable ? '不可用' : '切换到此输入'}
                   </Button>
                 </CardContent>
               </Card>

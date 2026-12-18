@@ -50,7 +50,8 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 | FlareSolverr（可选，:9099） | 可选（按抓取策略） | 本机/局域网 Docker 或外部实例 | 配置 `Crawler.FlareSolverrUrl`；每个来源独立 3 级抓取优先级（直连 / FlareSolverr / 失败）；不配置时默认仅直连 |
 | 播放器 | 可选 | Windows 机 PotPlayer / Mac IINA | PotPlayer 需注册 `potplayer://` 启动器（`scripts/windows/`）；IINA 由 `open -a IINA` 拉起 |
 | 字幕生成依赖 | 可选（Mac only） | 引擎机 | 路径硬编码：`<VENV_DIR>/whisperjav/bin/whisperjav`（WhisperJAV）、Ollama `127.0.0.1:11434` 模型 `avsub:qwen2.5-14b`、`scripts/avsub/local_translate.py` 与术语/风格库 |
-| 显示器输入切换 | 可选（Mac only） | 引擎机 | `m1ddc` + `scripts/lg-input.sh`（显示器） |
+| 显示器输入切换 | 可选（Mac only） | 引擎机 | 配置文件 `config/monitor-config.json`（默认 LG 32UN880：`m1ddc` input-alt 144/145/208/209；支持 `m1ddc` / `command` 动作自定义）；配置中心可编辑 |
+| 本地小模型（重命名兜底） | 可选 | 引擎机（server 配置） | `runtime-config.json` 的 `smallModel`（enabled/url/model，OpenAI 兼容或 Ollama `/api/chat`）；识别出的固定文件名替换模式存 DB 表 `filename_patterns`，重命名前自动应用 |
 | OpenClash | 可选 | 网关 :9090 | 代理组切换/测速；`Crawler.ProxyBaseUrl`、`App.OpenClashUrl` |
 | OneDrive + launchd | 可选 | 引擎机 | 每周日 21:00 自动备份 PostgreSQL 到 `~/HomeAvServer/Backups`，保留 8 份 |
 | Jellyfin 兼容 API | 内置于 Headless | 引擎机 :3400 | Jellyfin/Infuse 索引播放，无需单独服务 |
@@ -66,7 +67,9 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 - **DB 备份**：`DbBackupService` 用 Npgsql 直接导出全部 public 表为 zip（`backup.sql` + `manifest.json`）；CLI `HomeAvServerHeadless --db-backup [--out dir] [--keep N]`；HTTP `POST /api/db-backup/run`（并发返回 409）；现网由 launchd `com.homeavserver.db-backup` 每周日 21:00 用 curl 调 HTTP 接口。
 - **DB 恢复/首次向导**：`DbRestoreService` 流式执行 `backup.sql`（COPY 文本导入，事务内完成，空表 setval 兼容）；CLI `HomeAvServerHeadless --db-restore <zip> [--replace] [--config-dir dir]`；HTTP `GET /api/setup/status`、`POST /api/setup/restore`（multipart 上传或 JSON path，后台 op）；门户 `/backup`「备份恢复」；启动器通过 `HOMEAV_CONFIG_DIR` 让引擎读取 `<dataDir>/config/appsettings.json`。
 - **115（只读）**：登录态来自 Redis（Chrome 扩展 `extensions/115-session-uploader` 上传或手动保存）；只提供网盘浏览/搜索/离线任务列表/下载直链；添加离线任务相关端点已移除。
-- **配置中心**：门户 `/config`（`ConfigPage.tsx`）按区域读写 `/api/config`（`RuntimeConfigSnapshot`：统一应用端口/鉴权、驱动器与约定文件夹、文件控制功能开关 `fileControl.enabled`（默认关闭）、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等）与 `/api/drives-config`（驱动器与文件夹：`+`/`-` 增删驱动器，每盘自动读取全部约定俗成文件夹 `DriveConfigStore.ConventionalFolders()`，不校验子文件夹存在）；桌面 WebView 壳内额外显示「桌面应用」区（server/client 模式、外部地址、关闭行为、启停本机服务），经 `window.homeAvNative` → `launcher.json`/`desktop.json`。
+- **配置中心**：门户 `/config`（`ConfigPage.tsx`）按区域读写 `/api/config`（`RuntimeConfigSnapshot`：统一应用端口/鉴权、驱动器与约定文件夹、文件控制功能开关 `fileControl.enabled`（默认关闭）、抓取优先级与 FlareSolverr 组件、Bark（`externalAccess`/`port` 同步 `launcher.json` 的 `bark.host/port`，启动器检测变化自动重启随包 Bark）、Jellyfin、搜索索引、`smallModel` 小模型等）与 `/api/drives-config`；显示器配置读写 `config/monitor-config.json`（`/api/monitor/config`、`/api/monitor/input`）。client 模式隐藏服务器专属配置（服务与网络、抓取与爬虫、Bark、Jellyfin、小模型、显示器）。桌面 WebView 壳内额外显示「桌面应用」区（server/client 模式、外部地址、关闭行为、启停本机服务），经 `window.homeAvNative` → `launcher.json`/`desktop.json`。
+- **封面/去无字幕/回收站**：字幕封装成功后复制源视频同名封面为 `-C` 同名封面；补封面（`CoverSyncRunner`）单次并行扫描 keep/fin，先回填历史 `-C` 封面、补缺封面，再把无同名视频的孤儿 `.jpg` 移入同目录 `.trash/`；去重页「去无字幕 / 多余封面」按同一目录 `XXX-C.*` ↔ `XXX.*` 配对，先复制 `XXX.jpg → XXX-C.jpg`，再把普通版视频及普通版 `.jpg` 移入 `.trash/`（`Managers/SubtitleCleanupService.cs`、`TrashHelper.cs`）；接口 `/api/duplicate/subtitle-scan|clean`。
+- **字幕生成稳定性**：转写前先做 ffmpeg 音频预检（前 5 秒，瞬时读取失败重试 3 次，损坏/无音轨快速失败并给出明确错误）；WhisperJAV 失败时完整 stdout/stderr 写 `<dataDir>/subtitle-logs/` 且保留任务临时目录；`local_translate.py` 限制 `num_predict`/`repeat_penalty`、单次超时 180s，异常时自动拆半批次重试。
 - **双端一致性**：`HomeAvServer/AvPlayer/*.cs` 通过 csproj 源码链接编进 WinForms 与 Headless，改后必须两端同行为（含 `ClientBridgeApi.cs`、`CoverSyncRunner.cs` 的客户端注入钩子）。
 
 ## 6. 端口速查

@@ -8,6 +8,7 @@ import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { autoRenameDashSuffix } from '../lib/dupRename'
 import { ChevronDown, ChevronRight, Images, X } from 'lucide-react'
+import { SubtitleCleanupPanel } from './SubtitleCleanupPanel'
 
 export interface DupFile {
   fullName: string
@@ -32,6 +33,7 @@ interface ThumbItem {
 }
 
 export function DuplicatePage() {
+  const [mode, setMode] = useState<'dup' | 'subtitle'>('dup')
   const [path, setPath] = useState('')
   const [isGlobal, setIsGlobal] = useState(false)
   const [groups, setGroups] = useState<DupGroup[]>([])
@@ -194,6 +196,24 @@ export function DuplicatePage() {
 
   return (
     <div className="p-6">
+      <div className="mb-4 inline-flex rounded-[10px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_55%,transparent)] p-1">
+        <button
+          type="button"
+          onClick={() => setMode('dup')}
+          className={`h-8 rounded-[7px] px-3 text-[13px] ${mode === 'dup' ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text)]'}`}
+        >
+          重复文件去重
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('subtitle')}
+          className={`h-8 rounded-[7px] px-3 text-[13px] ${mode === 'subtitle' ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text)]'}`}
+        >
+          去无字幕 / 多余封面
+        </button>
+      </div>
+      {mode === 'subtitle' ? <SubtitleCleanupPanel /> : (
+      <>
       <h1 className="text-xl font-semibold">去重</h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
         查找并清理重复的 AV 文件（保留最佳，其余标记删除）。可选择单个文件夹，或勾选「全部」跨驱动器扫描。
@@ -381,6 +401,8 @@ export function DuplicatePage() {
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   )

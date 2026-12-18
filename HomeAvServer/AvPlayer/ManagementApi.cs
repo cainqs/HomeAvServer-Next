@@ -150,62 +150,115 @@ public class ManagementApi
             authEnabled = !string.IsNullOrEmpty(AvPlayerSetting.AuthToken)
         }));
 
-        // ── 显示器输入源切换（LG UltraFine Ergo 32UN880）──
-        // 通过本机 m1ddc 走 LG 的 input-alt 通道切换输入源。仅本机为 macOS 且装有 m1ddc 时可用；
-        // 标准 0x60 通道在这台型号实测不可用（get input 恒 0），故统一走 input-alt。
-        // 已实测: hdmi1=144(Windows), typec=209(Mac, 0xD1)；hdmi2=145 / dp=208 为候选码（接口暂无设备，未实测）。
-        app.MapGet("/api/monitor/input", () => Results.Json(new
+        // ── 显示器输入源切换（按 config/monitor-config.json 配置执行）──
+        // 默认配置为 LG 32UN880（m1ddc input-alt）；用户可在配置中心编辑配置文件适配自己的显示器。
+        app.MapGet("/api/monitor/input", () =>
         {
-            available = MonitorInputToolPath() != null,
-            sources = new[] { "hdmi1", "hdmi2", "dp", "typec" }
-        }))
+            var cfg = MonitorConfigStore.Load();
+            var profile = MonitorConfigStore.GetActiveProfile(cfg);
+            var toolAvailable = MonitorInputToolPath() != null;
+            var hasCommand = profile.Sources.Any(s => s.Enabled && string.Equals(s.Action?.Type, "command", StringComparison.OrdinalIgnoreCase));
+            var available = OperatingSystem.IsMacOS() && (toolAvailable || hasCommand);
+            return Results.Json(new
+            {
+                available,
+                configFile = MonitorConfigStore.FilePath,
+                profile = new { id = profile.Id, name = profile.Name, description = profile.Description },
+                sources = profile.Sources.Select(s => new
+                {
+                    key = s.Key,
+                    label = s.Label,
+                    desc = s.Desc,
+                    enabled = s.Enabled && (string.Equals(s.Action?.Type, "m1ddc", StringComparison.OrdinalIgnoreCase) ? toolAvailable : true),
+                    actionType = s.Action?.Type ?? "m1ddc"
+                }).ToList()
+            });
+        })
         .WithOpenApi()
         .WithName("MonitorInputInfo")
-        .WithSummary("查询本机是否能切换显示器输入源")
-        .WithDescription("返回本机是否装有 m1ddc（available，非 macOS 或未安装时为 false）以及支持的目标输入源列表。仅查询，不动作。");
+        .WithSummary("查询显示器配置与输入源列表")
+        .WithDescription("读取 config/monitor-config.json 当前启用的显示器型号配置，返回是否可切换、型号信息与配置的输入源列表。");
 
         app.MapPost("/api/monitor/input", async (MonitorInputRequest? req) =>
         {
             var source = (req?.Source ?? "").Trim().ToLowerInvariant();
-            var code = MonitorInputCode(source);
-            if (code < 0)
+            var cfg = MonitorConfigStore.Load();
+            var profile = MonitorConfigStore.GetActiveProfile(cfg);
+            var src = profile.Sources.FirstOrDefault(s => string.Equals(s.Key, source, StringComparison.OrdinalIgnoreCase));
+            if (src == null)
             {
-                return ErrorResults.BadRequest($"未知输入源 '{source}'，支持: hdmi1 | hdmi2 | dp | typec（别名 windows / mac）");
+                return ErrorResults.BadRequest($"当前显示器配置（{profile.Name}）中没有输入源 '{source}'");
             }
-
-            var tool = MonitorInputToolPath();
-            if (tool == null)
+            if (!src.Enabled)
             {
-                return Results.Json(new { ok = false, error = "本机非 macOS 或未安装 m1ddc（brew install m1ddc），无法切换显示器输入源" },
-                    statusCode: StatusCodes.Status501NotImplemented);
+                return ErrorResults.BadRequest($"输入源 '{src.Label}' 已在显示器配置中禁用");
+            }
+            var action = src.Action ?? new MonitorAction();
+            var actionType = (action.Type ?? "m1ddc").Trim().ToLowerInvariant();
+            string exe;
+            var args = new List<string>();
+            int? code = null;
+            if (actionType == "m1ddc")
+            {
+                var tool = MonitorInputToolPath();
+                if (tool == null)
+                {
+                    return Results.Json(new { ok = false, error = "本机非 macOS 或未安装 m1ddc（brew install m1ddc），无法执行该显示器配置" },
+                        statusCode: StatusCodes.Status501NotImplemented);
+                }
+                exe = tool;
+                if (action.Args != null && action.Args.Count > 0)
+                {
+                    args.AddRange(action.Args);
+                }
+                else
+                {
+                    var channel = string.IsNullOrWhiteSpace(action.Channel) ? "input-alt" : action.Channel.Trim();
+                    var value = (action.Value ?? "").Trim();
+                    if (value.Length == 0)
+                        return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 缺少 action.value");
+                    args.Add("set");
+                    args.Add(channel);
+                    args.Add(value);
+                    if (int.TryParse(value, out var c)) code = c;
+                }
+            }
+            else if (actionType == "command")
+            {
+                if (string.IsNullOrWhiteSpace(action.Command))
+                    return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 缺少 action.command");
+                exe = action.Command.Trim();
+                if (action.Args != null) args.AddRange(action.Args);
+            }
+            else
+            {
+                return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 的 action.type 不受支持：{actionType}");
             }
 
             try
             {
                 var psi = new ProcessStartInfo
                 {
-                    FileName = tool,
+                    FileName = exe,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
                 };
-                psi.ArgumentList.Add("set");
-                psi.ArgumentList.Add("input-alt");
-                psi.ArgumentList.Add(code.ToString());
+                foreach (var a in args) psi.ArgumentList.Add(a);
 
                 using (var p = Process.Start(psi))
                 {
                     if (p == null)
                     {
-                        return Results.Json(new { ok = false, error = "无法启动 m1ddc" }, statusCode: StatusCodes.Status500InternalServerError);
+                        return Results.Json(new { ok = false, error = $"无法启动 {Path.GetFileName(exe)}" }, statusCode: StatusCodes.Status500InternalServerError);
                     }
 
                     var stdout = p.StandardOutput.ReadToEndAsync();
                     var stderr = p.StandardError.ReadToEndAsync();
-                    if (!p.WaitForExit(5000))
+                    if (!p.WaitForExit(8000))
                     {
                         p.Kill(entireProcessTree: true);
-                        return Results.Json(new { ok = false, error = "m1ddc 执行超时" }, statusCode: StatusCodes.Status500InternalServerError);
+                        return Results.Json(new { ok = false, error = "显示器切换命令执行超时" }, statusCode: StatusCodes.Status500InternalServerError);
                     }
 
                     var err = (await stderr).Trim();
@@ -216,7 +269,7 @@ public class ManagementApi
                     }
                 }
 
-                return Results.Json(new { ok = true, input = source, code = code });
+                return Results.Json(new { ok = true, input = src.Key, label = src.Label, code });
             }
             catch (Exception ex)
             {
@@ -225,8 +278,46 @@ public class ManagementApi
         })
         .WithOpenApi()
         .WithName("SetMonitorInput")
-        .WithSummary("切换显示器输入源（DDC/CI）")
-        .WithDescription("POST JSON body {\"source\":\"hdmi1|hdmi2|dp|typec\"}；本机须为 macOS 且装有 m1ddc，显示器接本机。别名：windows/win→hdmi1，mac/m→typec。source 无对应编码或环境不满足时返回 4xx/5xx。");
+        .WithSummary("切换显示器输入源（按配置文件）")
+        .WithDescription("POST JSON body {\"source\":\"<配置的输入源 key>\"}；按 config/monitor-config.json 当前型号配置的 action 执行。");
+
+        app.MapGet("/api/monitor/config", () =>
+        {
+            var cfg = MonitorConfigStore.Load();
+            return Results.Json(new { configFile = MonitorConfigStore.FilePath, config = cfg });
+        })
+        .WithOpenApi()
+        .WithName("GetMonitorConfig")
+        .WithSummary("读取显示器配置文件");
+
+        app.MapPost("/api/monitor/config", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<MonitorConfigFile>();
+                if (body == null) return ErrorResults.BadRequest("config required");
+                var (ok, error, saved) = MonitorConfigStore.Save(body);
+                if (!ok) return ErrorResults.BadRequest(error);
+                return Results.Json(new { ok = true, configFile = MonitorConfigStore.FilePath, config = saved });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.BadRequest($"配置解析失败：{ex.Message}");
+            }
+        })
+        .WithOpenApi()
+        .WithName("SaveMonitorConfig")
+        .WithSummary("保存显示器配置文件");
+
+        app.MapPost("/api/monitor/config/reset", () =>
+        {
+            MonitorConfigStore.ResetToDefault();
+            var cfg = MonitorConfigStore.Load();
+            return Results.Json(new { ok = true, configFile = MonitorConfigStore.FilePath, config = cfg });
+        })
+        .WithOpenApi()
+        .WithName("ResetMonitorConfig")
+        .WithSummary("恢复默认显示器配置（LG 32UN880）");
 
         // ── 测试功能：115 网盘（驱动本机运行中的 115Chrome）──
         // GET /api/d115/files?cid=0&limit=50   列出网盘文件（返回 115 原始 JSON）
@@ -706,6 +797,75 @@ public class ManagementApi
         // ── Duplicate clean (delete checked files, rename marked files) ──
         app.MapPost("/api/duplicate/clean", (Delegate)HandleDuplicateClean);
 
+        // ── 去无字幕清理：同目录 -C 字幕版 + 普通版配对，清理普通版及其封面（移入 .trash）──
+        app.MapPost("/api/duplicate/subtitle-scan", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<SubtitleCleanupScanRequest>();
+                var folders = new List<string>();
+                if (!string.IsNullOrWhiteSpace(body?.Path)) folders.Add(body!.Path!.Trim());
+                else if (body?.AllDrives == true) folders.AddRange(DriveConfigStore.GetScanFolders());
+                if (folders.Count == 0) return ErrorResults.BadRequest("path 或 allDrives 必填");
+
+                var groups = new List<object>();
+                var allGroups = new List<Managers.SubtitleCleanupService.CleanupGroup>();
+                foreach (var folder in folders.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!Directory.Exists(folder)) continue;
+                    allGroups.AddRange(Managers.SubtitleCleanupService.Scan(folder));
+                }
+                int totalFiles = 0;
+                foreach (var g in allGroups)
+                {
+                    totalFiles += g.NormalFiles.Count;
+                    groups.Add(new
+                    {
+                        code = g.Code,
+                        dir = g.Dir,
+                        baseStem = g.BaseStem,
+                        subtitleFile = g.SubtitleFile,
+                        normalFiles = g.NormalFiles,
+                        baseCoverExists = g.BaseCoverExists,
+                        subtitleCoverExists = g.SubtitleCoverExists
+                    });
+                }
+                return Results.Json(new { ok = true, folders, totalGroups = allGroups.Count, totalFiles, groups });
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        });
+
+        app.MapPost("/api/duplicate/subtitle-clean", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<SubtitleCleanupCleanRequest>();
+            var groups = body?.Groups ?? new List<Managers.SubtitleCleanupService.CleanupGroup>();
+            if (groups.Count == 0) return ErrorResults.BadRequest("No groups");
+            var fcBlocked = GuardFileControl();
+            if (fcBlocked != null) return fcBlocked;
+
+            var (_, response) = OperationRunner.StartBackground("subtitle-clean", $"开始清理去无字幕文件（{groups.Count} 组）…", op =>
+            {
+                op.Total = groups.Count;
+                var res = Managers.SubtitleCleanupService.Clean(groups, line =>
+                {
+                    op.Logs.Add(line);
+                    op.CurrentInfo = line;
+                });
+                op.Current = groups.Count;
+                op.Result = new
+                {
+                    deletedFiles = res.DeletedFiles,
+                    copiedCovers = res.CopiedCovers,
+                    trashedCovers = res.TrashedCovers,
+                    skipped = res.Skipped,
+                    failed = res.Failed
+                };
+                op.Logs.Add($"✅ 去无字幕清理完成：清理普通版 {res.DeletedFiles} 个，复制封面 {res.CopiedCovers} 个，回收多余封面 {res.TrashedCovers} 个，跳过 {res.Skipped}，失败 {res.Failed}");
+                return Task.CompletedTask;
+            });
+            return response;
+        });
+
         // ── Global duplicate scan (all drives × keep/Renamed/fin) ──
         // 改异步 op 模式：立刻返回 opId，扫描在后台运行；客户端轮询 /api/operation/{opId}。
         // 原因：冷缓存同步扫描可超 100s，会被 PortalService 兜底 504；改成 async 后立刻 ack。
@@ -1036,6 +1196,29 @@ public class ManagementApi
             }
 
             return Results.Json(new { deleted, failed });
+        });
+
+        // ── PlayRecent: 播放后立即累加播放次数（返回每个文件的最新次数）──
+        app.MapPost("/api/playrecent/played", async (HttpContext context) =>
+        {
+            var body = await context.Request.ReadFromJsonAsync<PlayRecentPlayedRequest>();
+            var files = (body?.Files ?? new List<string>())
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (files.Count == 0) return Results.Json(new { success = true, counts = new Dictionary<string, int>() });
+            try
+            {
+                var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var f in files)
+                {
+                    var name = Path.GetFileName(f);
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    counts[f] = await FileManager.SetPlayHistory(name);
+                }
+                return Results.Json(new { success = true, counts });
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
         });
 
         // ── PlayRecent: reset play history (Backspace in WinForms) ──
@@ -4022,4 +4205,20 @@ public class SubtitleReorderRequest
 public class SubtitleRemoveRequest
 {
     public string? Id { get; set; }
+}
+
+public class SubtitleCleanupScanRequest
+{
+    public string? Path { get; set; }
+    public bool AllDrives { get; set; }
+}
+
+public class SubtitleCleanupCleanRequest
+{
+    public List<Managers.SubtitleCleanupService.CleanupGroup>? Groups { get; set; }
+}
+
+public class PlayRecentPlayedRequest
+{
+    public List<string>? Files { get; set; }
 }

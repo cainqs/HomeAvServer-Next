@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Managers.Helper;
 
 namespace HomeAvServer.AvPlayer;
 
@@ -44,6 +45,23 @@ public static class SubtitleRunner
     private const string WhisperJavPipeline = "parakeet-crispasr"; // GGUF CrispASR，Apple GPU (Metal)
     private const int Steps = 5;
     private const double TranscribeChunkSec = 600; // 每 10 分钟一块（防 Whisper 长片覆盖退化）
+
+    private static string ResolveSubtitleLogDir()
+    {
+        var data = Environment.GetEnvironmentVariable("HOMEAV_DATA_DIR");
+        if (string.IsNullOrWhiteSpace(data))
+        {
+            if (OperatingSystem.IsWindows())
+                data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HomeAvServer");
+            else if (OperatingSystem.IsMacOS())
+                data = Path.Combine(HomeDir, "Library", "Application Support", "HomeAvServer");
+            else
+                data = Path.Combine(HomeDir, ".local", "share", "HomeAvServer");
+        }
+        var dir = Path.Combine(data, "subtitle-logs");
+        try { Directory.CreateDirectory(dir); } catch { }
+        return dir;
+    }
 
     public static string? WorkDir;
 
@@ -190,6 +208,49 @@ public static class SubtitleRunner
     }
 
     /// <summary>
+    /// 音频预检：在启动 WhisperJAV 前用 ffmpeg 试解码前 5 秒音频，避免损坏/无音轨文件在场景检测阶段以晦涩错误失败。
+    /// 遇到瞬时挂载/读取异常时自动重试 3 次。
+    /// </summary>
+    private static async Task PreflightAudioAsync(string videoPath, string outDir, OperationStatus op, CancellationToken ct)
+    {
+        var probeWav = Path.Combine(outDir, "preflight.wav");
+        var lastReason = "";
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { if (File.Exists(probeWav)) File.Delete(probeWav); } catch { }
+            try
+            {
+                var err = await RunAsync(FFmpeg, new[]
+                {
+                    "-v", "error", "-y", "-i", videoPath,
+                    "-vn", "-ac", "1", "-ar", "16000", "-t", "5", probeWav
+                }, ct, timeoutMs: 30000);
+                var len = File.Exists(probeWav) ? new FileInfo(probeWav).Length : 0;
+                if (len >= 8000) // 至少约 0.25 秒有效 PCM 数据
+                {
+                    op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   音频预检通过（解码 {len / 1024} KB）");
+                    try { File.Delete(probeWav); } catch { }
+                    return;
+                }
+                lastReason = $"解码输出为空或过短（{len} 字节）";
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                lastReason = ex.Message;
+            }
+            if (attempt < 2)
+            {
+                op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   ⚠️ 音频预检失败，2 秒后重试（{attempt + 1}/3）：{Tail(lastReason)}");
+                await Task.Delay(2000, ct);
+            }
+        }
+        throw new InvalidOperationException(
+            $"音频预检失败：无法从视频解码出有效音频（文件可能损坏、不完整或没有音轨）：{Tail(lastReason, 500)}");
+    }
+
+    /// <summary>
     /// WhisperJAV 转写：直接对视频跑 whisperjav（GGUF CrispASR，Apple GPU），输出 ja srt 并复制为 jaSrt。
     /// WhisperJAV 自带场景分段 + VAD + 抗幻觉后处理，对 JAV 音轨比裸 Whisper 强。返回段数。
     /// </summary>
@@ -214,7 +275,8 @@ public static class SubtitleRunner
             args.Add(hfEndpoint);
         }
 
-        var e = await RunAsync(WhisperJav, args.ToArray(), ct, timeoutMs: 0);
+        var wjLog = Path.Combine(ResolveSubtitleLogDir(), $"whisperjav-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        var e = await RunAsync(WhisperJav, args.ToArray(), ct, timeoutMs: 0, failureLogFile: wjLog);
 
         var files = Directory.GetFiles(outDir, "*.srt");
         var produced = files.FirstOrDefault(f => f.EndsWith(".merged.whisperjav.srt", StringComparison.OrdinalIgnoreCase))
@@ -268,6 +330,34 @@ public static class SubtitleRunner
         return last.Length <= max ? last : last[^max..];
     }
 
+    /// <summary>字幕生成成功后：把源视频同目录同名封面复制为 -C 视频的同名封面（幂等；失败不影响任务）。</summary>
+    private static void TryCopySubtitleCover(string src, string outFile, OperationStatus op)
+    {
+        try
+        {
+            if (!File.Exists(outFile) || new FileInfo(outFile).Length == 0) return;
+            var dir = Path.GetDirectoryName(outFile) ?? ".";
+            var outStem = Path.GetFileNameWithoutExtension(outFile);
+            // 已有任意封面则跳过
+            foreach (var ext in new[] { ".jpg", ".jpeg", ".png" })
+            {
+                var existing = Path.Combine(dir, outStem + ext);
+                if (File.Exists(existing) && new FileInfo(existing).Length > 0) return;
+            }
+            var srcCover = Utility.ResolveLocalCoverPath(src);
+            if (string.IsNullOrWhiteSpace(srcCover) || !File.Exists(srcCover)) return;
+            var extOut = Path.GetExtension(srcCover);
+            var dest = Path.ChangeExtension(outFile, extOut);
+            if (File.Exists(dest)) return;
+            File.Copy(srcCover, dest);
+            op?.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   已复制同名封面：{Path.GetFileName(srcCover)} → {Path.GetFileName(dest)}");
+        }
+        catch (Exception ex)
+        {
+            op?.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   ⚠️ 复制 -C 同名封面失败（不影响字幕任务）：{ex.Message}");
+        }
+    }
+
     public static async Task RunAsync(OperationStatus op, string videoPath, CancellationToken ct, string engine = null)
     {
         op.Current = 0;
@@ -294,10 +384,13 @@ public static class SubtitleRunner
         Directory.CreateDirectory(wd);
         WorkDir = wd;
         var sw = Stopwatch.StartNew();
+        var keepWorkDir = false;
         try
         {
             var jaSrt = Path.Combine(wd, "ja.srt");
             int nTranscribed;
+            Step(op, label, 1, "① 音频预检（解码前 5 秒音轨）…");
+            await PreflightAudioAsync(src, wd, op, ct);
             if (useWj)
             {
                 // ① WhisperJAV 转写（GGUF CrispASR @ Apple GPU）
@@ -347,7 +440,8 @@ public static class SubtitleRunner
                 TranslatePy, "--style-ref", StyleRef, "--terms", TermsRef,
                 seg, zhSrt
             };
-            var e4 = await RunAsync(Python3, transArgs.ToArray(), ct, timeoutMs: 0);
+            var transLog = Path.Combine(ResolveSubtitleLogDir(), $"translate-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+            var e4 = await RunAsync(Python3, transArgs.ToArray(), ct, timeoutMs: 0, failureLogFile: transLog);
             if (!File.Exists(zhSrt) || new FileInfo(zhSrt).Length == 0)
                 throw new InvalidOperationException("翻译未产出 zh.srt");
             op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   {(useWj ? "②" : "④")} 翻译完成 ({sw.Elapsed.TotalSeconds:F1}s) {Tail(e4)}");
@@ -360,6 +454,7 @@ public static class SubtitleRunner
                 "-map", "0:v", "-map", "0:a", "-map", "1:s",
                 "-c", "copy", "-c:s", "subrip", "-f", "matroska", outFile }, ct);
             op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   {(useWj ? "③" : "④")} 封装完成 ({sw.Elapsed.TotalSeconds:F1}s) {Tail(e5)}");
+            TryCopySubtitleCover(src, outFile, op);
 
             // 完成
             op.Current = op.Total;
@@ -367,9 +462,23 @@ public static class SubtitleRunner
             op.Logs.Add($"[{DateTime.Now:HH:mm:ss}] ✅ 完成：{Path.GetFileName(outFile)}");
             op.Result = new { output = outFile, engine = useWj ? "whisperjav" : "mw" };
         }
+        catch (OperationCanceledException)
+        {
+            try { Directory.Delete(wd, true); } catch { /* ignore */ }
+            throw;
+        }
+        catch (Exception)
+        {
+            keepWorkDir = true;
+            op.Logs.Add($"[{DateTime.Now:HH:mm:ss}] ⚠️ 任务失败，临时目录已保留用于排查：{wd}");
+            throw;
+        }
         finally
         {
-            try { Directory.Delete(wd, true); } catch { /* 清理失败不致命 */ }
+            if (!keepWorkDir)
+            {
+                try { Directory.Delete(wd, true); } catch { /* 清理失败不致命 */ }
+            }
             WorkDir = null;
         }
     }
@@ -397,7 +506,7 @@ public static class SubtitleRunner
     }
 
     /// <summary>跑一个外部进程，读取 stderr/stdout；timeoutMs==0 表示无超时（长任务）。返回 stderr 文本。</summary>
-    private static async Task<string> RunAsync(string exe, string[] args, CancellationToken ct, int timeoutMs = 0)
+    private static async Task<string> RunAsync(string exe, string[] args, CancellationToken ct, int timeoutMs = 0, string failureLogFile = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -419,11 +528,20 @@ public static class SubtitleRunner
         var outp = (await outTask).Trim();
         if (p.ExitCode != 0)
         {
-            var detail = err;
-            if (string.IsNullOrEmpty(detail) && outp.Length > 0)
-                detail = outp.Length > 600 ? outp[^600..] : outp;
-            else if (!string.IsNullOrEmpty(outp))
-                detail = (detail + " | stdout尾: " + (outp.Length > 400 ? outp[^400..] : outp));
+            string logPath = null;
+            if (!string.IsNullOrWhiteSpace(failureLogFile))
+            {
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(failureLogFile));
+                    File.WriteAllText(failureLogFile,
+                        $"command: {Path.GetFileName(exe)} {string.Join(" ", args)} (exit {p.ExitCode})\n=== stderr ===\n{err}\n=== stdout ===\n{outp}\n");
+                    logPath = failureLogFile;
+                }
+                catch { /* 日志保存失败不影响主错误 */ }
+            }
+            var detail = $"stderr尾: {(err.Length > 1200 ? err[^1200..] : err)} | stdout尾: {(outp.Length > 1200 ? outp[^1200..] : outp)}";
+            if (!string.IsNullOrEmpty(logPath)) detail += $"；完整日志：{logPath}";
             throw new InvalidOperationException($"{Path.GetFileName(exe)} 退出码 {p.ExitCode}: {detail}");
         }
         return err;

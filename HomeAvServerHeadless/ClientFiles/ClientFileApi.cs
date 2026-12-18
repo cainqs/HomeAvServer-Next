@@ -571,6 +571,72 @@ public static class ClientFileApi
             return response;
         });
 
+        // ── 去无字幕清理（本机）：同目录 -C 字幕版 + 普通版配对，移入 .trash ──
+        app.MapPost("/api/duplicate/subtitle-scan", async (HttpContext ctx) =>
+        {
+            var body = await ctx.Request.ReadFromJsonAsync<SubtitleCleanupScanBody>();
+            var folders = new List<string>();
+            if (!string.IsNullOrWhiteSpace(body?.Path)) folders.Add(body!.Path!.Trim());
+            else if (body?.AllDrives == true) folders.AddRange(DriveConfigStore.GetScanFolders());
+            if (folders.Count == 0) return ErrorResults.BadRequest("path 或 allDrives 必填");
+            var allGroups = new List<Managers.SubtitleCleanupService.CleanupGroup>();
+            foreach (var folder in folders.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!Directory.Exists(folder)) continue;
+                allGroups.AddRange(Managers.SubtitleCleanupService.Scan(folder));
+            }
+            int totalFiles = 0;
+            var groups = new List<object>();
+            foreach (var g in allGroups)
+            {
+                totalFiles += g.NormalFiles.Count;
+                groups.Add(new
+                {
+                    code = g.Code,
+                    dir = g.Dir,
+                    baseStem = g.BaseStem,
+                    subtitleFile = g.SubtitleFile,
+                    normalFiles = g.NormalFiles,
+                    baseCoverExists = g.BaseCoverExists,
+                    subtitleCoverExists = g.SubtitleCoverExists
+                });
+            }
+            return Results.Json(new { ok = true, folders, totalGroups = allGroups.Count, totalFiles, groups });
+        });
+
+        app.MapPost("/api/duplicate/subtitle-clean", async (HttpContext ctx) =>
+        {
+            var body = await ctx.Request.ReadFromJsonAsync<SubtitleCleanupCleanBody>();
+            var groups = body?.Groups ?? new List<Managers.SubtitleCleanupService.CleanupGroup>();
+            if (groups.Count == 0) return ErrorResults.BadRequest("No groups");
+            var fcBlocked = await GuardFileControlAsync(ctx);
+            if (fcBlocked != null) return fcBlocked;
+            var token = TokenOf(ctx);
+            var (_, response) = StartBackground("subtitle-clean", $"开始清理去无字幕文件（{groups.Count} 组）…", op =>
+            {
+                op.Total = groups.Count;
+                var res = Managers.SubtitleCleanupService.Clean(groups, line =>
+                {
+                    op.Logs.Add(line);
+                    op.CurrentInfo = line;
+                });
+                op.Current = groups.Count;
+                op.Result = new
+                {
+                    deletedFiles = res.DeletedFiles,
+                    copiedCovers = res.CopiedCovers,
+                    trashedCovers = res.TrashedCovers,
+                    skipped = res.Skipped,
+                    failed = res.Failed
+                };
+                op.Logs.Add($"✅ 去无字幕清理完成：清理普通版 {res.DeletedFiles} 个，复制封面 {res.CopiedCovers} 个，回收多余封面 {res.TrashedCovers} 个，跳过 {res.Skipped}，失败 {res.Failed}");
+                InvalidateLocalCaches();
+                NotifyServerRescan(token);
+                return Task.CompletedTask;
+            });
+            return response;
+        });
+
         app.MapPost("/api/duplicate/generate", async (HttpContext ctx) =>
         {
             var body = await ctx.Request.ReadFromJsonAsync<DuplicateGenerateBody>();
@@ -1554,5 +1620,16 @@ public static class ClientFileApi
         public string? Path { get; set; }
         public string? VideoPath { get; set; }
         public string? Engine { get; set; }
+    }
+
+    private sealed class SubtitleCleanupScanBody
+    {
+        public string? Path { get; set; }
+        public bool AllDrives { get; set; }
+    }
+
+    private sealed class SubtitleCleanupCleanBody
+    {
+        public List<Managers.SubtitleCleanupService.CleanupGroup>? Groups { get; set; }
     }
 }
