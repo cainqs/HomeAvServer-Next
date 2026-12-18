@@ -61,7 +61,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
     let res: Response
     try {
-      res = await fetch(`${local.url}${path}`, { ...init, headers: buildLocalHeaders(local) })
+      res = await fetch(`${local.url}${path}`, { cache: 'no-store', ...init, headers: buildLocalHeaders(local) })
     } catch (e) {
       // 本机服务可能已重启（端口/token 变化）：刷新一次信息后重试
       const refreshed = await getLocalServiceInfo(true)
@@ -69,7 +69,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
         const { error } = getLocalServiceState()
         throw new Error(`本机文件服务未就绪：${error || (e as Error).message}`)
       }
-      res = await fetch(`${refreshed.url}${path}`, { ...init, headers: buildLocalHeaders(refreshed) })
+      res = await fetch(`${refreshed.url}${path}`, { cache: 'no-store', ...init, headers: buildLocalHeaders(refreshed) })
     }
     if (res.status === 401) {
       // 本机服务重启后 token 可能变化：刷新一次本机服务信息再重试
@@ -95,13 +95,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
 
-  let res = await fetch(path, { ...init, headers: buildHeaders() })
+  let res = await fetch(path, { cache: 'no-store', ...init, headers: buildHeaders() })
 
   // 401 且本机无有效令牌（或此前存的错了）：索要一次并重试
   if (res.status === 401) {
     const token = promptForToken()
     if (token != null) {
-      res = await fetch(path, { ...init, headers: buildHeaders(token) })
+      res = await fetch(path, { cache: 'no-store', ...init, headers: buildHeaders(token) })
       if (res.status === 401) {
         // 重试仍失败：清掉存错的令牌，避免下次无限带错令牌
         try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ }
