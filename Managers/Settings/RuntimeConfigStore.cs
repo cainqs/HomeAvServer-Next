@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using JavLibraryCrawler;
 using JavLibraryCrawler.Services;
 
@@ -26,6 +27,16 @@ public sealed class RuntimeConfigSnapshot
     public WolSection Wol { get; set; }
     /// <summary>文件控制功能开关（清理/重命名/保留/去重等修改文件操作）。缺失时默认关闭。</summary>
     public FileControlSection FileControl { get; set; } = new();
+    /// <summary>服务端本地小模型（重命名兜底）；缺失段时不启用。</summary>
+    public SmallModelSection SmallModel { get; set; } = new();
+
+    public sealed class SmallModelSection
+    {
+        public bool Enabled { get; set; } = false;
+        /// <summary>OpenAI 兼容端点或 Ollama 端点，例如 http://127.0.0.1:11434/v1/chat/completions</summary>
+        public string Url { get; set; } = "";
+        public string Model { get; set; } = "avsub:qwen2.5-14b";
+    }
 
     public sealed class CrawlerSection
     {
@@ -117,6 +128,10 @@ public sealed class RuntimeConfigSnapshot
         public string DefaultKey { get; set; } = "device1";
         /// <summary>多个设备 key：名称 → device_key（如 device1=设备A、device2=设备B）。null 表示旧客户端未提供。</summary>
         public Dictionary<string, string> Keys { get; set; }
+        /// <summary>随包 Bark 服务是否允许局域网访问（对外提供服务）。</summary>
+        public bool ExternalAccess { get; set; } = false;
+        /// <summary>随包 Bark 服务端口（0 = 沿用启动器配置/9096）。</summary>
+        public int Port { get; set; } = 0;
     }
 
     public sealed class JellyfinSection
@@ -177,13 +192,7 @@ public static class RuntimeConfigStore
                 Database = CrawlerSetting.DbDatabase ?? "javlibrary"
             },
             Redis = new() { Host = redisHost, Password = redisPwd },
-            Bark = new()
-            {
-                Url = CrawlerSetting.BarkUrl ?? "",
-                Key = CrawlerSetting.BarkKey ?? "",
-                DefaultKey = string.IsNullOrWhiteSpace(CrawlerSetting.BarkDefaultKey) ? "device1" : CrawlerSetting.BarkDefaultKey,
-                Keys = new Dictionary<string, string>(CrawlerSetting.BarkKeys ?? new(StringComparer.OrdinalIgnoreCase))
-            },
+            Bark = BuildBarkSnapshot(),
             Jellyfin = new()
             {
                 Enabled = JellyfinSetting.Enabled,
@@ -237,7 +246,8 @@ public static class RuntimeConfigStore
             },
             Ignore = new() { Prefixes = new List<string>(SearchSetting.IgnoreFileName ?? new()) },
             Wol = new() { Broadcast = CrawlerSetting.WolBroadcast ?? "", Port = ManagementSetting.WakeOnLanPort },
-            FileControl = new() { Enabled = ManagementSetting.FileControlEnabled }
+            FileControl = new() { Enabled = ManagementSetting.FileControlEnabled },
+            SmallModel = new() { Enabled = SmallModelSetting.Enabled, Url = SmallModelSetting.Url ?? "", Model = SmallModelSetting.Model ?? "avsub:qwen2.5-14b" }
         };
     }
 
@@ -291,6 +301,8 @@ public static class RuntimeConfigStore
         }
         CrawlerSetting.BarkKeys = barkKeys;
         CrawlerSetting.BarkDefaultKey = barkDefault;
+        if (c.Bark != null && c.Bark.Port > 0)
+            SyncLauncherBark(c.Bark);
 
         var j = c.Jellyfin ?? new();
         JellyfinSetting.Enabled = j.Enabled;
@@ -388,6 +400,85 @@ public static class RuntimeConfigStore
         // 文件控制功能开关（缺失段时保持默认关闭）
         if (c.FileControl != null)
             ManagementSetting.FileControlEnabled = c.FileControl.Enabled;
+
+        // 本地小模型（缺失段时不启用）
+        if (c.SmallModel != null)
+        {
+            SmallModelSetting.Enabled = c.SmallModel.Enabled;
+            SmallModelSetting.Url = (c.SmallModel.Url ?? "").Trim();
+            SmallModelSetting.Model = string.IsNullOrWhiteSpace(c.SmallModel.Model) ? "avsub:qwen2.5-14b" : c.SmallModel.Model.Trim();
+        }
+    }
+
+    private static RuntimeConfigSnapshot.BarkSection BuildBarkSnapshot()
+    {
+        var section = new RuntimeConfigSnapshot.BarkSection
+        {
+            Url = CrawlerSetting.BarkUrl ?? "",
+            Key = CrawlerSetting.BarkKey ?? "",
+            DefaultKey = string.IsNullOrWhiteSpace(CrawlerSetting.BarkDefaultKey) ? "device1" : CrawlerSetting.BarkDefaultKey,
+            Keys = new Dictionary<string, string>(CrawlerSetting.BarkKeys ?? new(StringComparer.OrdinalIgnoreCase)),
+            Port = 9096,
+            ExternalAccess = false
+        };
+        try
+        {
+            var path = ResolveLauncherPath();
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                if (doc.RootElement.TryGetProperty("bark", out var b) && b.ValueKind == JsonValueKind.Object)
+                {
+                    if (b.TryGetProperty("port", out var p) && p.TryGetInt32(out var port) && port > 0) section.Port = port;
+                    if (b.TryGetProperty("host", out var h))
+                    {
+                        var host = (h.GetString() ?? "").Trim();
+                        section.ExternalAccess = host == "0.0.0.0" || host == "::" || host == "*" || host == "[::]";
+                    }
+                }
+            }
+        }
+        catch { /* 读取启动器配置失败时使用默认展示值 */ }
+        return section;
+    }
+
+    private static string ResolveLauncherPath()
+    {
+        var dataDir = Environment.GetEnvironmentVariable("HOMEAV_DATA_DIR");
+        if (string.IsNullOrWhiteSpace(dataDir) && !string.IsNullOrWhiteSpace(FilePath))
+        {
+            var configDir = Path.GetDirectoryName(FilePath);
+            dataDir = string.IsNullOrWhiteSpace(configDir) ? "" : Path.GetDirectoryName(configDir);
+        }
+        return string.IsNullOrWhiteSpace(dataDir) ? "" : Path.Combine(dataDir, "launcher.json");
+    }
+
+    /// <summary>把配置中心的随包 Bark 端口/对外访问选项同步写入 launcher.json；启动器监测到变化会自动重启 bark-server。</summary>
+    private static void SyncLauncherBark(RuntimeConfigSnapshot.BarkSection b)
+    {
+        try
+        {
+            var path = ResolveLauncherPath();
+            if (string.IsNullOrWhiteSpace(path)) return;
+            JsonObject root;
+            if (File.Exists(path))
+                root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
+            else
+                root = new JsonObject();
+            var bark = root["bark"] as JsonObject ?? new JsonObject();
+            root["bark"] = bark;
+            var mode = (bark["mode"]?.GetValue<string>() ?? "").Trim().ToLowerInvariant();
+            if (mode.Length == 0) bark["mode"] = "managed";
+            bark["port"] = b.Port > 0 ? b.Port : 9096;
+            bark["host"] = b.ExternalAccess ? "0.0.0.0" : "127.0.0.1";
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, root.ToJsonString(new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            }));
+        }
+        catch { /* 同步启动器配置失败不影响已保存的运行时配置 */ }
     }
 
     private static string BuildRedis(string host, string pwd)

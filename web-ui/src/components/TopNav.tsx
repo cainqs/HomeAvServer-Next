@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor } from 'lucide-react'
 import { cn } from '../lib/utils'
 import { useCoverMosaic } from '../lib/mosaic'
-import { post } from '../api/client'
+import { get, post } from '../api/client'
 import { useHotkeys } from '../lib/useHotkeys'
 import { getCurrentMonitorSource, setCurrentMonitorSource, subscribeMonitorSource } from '../lib/monitorInput'
 import { getDesktopNative } from '../lib/desktop'
@@ -14,12 +14,13 @@ const links = [
   { to: '/crawler', label: '爬虫', icon: <Bug size={16} />, section: 'crawler' },
 ] as const
 
-const QUICK_MONITOR_SOURCES = [
-  { key: 'hdmi1', label: 'HDMI1' },
-  { key: 'hdmi2', label: 'HDMI2' },
-  { key: 'dp', label: 'DP' },
-  { key: 'typec', label: 'Type-C' },
-] as const
+interface MonitorSource { key: string; label: string; desc?: string; enabled: boolean }
+const FALLBACK_MONITOR_SOURCES: MonitorSource[] = [
+  { key: 'hdmi1', label: 'HDMI1', enabled: true },
+  { key: 'hdmi2', label: 'HDMI2', enabled: true },
+  { key: 'dp', label: 'DP', enabled: true },
+  { key: 'typec', label: 'Type-C', enabled: true },
+]
 
 /** 全局顶部导航：管理 / AvPlayer / 爬虫 三系统入口。 */
 export function TopNav() {
@@ -28,8 +29,27 @@ export function TopNav() {
   const [switching, setSwitching] = useState<string | null>(null)
   const [monitorTip, setMonitorTip] = useState('')
   const [activeSource, setActiveSource] = useState<string>(() => getCurrentMonitorSource())
+  const [monitorSources, setMonitorSources] = useState<MonitorSource[]>(FALLBACK_MONITOR_SOURCES)
 
   useEffect(() => subscribeMonitorSource(setActiveSource), [])
+
+  // 输入源列表从 server 端显示器配置文件读取；配置中心保存后通过自定义事件刷新
+  useEffect(() => {
+    let cancelled = false
+    async function loadSources() {
+      try {
+        const res = await get<{ sources?: MonitorSource[] }>('/api/monitor/input')
+        if (!cancelled && Array.isArray(res.sources) && res.sources.length > 0) setMonitorSources(res.sources)
+      } catch { /* 使用默认输入源 */ }
+    }
+    void loadSources()
+    const onChanged = () => { void loadSources() }
+    window.addEventListener('homeav:monitor-config-changed', onChanged)
+    return () => {
+      cancelled = true
+      window.removeEventListener('homeav:monitor-config-changed', onChanged)
+    }
+  }, [])
 
   // M：切换脱敏模式（全局快捷键）
   useHotkeys({ m: () => setMosaic(!mosaic) })
@@ -129,13 +149,13 @@ export function TopNav() {
         <span className="mr-0.5 hidden items-center gap-1 text-[11px] text-[var(--text-muted)] xl:flex">
           <Monitor size={12} /> 显示器
         </span>
-        {QUICK_MONITOR_SOURCES.map((s) => (
+        {monitorSources.map((s) => (
           <button
             key={s.key}
             type="button"
-            disabled={switching != null}
+            disabled={switching != null || s.enabled === false}
             onClick={() => void quickSwitchMonitor(s.key, s.label)}
-            title={`切换显示器输入源：${s.label}`}
+            title={`切换显示器输入源：${s.label}${s.desc ? `（${s.desc}）` : ''}`}
             aria-pressed={activeSource === s.key}
             className={cn(
               'h-7 rounded-[7px] border px-2 text-[11px] font-medium transition-colors',

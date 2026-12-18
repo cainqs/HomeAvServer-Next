@@ -38,20 +38,38 @@ BAD_STYLE = {
     "おなり", "下がる", "そうげ", "思ってます", "カメラ見ろ", "舌出していく",
 }
 
-def chat(msgs):
+TIMEOUT = 180
+BATCH_MAX_TOKENS = 1600
+SINGLE_MAX_TOKENS = 300
+
+class ChatError(RuntimeError):
+    pass
+
+def chat(msgs, max_tokens=BATCH_MAX_TOKENS):
     payload = {
         "model": MODEL, "messages": msgs, "stream": False, "think": False,
-        "options": {"temperature": TEMPERATURE, "num_ctx": 8192},
+        "options": {
+            "temperature": TEMPERATURE, "num_ctx": 8192,
+            "num_predict": max_tokens, "repeat_penalty": 1.12, "repeat_last_n": 64,
+        },
     }
-    for attempt in range(5):
+    last = None
+    for attempt in range(2):
         try:
             req = urllib.request.Request(URL, data=json.dumps(payload).encode(),
                                          headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 return json.load(r)["message"]["content"]
         except Exception as e:
-            print(f"  [retry {attempt+1}] {e}", file=sys.stderr); time.sleep(5)
-    raise RuntimeError("ollama 调用失败")
+            last = e
+            msg = f"{type(e).__name__}: {e}"
+            print(f"  [attempt {attempt+1}/2] {msg}", file=sys.stderr)
+            # 超时/跑飞时不原样重试同一批，交给上层拆分批次
+            if "timed out" in msg.lower() or "timeout" in msg.lower() or isinstance(e, TimeoutError):
+                break
+            if attempt == 0:
+                time.sleep(2)
+    raise ChatError(f"ollama 调用失败: {last}")
 
 def is_pure_moan(txt):
     t = txt
@@ -100,36 +118,68 @@ def build_system(terms_ref, style_ref):
             print(f"风格参考加载失败({e})，忽略", file=sys.stderr)
     return sys_prompt
 
-def translate_batch(sys_prompt, chunk, raw_sink, tag):
-    """翻译一组 (time, jp)；返回 {局部下标: 译文}, 仍缺失的局部下标列表。多轮覆盖重试。"""
-    todo = list(range(len(chunk)))
+def _translate_subset(sys_prompt, items, raw_sink, tag, depth=0):
+    """items: [(局部下标, 日文)] -> ({局部下标: 译文}, 仍缺下标列表)。异常时自动拆半重试。"""
     got = {}
+    pending = list(items)
     for rnd in range(MAX_ROUNDS):
-        if not todo:
+        if not pending:
             break
-        user = (f"逐条翻译以下 {len(todo)} 条日文，输出恰好 {len(todo)} 行「编号\t中文」：\n"
-                + "\n".join(f"{j+1}: {chunk[k][1]}" for j, k in enumerate(todo)))
-        out = chat([{"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user}])
+        user = (f"逐条翻译以下 {len(pending)} 条日文，输出恰好 {len(pending)} 行「编号\t中文」：\n"
+                + "\n".join(f"{j+1}: {item[1]}" for j, item in enumerate(pending)))
+        max_tokens = min(BATCH_MAX_TOKENS, max(400, 160 * len(pending)))
+        try:
+            out = chat([{"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user}], max_tokens=max_tokens)
+        except ChatError as e:
+            print(f"    [{tag}] round {rnd+1}: {e}", file=sys.stderr)
+            if len(pending) > 1 and depth < 3:
+                mid = len(pending) // 2
+                print(f"    [{tag}] 拆分为 {mid} + {len(pending)-mid} 段重试…", file=sys.stderr)
+                g1, m1 = _translate_subset(sys_prompt, pending[:mid], raw_sink, tag + ".a", depth + 1)
+                g2, m2 = _translate_subset(sys_prompt, pending[mid:], raw_sink, tag + ".b", depth + 1)
+                got.update(g1); got.update(g2)
+                return got, m1 + m2
+            if len(pending) == 1:
+                # 单段失败交给 translate_one 兜底；若还失败由主循环抛出
+                return got, [pending[0][0]]
+            raise
         if raw_sink:
-            raw_sink.write(f"--- {tag} round {rnd+1} ({len(todo)} lines) ---\n{out}\n")
-        parsed = parse_reply(out, len(todo))
-        for j, k in enumerate(todo):
+            raw_sink.write(f"--- {tag} round {rnd+1} ({len(pending)} lines) ---\n{out}\n")
+        parsed = parse_reply(out, len(pending))
+        for j, item in enumerate(pending):
             t = parsed.get(j + 1)
             if t:
-                got[k] = t
-        todo = [k for k in todo if k not in got]
-        if todo:
-            print(f"    [{tag}] round {rnd+1}: 还缺 {len(todo)} 段，重试…", file=sys.stderr)
-            time.sleep(0.3)
-    return got, todo
+                got[item[0]] = t
+        pending = [item for item in pending if item[0] not in got]
+        if not pending:
+            break
+        # 模型可能跑飞/格式完全不对：覆盖过低时拆半而不是原样重试
+        if len(pending) > 1 and len(parsed) < len(items) * 0.3 and depth < 3:
+            print(f"    [{tag}] round {rnd+1}: 输出解析覆盖过低（{len(parsed)}/{len(pending)}），拆半重试…", file=sys.stderr)
+            mid = len(pending) // 2
+            g1, m1 = _translate_subset(sys_prompt, pending[:mid], raw_sink, tag + ".a", depth + 1)
+            g2, m2 = _translate_subset(sys_prompt, pending[mid:], raw_sink, tag + ".b", depth + 1)
+            got.update(g1); got.update(g2)
+            pending = m1 + m2
+            break
+        print(f"    [{tag}] round {rnd+1}: 还缺 {len(pending)} 段，重试…", file=sys.stderr)
+        time.sleep(0.3)
+    return got, [item[0] for item in pending]
+
+
+def translate_batch(sys_prompt, chunk, raw_sink, tag):
+    """翻译一组 (time, jp)；返回 ({局部下标: 译文}, 仍缺失的局部下标列表)。"""
+    items = list(enumerate(item[1] for item in chunk))
+    got, miss = _translate_subset(sys_prompt, items, raw_sink, tag, 0)
+    return got, miss
 
 def translate_one(jp):
     """单段兜底翻译：只回一行中文。"""
     out = chat([
         {"role": "system", "content": "你是AV字幕口语的日中译者，直白不软化，只输出简体中文译文，不要编号、不要解释。"},
         {"role": "user", "content": f"翻译这句日文（AV字幕口语，只输出中文）：\n{jp}"},
-    ])
+    ], max_tokens=SINGLE_MAX_TOKENS)
     out = out.strip().splitlines()
     t = out[0].strip() if out else ""
     t = re.sub(r"^\d+\s*[\t.．、:：)）]?\s*", "", t).strip()

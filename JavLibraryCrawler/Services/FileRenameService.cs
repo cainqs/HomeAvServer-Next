@@ -29,11 +29,35 @@ public class FileRenameService
 
         try
         {
-            var fileName = Path.GetFileNameWithoutExtension(filePath);
+            var rawFileName = Path.GetFileNameWithoutExtension(filePath);
             var extension = Path.GetExtension(filePath).ToLower();
+
+            // 应用已记录的固定文件名替换模式（由小模型识别并落库）
+            var fileName = await RenamePatternStore.ApplyPatternsAsync(rawFileName);
 
             // 从文件名提取番号
             var code = ExtractCodeFromFileName(fileName);
+            if (string.IsNullOrEmpty(code) && SmallModelSetting.Enabled)
+            {
+                var hint = await SmallModelAnalyzer.AnalyzeFileNameAsync(fileName);
+                if (hint != null)
+                {
+                    if (hint.Kind == "code" && !string.IsNullOrEmpty(hint.Code))
+                    {
+                        code = hint.Code.ToUpperInvariant();
+                        _logger.LogInformation("小模型识别番号 {Code}（{File}）置信度 {Conf:0.00}：{Reason}", code, rawFileName, hint.Confidence, hint.Reason);
+                    }
+                    else if (!string.IsNullOrEmpty(hint.Pattern))
+                    {
+                        await RenamePatternStore.SavePatternAsync(hint.Pattern, hint.Replacement, hint.IsRegex, hint.Reason);
+                        var p = new RenamePattern { Pattern = hint.Pattern, Replacement = hint.Replacement, IsRegex = hint.IsRegex };
+                        var adjusted = RenamePatternStore.ApplyPattern(fileName, p);
+                        code = ExtractCodeFromFileName(adjusted);
+                        if (!string.IsNullOrEmpty(code)) fileName = adjusted;
+                        _logger.LogInformation("小模型记录文件名替换模式 {Pattern} → {Replacement}（{File}）", hint.Pattern, hint.Replacement, rawFileName);
+                    }
+                }
+            }
             if (string.IsNullOrEmpty(code))
             {
                 result.Error = "无法从文件名提取番号";
@@ -51,10 +75,10 @@ public class FileRenameService
             var video = videos.First();
 
             // 检查文件名是否包含中文字幕标识
-            var hasSubtitle = fileName.Contains("-C.", StringComparison.OrdinalIgnoreCase) ||
-                              fileName.Contains("-C ", StringComparison.OrdinalIgnoreCase) ||
-                              fileName.Contains("[中文字幕]", StringComparison.OrdinalIgnoreCase) ||
-                              fileName.Contains("字幕", StringComparison.OrdinalIgnoreCase);
+            var hasSubtitle = rawFileName.Contains("-C.", StringComparison.OrdinalIgnoreCase) ||
+                              rawFileName.Contains("-C ", StringComparison.OrdinalIgnoreCase) ||
+                              rawFileName.Contains("[中文字幕]", StringComparison.OrdinalIgnoreCase) ||
+                              rawFileName.Contains("字幕", StringComparison.OrdinalIgnoreCase);
 
             // 生成新文件名
             var newFileName = GenerateFileName(video.Code, video.Title, hasSubtitle, extension);

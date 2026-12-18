@@ -99,25 +99,52 @@ export function PlayRecentPage() {
     return files.map((f) => f.fullName)
   }
 
-  async function onPlay() {
-    const list = playList()
-    if (list.length === 0) return
-    // 多选：走播放列表接口生成 .m3u（客户端 client 模式下由本机文件服务生成并本地播放）。
-    if (list.length > 1) {
-      const ok = await playLocalList(list)
+  async function markPlayed(paths: string[]) {
+    if (paths.length === 0) return
+    const counts: Record<string, number> = {}
+    await Promise.all(
+      paths.map(async (fullName) => {
+        const name = fullName.split(/[\\/]/).pop() || fullName
+        try {
+          const c = await post<number>('/api/PlayHistory', { fileName: name })
+          if (typeof c === 'number') counts[fullName] = c
+        } catch {
+          /* 单个计数更新失败不阻断播放 */
+        }
+      }),
+    )
+    if (Object.keys(counts).length === 0) return
+    setFiles((prev) =>
+      prev.map((f) => {
+        const c = counts[f.fullName]
+        return typeof c === 'number' ? { ...f, playCount: c } : f
+      }),
+    )
+  }
+
+  async function playAndMark(paths: string[]) {
+    if (paths.length === 0) return
+    let ok: boolean
+    if (paths.length > 1) {
+      ok = await playLocalList(paths)
       if (ok) {
-        setMsg(`已按选中顺序打开本地播放器（${list.length} 个）`)
-        return
+        setMsg(`已按选中顺序打开本地播放器（${paths.length} 个）`)
+      } else {
+        const firstOk = await playSingleLocal(paths[0])
+        const rest = toClipboardPaths(paths.slice(1)).join('\n')
+        copyText(rest)
+        ok = firstOk
+        setMsg(`已在本地打开第 1 个，剩余 ${paths.length - 1} 个路径已复制到剪贴板${firstOk ? '' : `（${localPlayFailMessage()}）`}`)
       }
-    }
-    const ok = await playSingleLocal(list[0])
-    if (list.length > 1) {
-      const rest = toClipboardPaths(list.slice(1)).join('\n')
-      copyText(rest)
-      setMsg(`已在本地打开第 1 个，剩余 ${list.length - 1} 个路径已复制到剪贴板${ok ? '' : `（${localPlayFailMessage()}）`}`)
     } else {
+      ok = await playSingleLocal(paths[0])
       setMsg(ok ? '已在本地打开播放器' : localPlayFailMessage())
     }
+    if (ok) await markPlayed(paths)
+  }
+
+  async function onPlay() {
+    await playAndMark(playList())
   }
 
   async function onDelete() {
@@ -145,6 +172,12 @@ export function PlayRecentPage() {
     setMsg('')
     try {
       const res = await post<{ success: boolean }>('/api/playrecent/reset', { files: list })
+      if (res.success) {
+        const resetSet = new Set(list)
+        setFiles((prev) => prev.map((f) => (resetSet.has(f.fullName) ? { ...f, playCount: 0 } : f)))
+        setSelected(new Set())
+        setAnchor(null)
+      }
       setMsg(res.success ? `已重置 ${list.length} 个文件的播放次数` : '重置失败')
     } catch (e) {
       setError((e as Error).message)
@@ -214,10 +247,11 @@ export function PlayRecentPage() {
               <tr>
                 <th className="px-3 py-2">
                   <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={selected.size > 0 && selected.size === files.length}
-                      onChange={() => {
+                    <span>文件</span>
+                    <button
+                      type="button"
+                      className="rounded px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      onClick={() => {
                         if (selected.size === files.length) {
                           setSelected(new Set())
                           setAnchor(null)
@@ -225,9 +259,9 @@ export function PlayRecentPage() {
                           setSelected(new Set(files.map((f) => f.fullName)))
                         }
                       }}
-                      className="accent-[var(--accent)]"
-                    />
-                    <span>文件</span>
+                    >
+                      {selected.size > 0 && selected.size === files.length ? '取消全选' : '全选'}
+                    </button>
                   </div>
                 </th>
                 <th className="px-3 py-2">目录</th>
@@ -241,37 +275,35 @@ export function PlayRecentPage() {
               {files.map((f) => {
                 const isSelected = selected.has(f.fullName)
                 const played = f.playCount > 0
+                const rowStyle: React.CSSProperties | undefined = played
+                  ? {
+                      backgroundColor: 'color-mix(in srgb, var(--accent) 16%, transparent)',
+                      boxShadow: isSelected
+                        ? 'inset 3px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent)'
+                        : 'inset 3px 0 0 var(--accent)',
+                    }
+                  : isSelected
+                    ? { backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)' }
+                    : undefined
                 return (
                   <tr
                     key={f.fullName}
+                    style={rowStyle}
                     onClick={(e) => handleRowClick(f.fullName, e)}
-                    onDoubleClick={() => void playSingleLocal(f.fullName)}
+                    onDoubleClick={() => void playAndMark([f.fullName])}
                     className={[
-                      'cursor-pointer border-t border-[var(--border)]',
-                      played && !isSelected ? 'bg-amber-500/5' : '',
-                      isSelected ? 'bg-[var(--accent)]/10' : 'hover:bg-[var(--bg-hover)]',
+                      'cursor-pointer border-t border-[var(--border)] transition-colors',
+                      !played && !isSelected ? 'hover:bg-[var(--bg-hover)]' : '',
                     ].join(' ')}
                   >
-                    <td className={['max-w-0 px-3 py-1.5', played ? 'font-medium' : ''].join(' ')}>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={(e) => {
-                            e.stopPropagation()
-                            toggle(f.fullName)
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          className="shrink-0 accent-[var(--accent)]"
-                        />
-                        <span className="truncate" title={f.name}>{f.name}</span>
-                      </div>
+                    <td className={['max-w-0 px-3 py-1.5', played ? 'font-semibold text-[var(--accent)]' : ''].join(' ')}>
+                      <span className="block truncate" title={f.name}>{f.name}</span>
                     </td>
                     <td className="max-w-0 truncate px-3 py-1.5 text-[var(--text-muted)]">{f.folder}</td>
                     <td className="px-3 py-1.5 text-right">{f.sizeFormatted}</td>
                     <td className="px-3 py-1.5 text-right">
                       {played ? (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                        <span className="rounded bg-[var(--accent-solid)] px-1.5 py-0.5 text-xs font-semibold text-white">
                           {f.playCount}
                         </span>
                       ) : (

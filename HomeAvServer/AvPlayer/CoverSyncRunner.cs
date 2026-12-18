@@ -53,13 +53,48 @@ public static class CoverSyncRunner
 
     public static async Task RunAsync(OperationStatus op, CancellationToken ct)
     {
+        // 一次性列举全部 keep/fin 目录文件（SMB 下 3 万+ 文件很慢；回填/补缺/清孤儿共用同一份列表）
+        var dirs = EnumerateKeepFinDirs().ToList();
+        var dirFiles = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        op.CurrentInfo = $"扫描 keep/fin 目录（0/{dirs.Count}）…";
+        op.Logs.Add(op.CurrentInfo);
+        using (var gate = new SemaphoreSlim(4))
+        {
+            var done = 0;
+            await Task.WhenAll(dirs.Select(async dir =>
+            {
+                await gate.WaitAsync(ct);
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string[] files;
+                    try { files = Directory.GetFiles(dir); } catch { files = Array.Empty<string>(); }
+                    lock (dirFiles) dirFiles[dir] = files;
+                    var d = Interlocked.Increment(ref done);
+                    var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
+                    op.CurrentInfo = $"扫描 keep/fin 目录（{d}/{dirs.Count}）：{driveName}/{Path.GetFileName(dir)}";
+                }
+                finally { gate.Release(); }
+            }));
+        }
+
+        // 0) 历史 -C 字幕版封面回填：XXX-C.mkv 缺封面但同目录有 XXX 封面时先复制为 XXX-C 封面
+        var backfilled = BackfillSubtitleCovers(op, dirs, dirFiles, ct);
+        if (backfilled > 0) op.Logs.Add($"已为 {backfilled} 个 -C 字幕版回填同名封面");
+
         // 1) 扫描：keep/fin 下缺封面的视频（分母）
-        var tasks = ScanMissingCovers();
+        var tasks = ScanMissingCovers(dirs, dirFiles);
         op.Total = tasks.Count;
         op.Current = 0;
         op.CurrentInfo = $"扫描完成：keep/fin 下共 {tasks.Count} 个缺封面的视频";
         op.Logs.Add(op.CurrentInfo);
-        if (tasks.Count == 0) return;
+        if (tasks.Count == 0)
+        {
+            var orphan0 = CleanOrphanCovers(op, ct, dirs, dirFiles);
+            op.CurrentInfo += $"；孤儿封面移入回收站 {orphan0} 个";
+            if (orphan0 > 0) op.Logs.Add($"🧹 孤儿封面清理：{orphan0} 个 .jpg 已移入同目录 .trash");
+            return;
+        }
 
         // 2) 番号 → 封面 URL
         Dictionary<string, string> map;
@@ -115,6 +150,145 @@ public static class CoverSyncRunner
         DrainIssues(op, issues);
         op.CurrentInfo = $"完成：成功 {ok}，跳过(无URL/已存在) {skip}，失败 {fail}";
         op.Logs.Add(op.CurrentInfo);
+
+        // 4) 孤儿封面清理（keep/fin；先补封面再清理，避免误删刚补的封面）
+        var orphan = CleanOrphanCovers(op, ct, dirs, dirFiles);
+        op.CurrentInfo += $"；孤儿封面移入回收站 {orphan} 个";
+        if (orphan > 0) op.Logs.Add($"🧹 孤儿封面清理：{orphan} 个 .jpg 已移入同目录 .trash");
+    }
+
+    private static bool IsSubtitleStem(string stem) =>
+        !string.IsNullOrEmpty(stem) && stem.EndsWith("-C", StringComparison.OrdinalIgnoreCase);
+
+    private static string FindSameNameCover(string dir, string stem)
+    {
+        foreach (var ext in new[] { ".jpg", ".jpeg", ".png" })
+        {
+            try
+            {
+                var p = Path.Combine(dir, stem + ext);
+                if (File.Exists(p) && new FileInfo(p).Length > 0) return p;
+            }
+            catch { /* ignore */ }
+        }
+        return null;
+    }
+
+    private static bool LooksLikeCoverStem(string stem)
+    {
+        if (string.IsNullOrWhiteSpace(stem)) return false;
+        if (Utility.AvCodeRegex.IsMatch(stem)) return true;
+        if (IsSubtitleStem(stem) && Utility.AvCodeRegex.IsMatch(stem[..^2])) return true;
+        return false;
+    }
+
+    /// <summary>遍历受管驱动的 keep/fin 目录，对每个 -C 视频回填同目录源视频的封面（幂等）。</summary>
+    private static int BackfillSubtitleCovers(OperationStatus op, List<string> dirs, Dictionary<string, string[]> dirFiles, CancellationToken ct)
+    {
+        var count = 0;
+        for (var di = 0; di < dirs.Count; di++)
+        {
+            var dir = dirs[di];
+            ct.ThrowIfCancellationRequested();
+            var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
+            op.CurrentInfo = $"回填 -C 字幕版封面（{di + 1}/{dirs.Count}）：{driveName}/{Path.GetFileName(dir)}…";
+            if (!dirFiles.TryGetValue(dir, out var files)) continue;
+            foreach (var file in files)
+            {
+                var ext = Path.GetExtension(file).TrimStart('.');
+                if (ext.Length == 0 || !Utility.VideoExtensionSet.Contains(ext)) continue;
+                var stem = Path.GetFileNameWithoutExtension(file);
+                if (!IsSubtitleStem(stem)) continue;
+                if (HasCover(dir, stem)) continue;
+                var baseStem = stem[..^2];
+                if (string.IsNullOrWhiteSpace(baseStem)) continue;
+                var srcCover = FindSameNameCover(dir, baseStem);
+                if (srcCover == null) continue;
+                try
+                {
+                    var dest = Path.ChangeExtension(Path.Combine(dir, stem), Path.GetExtension(srcCover));
+                    if (!File.Exists(dest))
+                    {
+                        File.Copy(srcCover, dest);
+                        count++;
+                        op.Logs.Add($"📋 -C 封面回填：{Path.GetFileName(srcCover)} → {Path.GetFileName(dest)}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    op.Logs.Add($"⚠️ -C 封面回填失败（{Path.GetFileName(file)}）：{ex.Message}");
+                }
+            }
+        }
+        return count;
+    }
+
+    /// <summary>清理 keep/fin 中同目录无同名视频（含 -C 视频）的孤儿 .jpg，移入同目录 .trash。</summary>
+    private static int CleanOrphanCovers(OperationStatus op, CancellationToken ct, List<string> dirs, Dictionary<string, string[]> dirFiles)
+    {
+        var count = 0;
+        for (var di = 0; di < dirs.Count; di++)
+        {
+            var dir = dirs[di];
+            ct.ThrowIfCancellationRequested();
+            if (!dirFiles.TryGetValue(dir, out var files)) continue;
+            var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
+            op.CurrentInfo = $"清理孤儿封面（{di + 1}/{dirs.Count}）：{driveName}/{Path.GetFileName(dir)}…";
+            var videoStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in files)
+            {
+                var ext = Path.GetExtension(f).TrimStart('.');
+                if (ext.Length > 0 && Utility.VideoExtensionSet.Contains(ext))
+                    videoStems.Add(Path.GetFileNameWithoutExtension(f));
+            }
+            // 目录为空/无任何视频（可能是挂载异常）时跳过，避免误删
+            if (videoStems.Count == 0) continue;
+
+            foreach (var f in files)
+            {
+                if (!string.Equals(Path.GetExtension(f), ".jpg", StringComparison.OrdinalIgnoreCase)) continue;
+                var stem = Path.GetFileNameWithoutExtension(f);
+                if (videoStems.Contains(stem)) continue;
+                if (!LooksLikeCoverStem(stem)) continue;
+                try
+                {
+                    var moved = Managers.Helper.TrashHelper.MoveToTrash(f);
+                    if (moved != null)
+                    {
+                        count++;
+                        op.Logs.Add($"🗑️ 孤儿封面 → {TrashHelper.TrashFolderName}：{Path.GetFileName(f)}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    op.Logs.Add($"⚠️ 孤儿封面移入回收站失败（{Path.GetFileName(f)}）：{ex.Message}");
+                }
+            }
+        }
+        return count;
+    }
+
+    private static IEnumerable<string> EnumerateKeepFinDirs()
+    {
+        foreach (var drive in DriveConfigStore.Drives)
+        {
+            var mount = drive.MountPath;
+            if (string.IsNullOrWhiteSpace(mount)) continue;
+            string[] subdirs;
+            try
+            {
+                if (!Directory.Exists(mount)) continue;
+                subdirs = Directory.GetDirectories(mount);
+            }
+            catch { continue; }
+            foreach (var dir in subdirs)
+            {
+                var folderName = Path.GetFileName(dir);
+                if (folderName.Equals("keep", StringComparison.OrdinalIgnoreCase)
+                    || folderName.Equals("fin", StringComparison.OrdinalIgnoreCase))
+                    yield return dir;
+            }
+        }
     }
 
     /// <summary>把收集到的失败/跳过逐条写入日志（上限 1000 条，避免日志爆炸）。</summary>
@@ -133,34 +307,15 @@ public static class CoverSyncRunner
     }
 
     /// <summary>枚举每个受管挂载根下名为 keep/fin 的直接子目录（大小写不敏感），收集缺封面的视频。</summary>
-    private static List<CoverTask> ScanMissingCovers()
+    private static List<CoverTask> ScanMissingCovers(List<string> dirs, Dictionary<string, string[]> dirFiles)
     {
         var list = new List<CoverTask>();
-        foreach (var drive in DriveConfigStore.Drives)
+        foreach (var dir in dirs)
         {
-            var mount = drive.MountPath;
-            if (string.IsNullOrWhiteSpace(mount)) continue;
+            if (!dirFiles.TryGetValue(dir, out var files)) continue;
 
-            string[] subdirs;
-            try
+            foreach (var file in files)
             {
-                if (!Directory.Exists(mount)) continue;
-                subdirs = Directory.GetDirectories(mount);
-            }
-            catch { continue; }
-
-            foreach (var dir in subdirs)
-            {
-                var folderName = Path.GetFileName(dir);
-                if (!folderName.Equals("keep", StringComparison.OrdinalIgnoreCase)
-                    && !folderName.Equals("fin", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                string[] files;
-                try { files = Directory.GetFiles(dir); }
-                catch { continue; }
-
-                foreach (var file in files)
                 {
                     var ext = Path.GetExtension(file).TrimStart('.');
                     if (ext.Length == 0 || !Utility.VideoExtensionSet.Contains(ext)) continue;

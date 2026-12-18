@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ExternalLink, FilterX, Heart, List, RefreshCw, Search, Shuffle, Subtitles, Trash2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ExternalLink, FilterX, Heart, List, RefreshCw, Search, Shuffle, Sparkles, Subtitles, Trash2, X } from 'lucide-react'
 import { post } from '../api/client'
 import { useOperation } from '../api/useOperation'
 import { Cover } from '../components/Cover'
@@ -27,6 +27,13 @@ interface PlayTabFile {
   director: string
   publisher: string
   cover: string
+  genres?: string[] | null
+}
+
+// 中文版本判定：沿用项目约定（-C 后缀 / [中文字幕] 标记）
+function isChineseFile(filePath: string): boolean {
+  const name = (filePath || '').split(/[\\/]/).pop() || ''
+  return /-c\./i.test(name) || /\[中文字幕\]/i.test(name)
 }
 
 // 番号系列前缀：取首个 "-" 之前的部分（如 ABF-177 → ABF）；无 "-" 则返回整体。
@@ -80,7 +87,15 @@ export function PlayPage() {
   const [page, setPage] = useState(1)
   // 只看喜爱（页面内临时勾选，不持久化）：展示与随机都只在喜爱范围内
   const [favoriteOnly, setFavoriteOnly] = useState(false)
+  // 仅中文：只看带中文字幕的版本（-C / [中文字幕]）；翻页/随机均只在中文范围内
+  const [chineseOnly, setChineseOnly] = useState(false)
+  // 猜我喜欢（实验性）：根据收藏偏好加权随机挑选 25 个，每次点击换一批
+  const [guessOrder, setGuessOrder] = useState<string[] | null>(null)
   const { favorites } = useFavorites()
+  const filesRef = useRef<PlayTabFile[]>([])
+  useEffect(() => {
+    filesRef.current = files
+  }, [files])
 
   // 磁盘自愈（挂载看门狗各自独立）：加载结果携带离线盘列表；
   // 「列表为空 + 有盘离线」→ 每 45s 静默重拉一次，盘挂上后自动恢复，无需人工强刷
@@ -117,6 +132,7 @@ export function PlayPage() {
       drivesOffline?: string[]
     }
     loadingRef.current = false
+    filesRef.current = r.files ?? []
     setFiles(r.files ?? [])
     setActors(r.actors ?? [])
     setDirectors(r.directors ?? [])
@@ -169,6 +185,7 @@ export function PlayPage() {
       // 缓存命中：直接同步返回（无 opId 字段）
       if ('files' in res) {
         loadingRef.current = false
+        filesRef.current = res.files ?? []
         setFiles(res.files ?? [])
         setActors(res.actors ?? [])
         setDirectors(res.directors ?? [])
@@ -233,6 +250,7 @@ export function PlayPage() {
     const q = query.trim().toLowerCase()
     return files.filter((f) => {
       if (favoriteOnly && !favorites.has(normalizeFavoriteCode(f.code))) return false
+      if (chineseOnly && !isChineseFile(f.filePath)) return false
       if (filterActor && !(f.actors ?? []).includes(filterActor)) return false
       if (filterDirector && f.director !== filterDirector) return false
       if (filterPublisher && f.publisher !== filterPublisher) return false
@@ -241,7 +259,7 @@ export function PlayPage() {
       const hay = `${f.code} ${f.title} ${(f.actors ?? []).join(' ')} ${f.director} ${f.publisher}`.toLowerCase()
       return hay.includes(q)
     }).sort(compareByCode)
-  }, [files, query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, favorites])
+  }, [files, query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, chineseOnly, favorites])
 
   // 随机模式列表：只依赖打乱顺序和文件库，不受筛选/收藏后台刷新影响（避免翻页时被重置回第 1 页）
   const shuffledDisplay = useMemo(() => {
@@ -250,16 +268,23 @@ export function PlayPage() {
     return randomOrder.map((path) => byPath.get(path)).filter(Boolean) as PlayTabFile[]
   }, [randomOrder, files])
 
-  // 视图层最终显示的列表：随机模式下按打乱后的完整顺序展示全部文件（可翻页）；否则展示筛选后
-  const display = shuffledDisplay ?? filtered
+  // 猜我喜欢视图：按生成的 25 个 filePath 顺序展示
+  const guessDisplay = useMemo(() => {
+    if (!guessOrder) return null
+    const byPath = new Map(files.map((f) => [f.filePath, f]))
+    return guessOrder.map((path) => byPath.get(path)).filter(Boolean) as PlayTabFile[]
+  }, [guessOrder, files])
+
+  // 视图层最终显示的列表：猜我喜欢 / 随机模式下按生成顺序展示；否则展示筛选后
+  const display = guessDisplay ?? shuffledDisplay ?? filtered
 
   // 只在用户主动切换筛选/随机时回到第 1 页；收藏后台刷新等不重置页码。
-  // 随机视图单页展示 25 个，仍可在全部打乱结果中翻页；其它视图维持 PLAY_PAGE_SIZE。
+  // 随机/猜我喜欢视图单页展示 25 个，仍可在全部打乱结果中翻页；其它视图维持 PLAY_PAGE_SIZE。
   useEffect(() => {
     setPage(1)
-  }, [query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, randomOrder])
+  }, [query, filterActor, filterDirector, filterPublisher, filterCode, favoriteOnly, chineseOnly, randomOrder, guessOrder])
 
-  const pageSize = randomOrder ? 25 : PLAY_PAGE_SIZE
+  const pageSize = randomOrder || guessOrder ? 25 : PLAY_PAGE_SIZE
   const totalPages = display.length > 0 ? Math.ceil(display.length / pageSize) : 1
   const currentPage = Math.max(1, Math.min(page, totalPages))
   const paged = display.slice((currentPage - 1) * pageSize, currentPage * pageSize)
@@ -323,23 +348,22 @@ export function PlayPage() {
       setMsg('文件库为空')
       return
     }
-    const pool = favoriteOnly ? files.filter((f) => favorites.has(normalizeFavoriteCode(f.code))) : files
+    let pool = favoriteOnly ? files.filter((f) => favorites.has(normalizeFavoriteCode(f.code))) : files
+    if (chineseOnly) pool = pool.filter((f) => isChineseFile(f.filePath))
     if (pool.length === 0) {
-      setMsg(favoriteOnly ? '喜爱范围内没有文件' : '文件库为空')
+      setMsg(chineseOnly ? '仅中文范围内没有文件' : favoriteOnly ? '喜爱范围内没有文件' : '文件库为空')
       return
     }
     const shuffled = shuffleAll(pool)
     setRandomOrder(shuffled.map((f) => f.filePath))
+    setGuessOrder(null)
     setQuery('')
     setFilterActor('')
     setFilterDirector('')
     setFilterPublisher('')
     setFilterCode('')
-    setMsg(
-      favoriteOnly
-        ? `已打乱喜爱范围内全部 ${shuffled.length} 个文件（每页 25 个，可翻页浏览）`
-        : `已打乱全部 ${shuffled.length} 个文件（每页 25 个，可翻页浏览）`,
-    )
+    const scope = [favoriteOnly ? '喜爱' : '', chineseOnly ? '中文' : ''].filter(Boolean).join('+')
+    setMsg(`已打乱${scope ? scope + '范围内' : ''}全部 ${shuffled.length} 个文件（每页 25 个，可翻页浏览）`)
   }
 
   // 随机：files 为空时自动先加载再打乱，无需用户先点"加载卡片库"
@@ -352,6 +376,98 @@ export function PlayPage() {
     doRandomShuffle()
   }
 
+  // 猜我喜欢（实验性）：根据「喜爱」番号的演员/导演/发行商/类型/系列前缀偏好，加权随机抽取 25 个（排除已喜爱）
+  function doGuessLikes() {
+    const poolAll = filesRef.current.length > 0 ? filesRef.current : files
+    if (poolAll.length === 0) {
+      setMsg('文件库为空')
+      return
+    }
+    const favored = poolAll.filter((f) => favorites.has(normalizeFavoriteCode(f.code)))
+    const pickPool = chineseOnly ? poolAll.filter((f) => isChineseFile(f.filePath)) : poolAll
+    const candidates = pickPool.filter((f) => !favorites.has(normalizeFavoriteCode(f.code)))
+    if (candidates.length === 0) {
+      setMsg(chineseOnly ? '仅中文范围内没有可推荐的非喜爱文件' : '文件库里没有可推荐的非喜爱文件')
+      return
+    }
+
+    const bump = (m: Map<string, number>, key: string, w = 1) => {
+      const k = (key || '').trim()
+      if (!k) return
+      m.set(k, (m.get(k) ?? 0) + w)
+    }
+    const actorW = new Map<string, number>()
+    const directorW = new Map<string, number>()
+    const publisherW = new Map<string, number>()
+    const genreW = new Map<string, number>()
+    const prefixW = new Map<string, number>()
+    for (const f of favored) {
+      for (const a of f.actors ?? []) bump(actorW, a, 1)
+      bump(directorW, f.director || '', 2)
+      bump(publisherW, f.publisher || '', 1.5)
+      for (const g of f.genres ?? []) bump(genreW, g, 1)
+      if (f.code) bump(prefixW, codePrefix(f.code), 1)
+    }
+    const norm = (m: Map<string, number>) => {
+      let max = 0
+      for (const v of m.values()) if (v > max) max = v
+      if (max <= 0) return new Map<string, number>()
+      const out = new Map<string, number>()
+      for (const [k, v] of m) out.set(k, v / max)
+      return out
+    }
+    const na = norm(actorW), nd = norm(directorW), np = norm(publisherW), ng = norm(genreW), nx = norm(prefixW)
+    const details = candidates.map((f) => {
+      let score = 0
+      let reasons = 0
+      for (const a of f.actors ?? []) {
+        const w = na.get(a)
+        if (w) { score += 3.2 * w; reasons++ }
+      }
+      const wd = nd.get(f.director || '')
+      if (wd) { score += 2.0 * wd; reasons++ }
+      const wp = np.get(f.publisher || '')
+      if (wp) { score += 1.4 * wp; reasons++ }
+      for (const g of f.genres ?? []) {
+        const w = ng.get(g)
+        if (w) { score += 1.4 * w; reasons++ }
+      }
+      const wx = f.code ? nx.get(codePrefix(f.code)) : 0
+      if (wx) { score += 0.8 * wx; reasons++ }
+      // 所有候选都有基础权重，保证没有历史偏好时也能挑出 25 个；有偏好者权重更高
+      const weight = Math.max(0.05, score + 0.18)
+      return { f, weight }
+    })
+
+    // Efraimidis–Spirakis 加权无放回抽样：每次点击结果都不同
+    const target = Math.min(25, details.length)
+    const picked = details
+      .map((d) => ({ ...d, key: Math.pow(Math.random(), 1 / d.weight) }))
+      .sort((a, b) => b.key - a.key)
+      .slice(0, target)
+      .map((d) => d.f)
+
+    setGuessOrder(picked.map((f) => f.filePath))
+    setRandomOrder(null)
+    setFavoriteOnly(false)
+    setQuery('')
+    setFilterActor('')
+    setFilterDirector('')
+    setFilterPublisher('')
+    setFilterCode('')
+    const basis = favored.length > 0 ? `根据 ${favored.length} 个喜爱番号的偏好` : '暂无喜爱数据，先随机推荐'
+    setMsg(`猜我喜欢（实验性）：${basis}，为你挑选 ${picked.length} 个${chineseOnly ? '（仅中文）' : ''}，再次点击可换一批`)
+  }
+
+  async function onGuessLikes() {
+    if (filesRef.current.length === 0) {
+      setMsg('文件库未加载，正在加载全部文件…')
+      await onLoad(() => doGuessLikes())
+      return
+    }
+    doGuessLikes()
+  }
+
   // 清除：还原所有筛选项（搜索/演员/导演/发行商/番号/随机视图/勾选），并重新加载卡片库刷新页面
   function onClear() {
     setQuery('')
@@ -360,7 +476,9 @@ export function PlayPage() {
     setFilterPublisher('')
     setFilterCode('')
     setFavoriteOnly(false)
+    setChineseOnly(false)
     setRandomOrder(null)
+    setGuessOrder(null)
     setMsg('已清除全部筛选，正在刷新…')
     void onLoad()
   }
@@ -374,6 +492,7 @@ export function PlayPage() {
     if (!val) return
     setQuery('')
     setRandomOrder(null)
+    setGuessOrder(null)
     setFilterActor('')
     setFilterDirector('')
     setFilterPublisher('')
@@ -464,6 +583,23 @@ export function PlayPage() {
             <Heart size={14} className={favoriteOnly ? 'fill-current text-red-500' : ''} />
             只看喜爱
           </label>
+          <label
+            className="flex items-center gap-1.5 text-sm text-[var(--text-muted)]"
+            title="只看带中文字幕的版本（-C / [中文字幕]）；翻页、随机都只在中文范围内，取消勾选恢复全部"
+          >
+            <input
+              type="checkbox"
+              checked={chineseOnly}
+              onChange={(e) => {
+                setChineseOnly(e.target.checked)
+                setRandomOrder(null)
+                setGuessOrder(null)
+              }}
+              className="accent-[var(--accent)]"
+            />
+            <Subtitles size={14} className={chineseOnly ? 'text-[var(--accent)]' : ''} />
+            仅中文
+          </label>
           <Button variant="outline" onClick={onClear} disabled={loading} title="还原所有筛选项并重新加载卡片库">
             <FilterX size={15} /> 清除
           </Button>
@@ -478,10 +614,19 @@ export function PlayPage() {
           >
             <Shuffle size={15} /> 随机打乱
           </Button>
-          {randomOrder && (
+          <Button
+            variant="outline"
+            onClick={() => void onGuessLikes()}
+            disabled={loading}
+            title="实验性：根据你收藏的喜爱番号（演员/导演/发行商/类型/系列）加权随机推荐 25 个，每次点击换一批"
+          >
+            <Sparkles size={15} /> 猜我喜欢
+            <span className="ml-1 rounded bg-[var(--accent)]/15 px-1 py-0.5 text-[10px] text-[var(--accent)]">实验</span>
+          </Button>
+          {(randomOrder || guessOrder) && (
             <Button
               variant="ghost"
-              onClick={() => setRandomOrder(null)}
+              onClick={() => { setRandomOrder(null); setGuessOrder(null) }}
               title="返回查看全部文件"
             >
               <List size={15} /> 查看全部
@@ -551,7 +696,7 @@ export function PlayPage() {
       {display.length > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-[var(--text-muted)]">
-            {randomOrder ? `随机打乱 ${display.length} 个：` : `共 ${display.length} 个`}
+            {guessOrder ? `猜我喜欢 ${display.length} 个：` : randomOrder ? `随机打乱 ${display.length} 个：` : `共 ${display.length} 个`}
             （已选 {selected.size} 个）
           </p>
           <div className="flex items-center gap-2">
@@ -578,7 +723,7 @@ export function PlayPage() {
         </div>
       )}
 
-      <div className={randomOrder ? 'mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5' : 'mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'}>
+      <div className={randomOrder || guessOrder ? 'mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5' : 'mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'}>
         {paged.map((f) => (
           <div
             key={f.filePath}

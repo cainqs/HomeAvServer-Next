@@ -23,7 +23,7 @@ interface CrawlerConfig {
 interface ConfigSnapshot {
   database: { host: string; port: number; username: string; password: string; database: string }
   redis: { host: string; password: string }
-  bark: { url: string; key: string; defaultKey: string; keys: Record<string, string> | null }
+  bark: { url: string; key: string; defaultKey: string; keys: Record<string, string> | null; externalAccess?: boolean; port?: number }
   jellyfin: {
     enabled: boolean
     host: string
@@ -42,6 +42,7 @@ interface ConfigSnapshot {
   ignore: { prefixes: string[] }
   wol: { broadcast: string; port: number }
   fileControl?: { enabled: boolean }
+  smallModel?: { enabled: boolean; url: string; model: string }
 }
 
 interface DriveRow {
@@ -163,6 +164,12 @@ export function ConfigPage() {
   const [evDrivesText, setEvDrivesText] = useState('')
   const [evFoldersText, setEvFoldersText] = useState('')
   const [ignoreText, setIgnoreText] = useState('')
+  // 显示器配置文件（server 端 config/monitor-config.json）
+  const [monitorConfigText, setMonitorConfigText] = useState('')
+  const [monitorConfigFile, setMonitorConfigFile] = useState('')
+  const [monitorConfigSaving, setMonitorConfigSaving] = useState(false)
+  const [monitorConfigMsg, setMonitorConfigMsg] = useState('')
+  const [monitorConfigError, setMonitorConfigError] = useState('')
   const [hoursText, setHoursText] = useState('')
   const [searchMode, setSearchMode] = useState<'builtin' | 'everything'>('builtin')
   // ── 驱动器与文件夹（由原「驱动器」页并入配置中心）──
@@ -193,6 +200,16 @@ export function ConfigPage() {
     try {
       const snap = await get<ConfigSnapshot>('/api/config')
       snap.fileControl = { enabled: snap.fileControl?.enabled === true }
+      snap.bark = {
+        ...snap.bark,
+        externalAccess: snap.bark?.externalAccess === true,
+        port: snap.bark?.port && snap.bark.port > 0 ? snap.bark.port : 9096,
+      }
+      snap.smallModel = {
+        enabled: snap.smallModel?.enabled === true,
+        url: snap.smallModel?.url ?? 'http://127.0.0.1:11434/api/chat',
+        model: snap.smallModel?.model || 'avsub:qwen2.5-14b',
+      }
       setCfg(snap)
       const keys = snap.bark?.keys ?? {}
       setBarkKeyRows(Object.entries(keys).map(([name, value]) => ({ name, value })))
@@ -206,6 +223,11 @@ export function ConfigPage() {
         snap.crawler.javBusSteps = normalizeFetchSteps(snap.crawler.javBusSteps)
       }
       setIgnoreText((snap.ignore?.prefixes ?? []).join('\n'))
+      try {
+        const mc = await get<{ configFile?: string; config?: unknown }>('/api/monitor/config')
+        setMonitorConfigFile(mc.configFile ?? '')
+        setMonitorConfigText(JSON.stringify(mc.config ?? {}, null, 2))
+      } catch { /* 显示器配置读取失败不影响其它配置 */ }
       setHoursText((snap.schedule?.crawlHours ?? []).join(','))
       const dr = await get<DrivesConfigResponse>('/api/drives-config').catch(() => null)
       if (dr) {
@@ -365,10 +387,21 @@ export function ConfigPage() {
         if (row.name.trim() && row.value.trim()) keys[row.name.trim()] = row.value.trim()
       }
       const unifiedPort = Number(cfg.ports.portal) || 3000
+      const barkPort = Number(cfg.bark.port) > 0 ? Number(cfg.bark.port) : 9096
+      let barkUrl = cfg.bark.url ?? ''
+      if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(barkUrl.trim())) {
+        barkUrl = `http://127.0.0.1:${barkPort}`
+      }
       const payload: ConfigSnapshot = {
         ...cfg,
         ports: { ...cfg.ports, portal: unifiedPort, management: unifiedPort, avPlayer: unifiedPort },
-        bark: { ...cfg.bark, keys },
+        bark: {
+          ...cfg.bark,
+          url: barkUrl,
+          externalAccess: cfg.bark.externalAccess === true,
+          port: barkPort,
+          keys,
+        },
         jellyfin: { ...cfg.jellyfin, directories: lines(jellyDirsText) },
         crawler: { ...cfg.crawler },
         everything: {
@@ -379,6 +412,11 @@ export function ConfigPage() {
         },
         ignore: { prefixes: lines(ignoreText) },
         fileControl: { enabled: cfg.fileControl?.enabled === true },
+        smallModel: {
+          enabled: cfg.smallModel?.enabled === true,
+          url: (cfg.smallModel?.url ?? '').trim(),
+          model: (cfg.smallModel?.model ?? '').trim() || 'avsub:qwen2.5-14b',
+        },
         schedule: {
           ...cfg.schedule,
           crawlHours: hoursText
@@ -538,6 +576,58 @@ export function ConfigPage() {
     }
   }
 
+  async function saveMonitorConfig() {
+    setMonitorConfigSaving(true)
+    setMonitorConfigError('')
+    setMonitorConfigMsg('')
+    try {
+      const parsed = JSON.parse(monitorConfigText)
+      const res = await post<{ ok?: boolean; configFile?: string; config?: unknown; error?: string }>('/api/monitor/config', parsed)
+      if (res.ok === false || res.error) throw new Error(res.error || '保存失败')
+      if (res.configFile) setMonitorConfigFile(res.configFile)
+      if (res.config) setMonitorConfigText(JSON.stringify(res.config, null, 2))
+      setMonitorConfigMsg('显示器配置已保存，显示器切换页面与顶部快捷按钮已更新')
+      window.dispatchEvent(new Event('homeav:monitor-config-changed'))
+    } catch (e) {
+      setMonitorConfigError(e instanceof SyntaxError ? `JSON 格式错误：${e.message}` : (e as Error).message)
+    } finally {
+      setMonitorConfigSaving(false)
+    }
+  }
+
+  async function resetMonitorConfig() {
+    setMonitorConfigSaving(true)
+    setMonitorConfigError('')
+    setMonitorConfigMsg('')
+    try {
+      const res = await post<{ ok?: boolean; configFile?: string; config?: unknown; error?: string }>('/api/monitor/config/reset', {})
+      if (res.ok === false || res.error) throw new Error(res.error || '重置失败')
+      if (res.configFile) setMonitorConfigFile(res.configFile)
+      if (res.config) setMonitorConfigText(JSON.stringify(res.config, null, 2))
+      setMonitorConfigMsg('已恢复默认 LG 32UN880 配置')
+      window.dispatchEvent(new Event('homeav:monitor-config-changed'))
+    } catch (e) {
+      setMonitorConfigError((e as Error).message)
+    } finally {
+      setMonitorConfigSaving(false)
+    }
+  }
+
+  function monitorParsed(): { activeProfile?: string; profiles?: { id?: string; name?: string }[] } | null {
+    try {
+      const o = JSON.parse(monitorConfigText)
+      return o && typeof o === 'object' ? o : null
+    } catch { return null }
+  }
+
+  function setActiveMonitorProfile(id: string) {
+    try {
+      const o = JSON.parse(monitorConfigText)
+      o.activeProfile = id
+      setMonitorConfigText(JSON.stringify(o, null, 2))
+    } catch { /* 先修正 JSON 后再选 */ }
+  }
+
   if (loading) {
     return <div className="p-6 text-sm text-[var(--text-muted)]">加载配置中…</div>
   }
@@ -546,6 +636,10 @@ export function ConfigPage() {
   }
 
   const c = cfg.crawler
+  const isClientMode = !!localFiles
+  const monObj = monitorParsed()
+  const monProfiles = monObj?.profiles ?? []
+  const monActive = monObj?.activeProfile ?? ''
   return (
     <div className="mx-auto max-w-5xl p-6 pb-16">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -554,7 +648,9 @@ export function ConfigPage() {
             <Settings size={20} /> 配置中心
           </h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">
-            按区域集中管理服务、存储、抓取、Bark、Jellyfin、搜索索引等配置。保存后写入部署目录的 runtime-config.json，不覆盖 appsettings 模板。
+            {isClientMode
+              ? '当前为客户端模式：这里只展示客户端本机配置（桌面应用、驱动器与文件夹、本机文件索引等）；服务与网络、抓取与爬虫、Bark、Jellyfin、小模型等服务器端配置请在服务器端修改。'
+              : '按区域集中管理服务、存储、抓取、Bark、Jellyfin、搜索索引等配置。保存后写入部署目录的 runtime-config.json，不覆盖 appsettings 模板。'}
           </p>
         </div>
         <Button onClick={save} disabled={saving}>
@@ -875,7 +971,8 @@ export function ConfigPage() {
         </Card>
       )}
 
-      {/* 服务与端口 */}
+{/* 服务与端口 */}
+      {!isClientMode && (
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>服务与网络</CardTitle>
@@ -896,7 +993,11 @@ export function ConfigPage() {
         </CardContent>
       </Card>
 
+
+      )}
+
       {/* 抓取 */}
+      {!isClientMode && (
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>抓取与爬虫</CardTitle>
@@ -953,7 +1054,11 @@ export function ConfigPage() {
         </CardContent>
       </Card>
 
+
+      )}
+
       {/* Bark */}
+      {!isClientMode && (
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>Bark 推送</CardTitle>
@@ -963,6 +1068,24 @@ export function ConfigPage() {
             服务器可直接使用随安装包提供的本机 bark-server（默认 http://127.0.0.1:9096），或填 Bark 官方公共服务器 https://api.day.app，或其它自建地址。
             设备 Key 在 iPhone Bark App 中获取。
           </p>
+          <div className="grid grid-cols-1 gap-4 rounded-lg border border-[var(--border)] p-4 md:grid-cols-2">
+            <Field label="随包 Bark 服务" hint="开启后局域网内其他设备可通过 http://<本机局域网IP>:端口 访问 Bark；关闭则仅本机 127.0.0.1 可访问。保存后自动重启随包 Bark。">
+              <Select
+                value={cfg.bark.externalAccess ? 'true' : 'false'}
+                onChange={(e) => patch('bark', { externalAccess: e.target.value === 'true' })}
+              >
+                <option value="false">关闭（仅本机访问）</option>
+                <option value="true">允许局域网访问（对外提供服务）</option>
+              </Select>
+            </Field>
+            <Field label="Bark 服务端口" hint="随包 bark-server 监听端口；如上方 Bark 服务器地址为本机地址会自动同步端口">
+              <Input
+                type="number"
+                value={cfg.bark.port ?? 9096}
+                onChange={(e) => patch('bark', { port: Number(e.target.value) })}
+              />
+            </Field>
+          </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <Field label="Bark 服务器地址">
               <Input value={cfg.bark.url} placeholder="http://127.0.0.1:9096 或 https://api.day.app" onChange={(e) => patch('bark', { url: e.target.value })} />
@@ -1021,7 +1144,11 @@ export function ConfigPage() {
         </CardContent>
       </Card>
 
+
+      )}
+
       {/* Jellyfin */}
+      {!isClientMode && (
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>Jellyfin 兼容服务</CardTitle>
@@ -1056,7 +1183,101 @@ export function ConfigPage() {
         </CardContent>
       </Card>
 
-      {/* 搜索索引 */}
+
+      )}
+
+      {/* 显示器切换 */}
+      {!isClientMode && (
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>显示器切换</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-[var(--text-muted)]">
+            显示器型号与每个输入源的行为保存在 server 端配置文件{monitorConfigFile ? '：' : ''}
+            {monitorConfigFile && <code className="ml-1 rounded bg-[var(--bg-hover)] px-1 py-0.5">{monitorConfigFile}</code>}
+            。默认配置为 LG 32UN880；可按自己的显示器修改 JSON：<code>profiles[].sources[]</code> 中
+            <code> key</code> 为输入源标识、<code>label</code> 为显示文字、<code>enabled</code> 控制是否可用；
+            <code>action.type=m1ddc</code> 时填 <code>channel</code>（默认 input-alt）与 <code>value</code>，
+            或 <code>action.type=command</code> 时提供 <code>command</code>/<code>args</code> 自定义命令。
+          </p>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <Field label="当前显示器型号（activeProfile）" hint="选择当前使用的显示器配置；修改后点击保存">
+              <Select value={monActive} onChange={(e) => setActiveMonitorProfile(e.target.value)}>
+                {monProfiles.length === 0 && <option value="">（JSON 解析失败或无 profiles）</option>}
+                {monProfiles.map((p) => (
+                  <option key={p.id ?? ''} value={p.id ?? ''}>
+                    {(p.name || p.id) ?? ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          <Field label="显示器配置文件内容（JSON）">
+            <Textarea
+              className="h-80 font-mono text-xs"
+              spellCheck={false}
+              value={monitorConfigText}
+              onChange={(e) => setMonitorConfigText(e.target.value)}
+            />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void saveMonitorConfig()} disabled={monitorConfigSaving}>
+              {monitorConfigSaving ? '保存中…' : '保存显示器配置'}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void resetMonitorConfig()} disabled={monitorConfigSaving}>
+              恢复默认（LG 32UN880）
+            </Button>
+            {monitorConfigMsg && <span className="text-xs text-[var(--success)]">{monitorConfigMsg}</span>}
+            {monitorConfigError && <span className="text-xs text-[var(--danger)]">{monitorConfigError}</span>}
+          </div>
+        </CardContent>
+      </Card>
+      )}
+
+      {/* 本地小模型（重命名兜底） */}
+      {!isClientMode && (
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>本地小模型（重命名兜底）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-[var(--text-muted)]">
+            规则无法从原始文件名提取番号时，调用服务端配置的小模型分析文件名；若识别出固定噪声模式会记录到数据库
+            filename_patterns，并在后续重命名中自动应用。模型端点支持 OpenAI 兼容 /v1/chat/completions 或 Ollama /api/chat。
+          </p>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <Field label="启用小模型兜底">
+              <Select
+                value={cfg.smallModel?.enabled ? 'true' : 'false'}
+                onChange={(e) => patch('smallModel', { enabled: e.target.value === 'true' })}
+              >
+                <option value="false">停用</option>
+                <option value="true">启用</option>
+              </Select>
+            </Field>
+            <Field label="模型 URL" hint="例如 http://127.0.0.1:11434/v1/chat/completions 或 http://<host>:11434/api/chat">
+              <Input
+                value={cfg.smallModel?.url ?? ''}
+                placeholder="http://127.0.0.1:11434/api/chat"
+                onChange={(e) => patch('smallModel', { url: e.target.value })}
+              />
+            </Field>
+            <Field label="模型名称">
+              <Input
+                value={cfg.smallModel?.model ?? 'avsub:qwen2.5-14b'}
+                placeholder="avsub:qwen2.5-14b"
+                onChange={(e) => patch('smallModel', { model: e.target.value })}
+              />
+            </Field>
+          </div>
+        </CardContent>
+      </Card>
+
+
+      )}
+
+            {/* 搜索索引 */}
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>搜索与文件索引</CardTitle>
