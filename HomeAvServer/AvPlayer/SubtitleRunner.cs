@@ -193,13 +193,18 @@ public static class SubtitleRunner
     /// WhisperJAV 转写：直接对视频跑 whisperjav（GGUF CrispASR，Apple GPU），输出 ja srt 并复制为 jaSrt。
     /// WhisperJAV 自带场景分段 + VAD + 抗幻觉后处理，对 JAV 音轨比裸 Whisper 强。返回段数。
     /// </summary>
-    private static async Task<int> TranscribeWhisperJavAsync(string videoPath, string outDir, string jaSrt, OperationStatus op, string label, CancellationToken ct)
+    private static async Task<int> TranscribeWhisperJavAsync(string videoPath, string outDir, string jaSrt, OperationStatus op, string label, CancellationToken ct, int attempt = 0)
     {
         Step(op, label, 1, "① WhisperJAV 转写日语音轨 (CrispASR, Apple GPU)…");
+        // 每个任务独立 WhisperJAV 临时目录：避免与残留/并发任务共用默认 /tmp/whisperjav
+        // （否则会报 "another WhisperJAV run is using the working folder" 并互相删文件导致残缺输出）
+        var wjTemp = Path.Combine(outDir, "whisperjav-temp");
+        try { Directory.CreateDirectory(wjTemp); } catch { }
         var args = new List<string>
         {
             videoPath, "--ensemble", "--pass1-pipeline", WhisperJavPipeline,
-            "--output-dir", outDir, "--output-format", "srt", "--log-level", "INFO"
+            "--output-dir", outDir, "--output-format", "srt", "--log-level", "INFO",
+            "--temp-dir", wjTemp
         };
         // 国内网络可用环境变量指定镜像端点（如 https://hf-mirror.com）
         var hfEndpoint = Environment.GetEnvironmentVariable("WHISPERJAV_HF_ENDPOINT");
@@ -226,6 +231,20 @@ public static class SubtitleRunner
         {
             if (IsHallucination(c.Text)) { dropped++; continue; }
             kept.Add(c);
+        }
+        // 覆盖率校验：避免 WhisperJAV 只转写开头几分钟却静默成功（例如 VDD-132 仅 91 段 / 覆盖到 8 分钟）
+        var dur = await GetDurationAsync(videoPath, ct);
+        var lastEnd = kept.Count > 0 ? kept.Max(c => c.End) : 0;
+        if (dur > 120 && lastEnd < dur * 0.4)
+        {
+            op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   ⚠️ WhisperJAV 转写覆盖不完整：仅 {kept.Count} 段 / 覆盖到 {TimeSpan.FromSeconds(lastEnd):hh\\:mm\\:ss}（总时长 {TimeSpan.FromSeconds(dur):hh\\:mm\\:ss}）");
+            if (attempt < 1)
+            {
+                op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   ① 自动重试 WhisperJAV 转写一次…");
+                try { foreach (var f in Directory.GetFiles(outDir, "*.srt")) File.Delete(f); } catch { }
+                return await TranscribeWhisperJavAsync(videoPath, outDir, jaSrt, op, label, ct, attempt + 1);
+            }
+            throw new InvalidOperationException($"WhisperJAV 转写覆盖不完整：仅到 {TimeSpan.FromSeconds(lastEnd):hh\\:mm\\:ss} / 总时长 {TimeSpan.FromSeconds(dur):hh\\:mm\\:ss}，已放弃生成不完整字幕");
         }
         WriteSrt(jaSrt, kept);
         op.Logs.Add($"[{DateTime.Now:HH:mm:ss}]   ① WhisperJAV 产出 {kept.Count} 段" + (dropped > 0 ? $"（过滤幻听 {dropped} 条）" : ""));

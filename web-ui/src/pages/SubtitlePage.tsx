@@ -189,7 +189,7 @@ export function SubtitlePage() {
     setError('')
     setNotice('')
     try {
-      const res = await post<GenResp>('/api/subtitle/generate', { path: h.path })
+      const res = await post<GenResp>('/api/subtitle/generate', { path: h.path, historyId: h.id })
       if (!res.ok) throw new Error(res.error || res.msg || '重新加入失败')
       const name = res.video || h.name
       setNotice(res.queued
@@ -218,7 +218,7 @@ export function SubtitlePage() {
     try {
       for (const h of targets) {
         try {
-          const res = await post<GenResp>('/api/subtitle/generate', { path: h.path })
+          const res = await post<GenResp>('/api/subtitle/generate', { path: h.path, historyId: h.id })
           if (res.ok) okCount++
           else failCount++
         } catch {

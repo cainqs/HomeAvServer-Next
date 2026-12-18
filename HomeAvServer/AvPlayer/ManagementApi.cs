@@ -1855,6 +1855,7 @@ public class ManagementApi
                 return ErrorResults.BadRequest($"视频不存在: {videoPath}");
             var engaged = string.IsNullOrWhiteSpace(req?.Engine) ? "whisperjav" : req!.Engine!;
             var (taskId, fileName, taskOpId, queued, position) = SubtitleQueue.Enqueue(videoPath, engaged);
+            var historyRemoved = !string.IsNullOrWhiteSpace(req?.HistoryId) && SubtitleQueue.RemoveHistory(req!.HistoryId!);
             return Results.Json(new
             {
                 ok = true,
@@ -1863,7 +1864,8 @@ public class ManagementApi
                 opId = taskOpId,
                 video = fileName,
                 queued,
-                position
+                position,
+                historyRemoved
             });
         })
         .WithOpenApi()
@@ -3462,6 +3464,24 @@ public class ManagementApi
             }
         }
 
+        public static bool RemoveHistory(string id)
+        {
+            lock (Sync)
+            {
+                if (string.IsNullOrWhiteSpace(id)) return false;
+                EnsureHistoryLoaded();
+                var idx = History.Items.FindIndex(h => h.Id == id);
+                if (idx < 0) return false;
+                var item = History.Items[idx];
+                if (item.Status == "done") History.Done = Math.Max(0, History.Done - 1);
+                else if (item.Status == "stopped") History.Stopped = Math.Max(0, History.Stopped - 1);
+                else History.Error = Math.Max(0, History.Error - 1);
+                History.Items.RemoveAt(idx);
+                SaveHistory();
+                return true;
+            }
+        }
+
         public static object Snapshot()
         {
             lock (Sync)
@@ -3783,6 +3803,8 @@ public class SubtitleRequest
     public string? VideoPath { get; set; }
     /// <summary>转写引擎：auto（默认，有 WhisperJAV 用之，否则 mw）| whisperjav | mw</summary>
     public string? Engine { get; set; }
+    /// <summary>从历史记录重新加入队列时传入：入队成功后从历史中移除该记录</summary>
+    public string? HistoryId { get; set; }
 }
 
 public class OperationStatus

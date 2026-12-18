@@ -18,10 +18,10 @@ export function GlobalToast() {
     <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[9999] flex justify-center px-4">
       <div
         className={cn(
-          'pointer-events-auto max-w-xl rounded-lg border px-4 py-2 text-sm shadow-lg backdrop-blur',
+          'pointer-events-auto max-w-xl rounded-full border px-4 py-2 text-[13px] shadow-[var(--shadow-md)] backdrop-blur-2xl',
           toast.ok
-            ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
-            : 'border-red-500/40 bg-red-950/90 text-red-200',
+            ? 'border-[color-mix(in_srgb,var(--success)_40%,transparent)] bg-[color-mix(in_srgb,var(--bg-elevated)_88%,transparent)] text-[var(--text)]'
+            : 'border-[color-mix(in_srgb,var(--danger)_50%,transparent)] bg-[color-mix(in_srgb,var(--bg-elevated)_88%,transparent)] text-[var(--danger)]',
         )}
       >
         {toast.text}
