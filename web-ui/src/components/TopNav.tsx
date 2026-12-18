@@ -71,30 +71,31 @@ export function TopNav() {
   }
 
   return (
-    <header className="relative z-10 flex h-12 shrink-0 items-center gap-1 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-card)_86%,transparent)] px-4 backdrop-blur">
-      <div className="mr-6 flex items-center gap-2 text-sm font-bold tracking-wide">
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--accent)] shadow-[0_0_12px_var(--accent)]" />
+    <header className="relative z-20 flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-card)_72%,transparent)] px-4 backdrop-blur-2xl">
+      <div className="mr-2 flex items-center gap-2 text-[15px] font-semibold tracking-[-0.015em]">
+        <span className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--accent)] shadow-[0_0_10px_color-mix(in_srgb,var(--accent)_55%,transparent)]" />
         <span>
-          <span className="text-[var(--accent)]">Home</span>Server
+          <span className="text-[var(--accent)]">Home</span><span className="text-[var(--text)]">Server</span>
         </span>
       </div>
-      <nav className="flex items-center gap-1">
+      <nav className="flex items-center gap-0.5 rounded-[10px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_55%,transparent)] p-1" aria-label="主功能切换">
         {links.map((l) => {
           const active = isActive(l.section)
           return (
             <Link
               key={l.to}
               to={l.to}
+              aria-current={active ? 'page' : undefined}
               className={cn(
-                'relative flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm transition-all duration-150',
+                'flex h-7 items-center gap-1.5 rounded-[7px] px-3 text-[13px] transition-colors duration-150',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
                 active
-                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+                  ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text)] shadow-[0_1px_2px_rgb(0_0_0/0.35)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]',
               )}
             >
               {l.icon}
               <span>{l.label}</span>
-              {active && <span className="absolute inset-x-2 -bottom-[9px] h-0.5 rounded-full bg-[var(--accent)]" />}
             </Link>
           )
         })}
@@ -105,16 +106,17 @@ export function TopNav() {
           onClick={() => setMosaic(!mosaic)}
           title={mosaic ? '脱敏模式已开启（快捷键 M）：所有 AV 封面以大面积马赛克显示，点击关闭' : '开启脱敏模式（快捷键 M）：所有 AV 封面以大面积马赛克显示'}
           className={cn(
-            'ml-2 flex h-7 items-center gap-1.5 rounded-full border px-2 text-xs transition-colors',
+            'ml-1.5 flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
             mosaic
-              ? 'border-amber-400/60 bg-amber-400/15 text-amber-300'
+              ? 'border-[var(--warn)]/50 bg-[color-mix(in_srgb,var(--warn)_14%,transparent)] text-[var(--warn)]'
               : 'border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
           )}
         >
           <EyeOff size={13} />
           <span>脱敏</span>
-          <span className={cn('relative ml-0.5 h-4 w-7 rounded-full transition-colors', mosaic ? 'bg-amber-400' : 'bg-[var(--border-strong)]')}>
-            <span className={cn('absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-all', mosaic ? 'left-3.5' : 'left-0.5')} />
+          <span className={cn('relative ml-0.5 h-[18px] w-7 rounded-full transition-colors', mosaic ? 'bg-[var(--warn)]' : 'bg-[var(--border-strong)]')}>
+            <span className={cn('absolute top-[3px] h-3 w-3 rounded-full bg-white shadow transition-all', mosaic ? 'left-[15px]' : 'left-[3px]')} />
           </span>
         </button>
       </nav>
@@ -124,7 +126,7 @@ export function TopNav() {
             {monitorTip}
           </span>
         )}
-        <span className="mr-1 hidden items-center gap-1 text-[11px] text-[var(--text-muted)] xl:flex">
+        <span className="mr-0.5 hidden items-center gap-1 text-[11px] text-[var(--text-muted)] xl:flex">
           <Monitor size={12} /> 显示器
         </span>
         {QUICK_MONITOR_SOURCES.map((s) => (
@@ -136,10 +138,11 @@ export function TopNav() {
             title={`切换显示器输入源：${s.label}`}
             aria-pressed={activeSource === s.key}
             className={cn(
-              'h-7 rounded-md border px-2 text-[11px] font-medium transition-colors',
+              'h-7 rounded-[7px] border px-2 text-[11px] font-medium transition-colors',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
               activeSource === s.key
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+                ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
               switching === s.key && 'border-[var(--accent)] text-[var(--accent)]',
               switching != null && switching !== s.key && 'opacity-50',
             )}

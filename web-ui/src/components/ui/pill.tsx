@@ -4,7 +4,7 @@ import { cn } from '../../lib/utils'
 type Tone = 'neutral' | 'accent' | 'green' | 'red'
 
 const toneClasses: Record<Tone, string> = {
-  neutral: 'bg-[var(--bg-hover)] text-[var(--text-muted)]',
+  neutral: 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]',
   accent: 'bg-[color-mix(in_srgb,var(--accent)_15%,transparent)] text-[var(--accent)]',
   green: 'bg-[color-mix(in_srgb,var(--success)_15%,transparent)] text-[var(--success)]',
   red: 'bg-[color-mix(in_srgb,var(--danger)_15%,transparent)] text-[var(--danger)]',

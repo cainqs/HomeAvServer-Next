@@ -2,26 +2,42 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ── 设计令牌（现代化暗色）──────────────────────────────
-   仅外观层：所有页面经 CSS 变量 / 共享组件读取，功能逻辑零改动。 */
+/* ── 设计令牌：macOS 深色控制台 ─────────────────────────
+   仅外观层：所有页面通过 CSS 变量 / 共享组件读取。 */
 :root {
-  --bg: #0a0d14;
-  --bg-card: #10141d;
-  --bg-hover: #181e28;
-  --bg-input: #0d111a;
-  --accent: #f4548c;
-  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
-  --text: #e8ebf2;
-  --text-muted: #8b93a5;
-  --border: #222a3a;
-  --border-strong: #31405c;
-  --success: #34d399;
-  --warn: #fbbf24;
-  --danger: #f87171;
-  --ring: color-mix(in srgb, var(--accent) 40%, transparent);
-  --radius: 12px;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.28), 0 1px 8px rgb(0 0 0 / 0.14);
-  --shadow-md: 0 8px 28px -10px rgb(0 0 0 / 0.55);
+  color-scheme: dark;
+
+  /* Surfaces：内容层为实色，透明材质只留给窗口 chrome */
+  --bg: #0b0d12;
+  --bg-card: #13161d;
+  --bg-elevated: #181c24;
+  --bg-hover: #1d222c;
+  --bg-input: #0f1218;
+
+  /* Brand & semantic */
+  --accent: #f4548c;          /* 文本/描边强调：on --bg 6.0:1 */
+  --accent-solid: #cf336c;    /* 实心主按钮：白字 4.84:1 */
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --success: #30d158;         /* on --bg 9.6:1 */
+  --warn: #ffd60a;            /* on --bg 13.8:1 */
+  --danger: #ff453a;          /* on --bg 5.7:1 */
+  --danger-solid: #d92d20;    /* 实心危险按钮：白字 4.83:1 */
+
+  /* Text */
+  --text: #f2f4f8;
+  --text-secondary: #c7ccd6;
+  --text-muted: #9aa2b1;      /* on --bg 7.5:1 */
+
+  /* Lines & focus */
+  --border: rgb(255 255 255 / 0.085);
+  --border-strong: rgb(255 255 255 / 0.18);
+  --ring: color-mix(in srgb, var(--accent) 55%, transparent);
+
+  /* Shape & elevation */
+  --radius: 14px;
+  --radius-sm: 9px;
+  --shadow-sm: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-md: 0 18px 48px -16px rgb(0 0 0 / 0.65), 0 2px 8px rgb(0 0 0 / 0.3);
 }
 
 html,
@@ -32,47 +48,81 @@ body,
 
 body {
   margin: 0;
-  /* 两层极淡的径向光晕：顶部微暖（accent）+ 底部微冷（蓝），给纯黑背景一点深度 */
-  background:
-    radial-gradient(1200px 600px at 12% -10%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 60%),
-    radial-gradient(1100px 560px at 100% 115%, color-mix(in srgb, #4f7cff 7%, transparent), transparent 60%),
-    var(--bg);
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: -0.005em;
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
+  background:
+    radial-gradient(900px 460px at 12% -18%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 64%),
+    radial-gradient(820px 420px at 100% 115%, color-mix(in srgb, #4f7cff 4%, transparent), transparent 62%),
+    var(--bg);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue',
+    'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', 'Microsoft YaHei', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-::selection {
-  background: var(--accent-soft);
-  color: var(--text);
+::selection,
+*::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: #fff;
 }
 
-/* 键盘导航可见焦点环（鼠标点击不弹环） */
 :focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-*::selection {
-  background: var(--accent-soft);
+button,
+input,
+select,
+textarea {
+  font: inherit;
 }
 
-/* 滚动条：更细、圆角、悬停加深 */
+code,
+pre,
+.font-mono {
+  font-family: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* 表格数字等宽，状态切换不跳动 */
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 页面标题：清晰的字号/字重层级（覆盖旧单类） */
+main h1 {
+  font-size: 22px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+main h2,
+main h3 {
+  letter-spacing: -0.012em;
+}
+
+/* 滚动条：macOS 风格细滚动条 */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: rgb(255 255 255 / 0.2) transparent;
 }
 *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: rgb(255 255 255 / 0.18);
+  border: 3px solid transparent;
+  background-clip: content-box;
   border-radius: 999px;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
+  background: rgb(255 255 255 / 0.32);
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 *::-webkit-scrollbar-track {
   background: transparent;
@@ -81,6 +131,26 @@ body {
 @layer base {
   * {
     border-color: var(--border);
+  }
+}
+
+/* 尊重系统减弱动态效果 / 增强对比度设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --text-muted: #c7ccd6;
+    --border: rgb(255 255 255 / 0.22);
+    --border-strong: rgb(255 255 255 / 0.36);
   }
 }
 

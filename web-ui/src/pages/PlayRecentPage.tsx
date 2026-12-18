@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ExternalLink, Play, RotateCcw, Trash2 } from 'lucide-react'
+import { ExternalLink, Play, RotateCcw, Subtitles, Trash2 } from 'lucide-react'
 import { post } from '../api/client'
 import { FolderPicker } from '../components/FolderPicker'
 import { Button } from '../components/ui/button'
@@ -10,6 +10,7 @@ import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/
 import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
 import { copyText } from '../lib/clipboard'
+import { generateSubtitle } from '../lib/subtitle'
 
 interface RecentFile {
   fullName: string
@@ -202,11 +203,12 @@ export function PlayRecentPage() {
         <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
           <table className="w-full table-fixed text-sm">
             <colgroup>
-              <col className="w-[55%]" />
-              <col className="w-[10%]" />
-              <col className="w-[10%]" />
-              <col className="w-[10%]" />
-              <col className="w-[15%]" />
+              <col className="w-[45%]" />
+              <col className="w-[9%]" />
+              <col className="w-[9%]" />
+              <col className="w-[9%]" />
+              <col className="w-[14%]" />
+              <col className="w-[14%]" />
             </colgroup>
             <thead className="bg-[var(--bg-hover)] text-left text-xs text-[var(--text-muted)]">
               <tr>
@@ -232,6 +234,7 @@ export function PlayRecentPage() {
                 <th className="px-3 py-2 text-right">大小</th>
                 <th className="px-3 py-2 text-right">播放次数</th>
                 <th className="px-3 py-2 text-right">修改时间</th>
+                <th className="px-3 py-2 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -276,6 +279,17 @@ export function PlayRecentPage() {
                       )}
                     </td>
                     <td className="px-3 py-1.5 text-right text-[var(--text-muted)]">{f.lastWrite}</td>
+                    <td className="px-3 py-1.5 text-right">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => { e.stopPropagation(); void generateSubtitle(f.fullName) }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        title="提交到字幕生成任务"
+                      >
+                        <Subtitles size={13} /> 生成字幕
+                      </Button>
+                    </td>
                   </tr>
                 )
               })}
