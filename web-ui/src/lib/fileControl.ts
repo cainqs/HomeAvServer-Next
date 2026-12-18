@@ -28,24 +28,30 @@ function notify(next: boolean) {
  *   - 桌面客户端 client 模式由本机文件服务的本机客户端开关决定（默认开启，独立于服务器开关）。
  * 文件读取类功能（补封面、番号播放等）不使用此开关。
  */
+let refreshSeq = 0
+
 export async function refreshFileControlEnabled(force = false): Promise<boolean> {
   if (!force && cached !== null && Date.now() - lastAt < 15000) return cached
-  if (!inflight) {
-    inflight = (async () => {
-      try {
-        const settings = await get<AppSettings>('/api/settings')
-        notify(settings.fileControlEnabled === true)
-      } catch {
-        // 无法确认时按关闭处理（服务器默认关闭，避免权限泄露）
-        notify(false)
-      } finally {
+  // force 时无视旧 inflight，发起新请求；用序号丢弃过期响应，避免保存后仍被旧请求覆盖
+  if (!force && inflight) return inflight
+  const seq = ++refreshSeq
+  const p = (async () => {
+    try {
+      const settings = await get<AppSettings>('/api/settings')
+      if (seq === refreshSeq) notify(settings.fileControlEnabled === true)
+    } catch {
+      // 无法确认时按关闭处理（服务器默认关闭，避免权限泄露）
+      if (seq === refreshSeq) notify(false)
+    } finally {
+      if (seq === refreshSeq) {
         lastAt = Date.now()
         inflight = null
       }
-      return cached === true
-    })()
-  }
-  return inflight
+    }
+    return cached === true
+  })()
+  inflight = p
+  return p
 }
 
 /** 订阅文件控制能力；组件挂载时立即刷新，并在窗口聚焦/可见时定时刷新以跟随配置变化。 */

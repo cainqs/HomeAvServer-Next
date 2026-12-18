@@ -29,6 +29,22 @@ public sealed class RuntimeConfigSnapshot
     public FileControlSection FileControl { get; set; } = new();
     /// <summary>服务端本地小模型（重命名兜底）；缺失段时不启用。</summary>
     public SmallModelSection SmallModel { get; set; } = new();
+    /// <summary>显示器输入源切换时同步切换 Logitech 鼠标/键盘通道；缺失段时默认关闭。</summary>
+    public InputSyncSection InputSync { get; set; } = new();
+
+    public sealed class InputSyncSection
+    {
+        public bool Enabled { get; set; } = false;
+        public string MouseModel { get; set; } = "mx_master_3";
+        public string KeyboardModel { get; set; } = "mx_keys";
+        public Dictionary<string, InputSyncMappingSection> Mappings { get; set; } = new();
+    }
+
+    public sealed class InputSyncMappingSection
+    {
+        public int MouseChannel { get; set; } = 0;
+        public int KeyboardChannel { get; set; } = 0;
+    }
 
     public sealed class SmallModelSection
     {
@@ -247,7 +263,18 @@ public static class RuntimeConfigStore
             Ignore = new() { Prefixes = new List<string>(SearchSetting.IgnoreFileName ?? new()) },
             Wol = new() { Broadcast = CrawlerSetting.WolBroadcast ?? "", Port = ManagementSetting.WakeOnLanPort },
             FileControl = new() { Enabled = ManagementSetting.FileControlEnabled },
-            SmallModel = new() { Enabled = SmallModelSetting.Enabled, Url = SmallModelSetting.Url ?? "", Model = SmallModelSetting.Model ?? "avsub:qwen2.5-14b" }
+            SmallModel = new() { Enabled = SmallModelSetting.Enabled, Url = SmallModelSetting.Url ?? "", Model = SmallModelSetting.Model ?? "avsub:qwen2.5-14b" },
+            InputSync = new()
+            {
+                Enabled = InputSyncSetting.Enabled,
+                MouseModel = InputSyncSetting.MouseModel ?? "mx_master_3",
+                KeyboardModel = InputSyncSetting.KeyboardModel ?? "mx_keys",
+                Mappings = InputSyncSetting.Mappings.ToDictionary(kv => kv.Key, kv => new RuntimeConfigSnapshot.InputSyncMappingSection
+                {
+                    MouseChannel = kv.Value.MouseChannel,
+                    KeyboardChannel = kv.Value.KeyboardChannel
+                }, StringComparer.OrdinalIgnoreCase)
+            }
         };
     }
 
@@ -407,6 +434,25 @@ public static class RuntimeConfigStore
             SmallModelSetting.Enabled = c.SmallModel.Enabled;
             SmallModelSetting.Url = (c.SmallModel.Url ?? "").Trim();
             SmallModelSetting.Model = string.IsNullOrWhiteSpace(c.SmallModel.Model) ? "avsub:qwen2.5-14b" : c.SmallModel.Model.Trim();
+        }
+
+        // 鼠标/键盘同步切换（缺失段时默认关闭）
+        if (c.InputSync != null)
+        {
+            InputSyncSetting.Enabled = c.InputSync.Enabled;
+            InputSyncSetting.MouseModel = string.IsNullOrWhiteSpace(c.InputSync.MouseModel) ? "mx_master_3" : c.InputSync.MouseModel.Trim().ToLowerInvariant();
+            InputSyncSetting.KeyboardModel = string.IsNullOrWhiteSpace(c.InputSync.KeyboardModel) ? "mx_keys" : c.InputSync.KeyboardModel.Trim().ToLowerInvariant();
+            var maps = new Dictionary<string, InputSyncMapping>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in c.InputSync.Mappings ?? new())
+            {
+                var key = (kv.Key ?? "").Trim();
+                if (key.Length == 0 || kv.Value == null) continue;
+                var mc = Math.Clamp(kv.Value.MouseChannel, 0, 3);
+                var kc = Math.Clamp(kv.Value.KeyboardChannel, 0, 3);
+                if (mc == 0 && kc == 0) continue;
+                maps[key] = new InputSyncMapping { MouseChannel = mc, KeyboardChannel = kc };
+            }
+            InputSyncSetting.Mappings = maps;
         }
     }
 

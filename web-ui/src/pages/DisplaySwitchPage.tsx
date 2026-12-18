@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Monitor, RefreshCw } from 'lucide-react'
-import { get, post } from '../api/client'
+import { get } from '../api/client'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { setCurrentMonitorSource } from '../lib/monitorInput'
+import { switchMonitorInput, type MonitorSwitchResponse } from '../lib/monitorSwitch'
 
 interface MonitorSource {
   key: string
@@ -18,14 +19,6 @@ interface MonitorInfo {
   configFile?: string
   profile?: { id: string; name: string; description?: string }
   sources: MonitorSource[]
-}
-
-interface SwitchRes {
-  ok: boolean
-  input?: string
-  label?: string
-  code?: number
-  error?: string
 }
 
 export function DisplaySwitchPage() {
@@ -53,9 +46,23 @@ export function DisplaySwitchPage() {
     setSwitching(source.key)
     setMsg(null)
     try {
-      const res = await post<SwitchRes>('/api/monitor/input', { source: source.key })
+      const res: MonitorSwitchResponse = await switchMonitorInput(source.key)
       if (res.ok) {
-        setMsg({ ok: true, text: `已切换到 ${res.label || source.label}` })
+        let text = `已切换到 ${res.label || source.label}${res.simulated ? '（模拟）' : ''}`
+        let okAll = true
+        if (res.sync) {
+          const parts: string[] = []
+          if (res.sync.mouse) {
+            if (res.sync.mouse.ok) parts.push(`鼠标→设备${res.sync.mouse.channel}`)
+            else { parts.push(`鼠标切换失败：${res.sync.mouse.error || '未知错误'}`); okAll = false }
+          }
+          if (res.sync.keyboard) {
+            if (res.sync.keyboard.ok) parts.push(`键盘→设备${res.sync.keyboard.channel}`)
+            else { parts.push(`键盘切换失败：${res.sync.keyboard.error || '未知错误'}`); okAll = false }
+          }
+          if (parts.length > 0) text += ` · ${parts.join('，')}`
+        }
+        setMsg({ ok: okAll, text })
         setCurrentMonitorSource(source.key)
       } else {
         setMsg({ ok: false, text: `切换失败：${res.error ?? '未知错误'}` })

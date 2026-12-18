@@ -193,83 +193,103 @@ public class ManagementApi
             {
                 return ErrorResults.BadRequest($"输入源 '{src.Label}' 已在显示器配置中禁用");
             }
+            var simulate = req?.Simulate == true;
             var action = src.Action ?? new MonitorAction();
             var actionType = (action.Type ?? "m1ddc").Trim().ToLowerInvariant();
-            string exe;
+            var exe = "";
             var args = new List<string>();
             int? code = null;
-            if (actionType == "m1ddc")
+            if (!simulate)
             {
-                var tool = MonitorInputToolPath();
-                if (tool == null)
+                if (actionType == "m1ddc")
                 {
-                    return Results.Json(new { ok = false, error = "本机非 macOS 或未安装 m1ddc（brew install m1ddc），无法执行该显示器配置" },
-                        statusCode: StatusCodes.Status501NotImplemented);
+                    var tool = MonitorInputToolPath();
+                    if (tool == null)
+                    {
+                        return Results.Json(new { ok = false, error = "本机非 macOS 或未安装 m1ddc（brew install m1ddc），无法执行该显示器配置" },
+                            statusCode: StatusCodes.Status501NotImplemented);
+                    }
+                    exe = tool;
+                    if (action.Args != null && action.Args.Count > 0)
+                    {
+                        args.AddRange(action.Args);
+                    }
+                    else
+                    {
+                        var channel = string.IsNullOrWhiteSpace(action.Channel) ? "input-alt" : action.Channel.Trim();
+                        var value = (action.Value ?? "").Trim();
+                        if (value.Length == 0)
+                            return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 缺少 action.value");
+                        args.Add("set");
+                        args.Add(channel);
+                        args.Add(value);
+                        if (int.TryParse(value, out var c)) code = c;
+                    }
                 }
-                exe = tool;
-                if (action.Args != null && action.Args.Count > 0)
+                else if (actionType == "command")
                 {
-                    args.AddRange(action.Args);
+                    if (string.IsNullOrWhiteSpace(action.Command))
+                        return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 缺少 action.command");
+                    exe = action.Command.Trim();
+                    if (action.Args != null) args.AddRange(action.Args);
                 }
                 else
                 {
-                    var channel = string.IsNullOrWhiteSpace(action.Channel) ? "input-alt" : action.Channel.Trim();
-                    var value = (action.Value ?? "").Trim();
-                    if (value.Length == 0)
-                        return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 缺少 action.value");
-                    args.Add("set");
-                    args.Add(channel);
-                    args.Add(value);
-                    if (int.TryParse(value, out var c)) code = c;
+                    return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 的 action.type 不受支持：{actionType}");
                 }
-            }
-            else if (actionType == "command")
-            {
-                if (string.IsNullOrWhiteSpace(action.Command))
-                    return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 缺少 action.command");
-                exe = action.Command.Trim();
-                if (action.Args != null) args.AddRange(action.Args);
-            }
-            else
-            {
-                return ErrorResults.BadRequest($"显示器配置中输入源 '{src.Key}' 的 action.type 不受支持：{actionType}");
             }
 
             try
             {
-                var psi = new ProcessStartInfo
+                if (!simulate)
                 {
-                    FileName = exe,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                };
-                foreach (var a in args) psi.ArgumentList.Add(a);
-
-                using (var p = Process.Start(psi))
-                {
-                    if (p == null)
+                    var psi = new ProcessStartInfo
                     {
-                        return Results.Json(new { ok = false, error = $"无法启动 {Path.GetFileName(exe)}" }, statusCode: StatusCodes.Status500InternalServerError);
-                    }
+                        FileName = exe,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                    };
+                    foreach (var a in args) psi.ArgumentList.Add(a);
 
-                    var stdout = p.StandardOutput.ReadToEndAsync();
-                    var stderr = p.StandardError.ReadToEndAsync();
-                    if (!p.WaitForExit(8000))
+                    using (var p = Process.Start(psi))
                     {
-                        p.Kill(entireProcessTree: true);
-                        return Results.Json(new { ok = false, error = "显示器切换命令执行超时" }, statusCode: StatusCodes.Status500InternalServerError);
-                    }
+                        if (p == null)
+                        {
+                            return Results.Json(new { ok = false, error = $"无法启动 {Path.GetFileName(exe)}" }, statusCode: StatusCodes.Status500InternalServerError);
+                        }
 
-                    var err = (await stderr).Trim();
-                    var outp = (await stdout).Trim();
-                    if (p.ExitCode != 0)
-                    {
-                        return Results.Json(new { ok = false, error = string.IsNullOrEmpty(err) ? outp : err }, statusCode: StatusCodes.Status500InternalServerError);
+                        var stdout = p.StandardOutput.ReadToEndAsync();
+                        var stderr = p.StandardError.ReadToEndAsync();
+                        if (!p.WaitForExit(8000))
+                        {
+                            p.Kill(entireProcessTree: true);
+                            return Results.Json(new { ok = false, error = "显示器切换命令执行超时" }, statusCode: StatusCodes.Status500InternalServerError);
+                        }
+
+                        var err = (await stderr).Trim();
+                        var outp = (await stdout).Trim();
+                        if (p.ExitCode != 0)
+                        {
+                            return Results.Json(new { ok = false, error = string.IsNullOrEmpty(err) ? outp : err }, statusCode: StatusCodes.Status500InternalServerError);
+                        }
                     }
                 }
 
-                return Results.Json(new { ok = true, input = src.Key, label = src.Label, code });
+                var sync = ExecuteInputSync(src.Key);
+                object syncPlan = null;
+                if (InputSyncSetting.Enabled && InputSyncSetting.Mappings.TryGetValue(src.Key, out var map)
+                    && map != null && (map.MouseChannel > 0 || map.KeyboardChannel > 0))
+                {
+                    syncPlan = new
+                    {
+                        mouseModel = InputSyncSetting.MouseModel,
+                        keyboardModel = InputSyncSetting.KeyboardModel,
+                        mouseChannel = map.MouseChannel,
+                        keyboardChannel = map.KeyboardChannel
+                    };
+                }
+                return Results.Json(new { ok = true, input = src.Key, label = src.Label, code, simulated = simulate, sync, syncPlan });
             }
             catch (Exception ex)
             {
@@ -318,6 +338,80 @@ public class ManagementApi
         .WithOpenApi()
         .WithName("ResetMonitorConfig")
         .WithSummary("恢复默认显示器配置（LG 32UN880）");
+
+        app.MapGet("/api/monitor/sync-config", () =>
+        {
+            return Results.Json(new
+            {
+                enabled = InputSyncSetting.Enabled,
+                mouseModel = InputSyncSetting.MouseModel,
+                keyboardModel = InputSyncSetting.KeyboardModel,
+                mappings = InputSyncSetting.Mappings.ToDictionary(kv => kv.Key, kv => new { mouseChannel = kv.Value.MouseChannel, keyboardChannel = kv.Value.KeyboardChannel }),
+                supported = new
+                {
+                    mouse = new[] { new { id = LogitechHidSwitcher.ModelMxMaster3, name = "Logitech MX Master 3" } },
+                    keyboard = new[] { new { id = LogitechHidSwitcher.ModelMxKeys, name = "Logitech MX Keys" } }
+                },
+                deviceStatus = new
+                {
+                    mouse = LogitechHidSwitcher.Query(InputSyncSetting.MouseModel),
+                    keyboard = LogitechHidSwitcher.Query(InputSyncSetting.KeyboardModel)
+                }
+            });
+        })
+        .WithOpenApi()
+        .WithName("GetMonitorSyncConfig")
+        .WithSummary("读取鼠标/键盘同步切换配置及设备 HID++ 状态");
+
+        app.MapPut("/api/monitor/sync-config", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<InputSyncUpdateRequest>();
+                if (body == null) return ErrorResults.BadRequest("config required");
+                var mouseModel = string.IsNullOrWhiteSpace(body.MouseModel) ? LogitechHidSwitcher.ModelMxMaster3 : body.MouseModel.Trim().ToLowerInvariant();
+                var keyboardModel = string.IsNullOrWhiteSpace(body.KeyboardModel) ? LogitechHidSwitcher.ModelMxKeys : body.KeyboardModel.Trim().ToLowerInvariant();
+                if (!LogitechHidSwitcher.IsSupportedModel(mouseModel))
+                    return ErrorResults.BadRequest($"不支持的鼠标型号：{mouseModel}（目前仅支持 {LogitechHidSwitcher.ModelMxMaster3}）");
+                if (!LogitechHidSwitcher.IsSupportedModel(keyboardModel))
+                    return ErrorResults.BadRequest($"不支持的键盘型号：{keyboardModel}（目前仅支持 {LogitechHidSwitcher.ModelMxKeys}）");
+                var mappings = new Dictionary<string, Managers.Settings.InputSyncMapping>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in body.Mappings ?? new())
+                {
+                    var key = (kv.Key ?? "").Trim();
+                    if (key.Length == 0 || kv.Value == null) continue;
+                    var mc = Math.Clamp(kv.Value.MouseChannel, 0, 3);
+                    var kc = Math.Clamp(kv.Value.KeyboardChannel, 0, 3);
+                    if (mc == 0 && kc == 0) continue;
+                    mappings[key] = new Managers.Settings.InputSyncMapping { MouseChannel = mc, KeyboardChannel = kc };
+                }
+                var snap = RuntimeConfigStore.Current();
+                snap.InputSync = new RuntimeConfigSnapshot.InputSyncSection
+                {
+                    Enabled = body.Enabled,
+                    MouseModel = mouseModel,
+                    KeyboardModel = keyboardModel,
+                    Mappings = mappings.ToDictionary(kv => kv.Key, kv => new RuntimeConfigSnapshot.InputSyncMappingSection
+                    {
+                        MouseChannel = kv.Value.MouseChannel,
+                        KeyboardChannel = kv.Value.KeyboardChannel
+                    }, StringComparer.OrdinalIgnoreCase)
+                };
+                RuntimeConfigStore.ApplyAndSave(snap);
+                return Results.Json(new
+                {
+                    ok = true,
+                    enabled = InputSyncSetting.Enabled,
+                    mouseModel = InputSyncSetting.MouseModel,
+                    keyboardModel = InputSyncSetting.KeyboardModel,
+                    mappings = InputSyncSetting.Mappings.ToDictionary(kv => kv.Key, kv => new { mouseChannel = kv.Value.MouseChannel, keyboardChannel = kv.Value.KeyboardChannel })
+                });
+            }
+            catch (Exception ex) { return ErrorResults.BadRequest(ex.Message); }
+        })
+        .WithOpenApi()
+        .WithName("SaveMonitorSyncConfig")
+        .WithSummary("保存鼠标/键盘同步切换配置");
 
         // ── 测试功能：115 网盘（驱动本机运行中的 115Chrome）──
         // GET /api/d115/files?cid=0&limit=50   列出网盘文件（返回 115 原始 JSON）
@@ -2679,6 +2773,39 @@ public class ManagementApi
     /// <summary>
     /// 重复文件扫描（§2.3-5 拆 lambda）：行为不变。
     /// </summary>
+    private static object ExecuteInputSync(string sourceKey)
+    {
+        if (!InputSyncSetting.Enabled) return null;
+        if (string.IsNullOrWhiteSpace(sourceKey)) return null;
+        if (!InputSyncSetting.Mappings.TryGetValue(sourceKey.Trim(), out var map) || map == null) return null;
+        if (map.MouseChannel <= 0 && map.KeyboardChannel <= 0) return null;
+
+        Dictionary<string, object> mouse = null, keyboard = null;
+        if (map.MouseChannel > 0)
+        {
+            var r = LogitechHidSwitcher.SwitchTo(InputSyncSetting.MouseModel, map.MouseChannel);
+            mouse = new Dictionary<string, object>
+            {
+                ["ok"] = r.Ok, ["model"] = InputSyncSetting.MouseModel, ["channel"] = map.MouseChannel,
+                ["error"] = r.Error ?? "", ["currentHost"] = r.CurrentHost
+            };
+        }
+        if (map.KeyboardChannel > 0)
+        {
+            var r = LogitechHidSwitcher.SwitchTo(InputSyncSetting.KeyboardModel, map.KeyboardChannel);
+            keyboard = new Dictionary<string, object>
+            {
+                ["ok"] = r.Ok, ["model"] = InputSyncSetting.KeyboardModel, ["channel"] = map.KeyboardChannel,
+                ["error"] = r.Error ?? "", ["currentHost"] = r.CurrentHost
+            };
+        }
+        var okAll = (mouse == null || (bool)mouse["ok"]) && (keyboard == null || (bool)keyboard["ok"]);
+        return new Dictionary<string, object>
+        {
+            ["enabled"] = true, ["ok"] = okAll, ["mouse"] = mouse, ["keyboard"] = keyboard
+        };
+    }
+
     private static async Task<IResult> HandleDuplicateScan(HttpContext context)
     {
         var body = await context.Request.ReadFromJsonAsync<PathRequest>();
@@ -4165,6 +4292,22 @@ public class ThumbnailRequest
 public class MonitorInputRequest
 {
     public string Source { get; set; }
+    /// <summary>true = 模拟显示器切换（跳过 m1ddc/命令，仅走完整流程并执行鼠标/键盘同步，供测试）。</summary>
+    public bool Simulate { get; set; }
+}
+
+public class InputSyncUpdateRequest
+{
+    public bool Enabled { get; set; }
+    public string MouseModel { get; set; }
+    public string KeyboardModel { get; set; }
+    public Dictionary<string, InputSyncChannelRequest> Mappings { get; set; }
+}
+
+public class InputSyncChannelRequest
+{
+    public int MouseChannel { get; set; }
+    public int KeyboardChannel { get; set; }
 }
 
 public class D115ExistsRequest

@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="HidSharp" Version="2.1.0" />
     <ProjectReference Include="..\Managers\Managers.csproj" />
     <ProjectReference Include="..\JavLibraryCrawler\JavLibraryCrawler.csproj" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
