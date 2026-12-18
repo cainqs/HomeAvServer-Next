@@ -173,6 +173,13 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
   - `action.type = "command"`：`command` + `args`（自定义脚本/工具）。
 - 配置中心「显示器切换」可直接选择型号并编辑 JSON 保存/恢复默认；显示器页面、顶部快捷按钮按配置文件展示输入源，点击按配置 action 执行；URL `/display?source=<key>` 仍可用于快捷指令。
 
+### 鼠标/键盘同步切换（Logitech，默认关闭）
+- 配置中心（server 模式）「鼠标/键盘同步切换（Logitech）」：启用开关、设备型号（目前仅支持鼠标 `mx_master_3` = MX Master 3、键盘 `mx_keys` = MX Keys）、按显示器输入源（动态来自当前显示器配置）映射鼠标/键盘设备通道（不切换 / 设备1 / 设备2 / 设备3）。
+- 配置保存在 server `runtime-config.json` 的 `InputSync` 段；`GET/PUT /api/monitor/sync-config` 可读写。
+- 点击显示器输入源时：server 先执行显示器切换并尝试切换连接在 server 上的 Logitech 设备；若 server 端未成功且返回 `syncPlan`，客户端桌面 App 会调用本机服务 `POST /api/hidpp/switch` 切换连接在客户端本机的设备（Windows Unifying 接收器 / 蓝牙；macOS IOKit HID）。`GET /api/hidpp/status` 查询客户端本机设备状态。
+- 物理限制：HID++ 切换只能从设备当前连接的那台电脑发出；设备切到另一台主机后，原主机无法再控制它。设备连接到 M1 等其他机器时需在该机器运行 helper 或按设备 Easy-Switch 键切回。
+- 测试：`POST /api/monitor/input` 请求体加 `"simulate": true` 可跳过 m1ddc/显示器命令，仅执行完整的同步切换流程（返回 `simulated:true` 与 `sync`）。
+
 ### 本地小模型（重命名兜底，仅 server 配置）
 - 配置中心「本地小模型（重命名兜底）」：启用开关、模型 URL（OpenAI 兼容 `/v1/chat/completions` 或 Ollama `/api/chat`，默认 `http://127.0.0.1:11434/api/chat`）、模型名（默认 `avsub:qwen2.5-14b`）；保存在 server `runtime-config.json` 的 `smallModel`。
 - 规则提取不到番号时调用小模型：返回番号（格式校验后使用）或固定噪声模式（prefix/suffix/regex）→ 存入 DB 表 `filename_patterns`，后续重命名先应用替换规则再提取番号；模型不可用自动回退原逻辑。

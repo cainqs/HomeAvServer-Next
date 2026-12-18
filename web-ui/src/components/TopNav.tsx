@@ -3,7 +3,8 @@ import { Link, useLocation } from 'react-router-dom'
 import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor } from 'lucide-react'
 import { cn } from '../lib/utils'
 import { useCoverMosaic } from '../lib/mosaic'
-import { get, post } from '../api/client'
+import { get } from '../api/client'
+import { switchMonitorInput } from '../lib/monitorSwitch'
 import { useHotkeys } from '../lib/useHotkeys'
 import { getCurrentMonitorSource, setCurrentMonitorSource, subscribeMonitorSource } from '../lib/monitorInput'
 import { getDesktopNative } from '../lib/desktop'
@@ -73,9 +74,14 @@ export function TopNav() {
     setSwitching(key)
     setMonitorTip('')
     try {
-      const res = await post<{ ok: boolean; error?: string }>('/api/monitor/input', { source: key })
+      const res = await switchMonitorInput(key)
       if (!res.ok) throw new Error(res.error || '切换失败')
-      setMonitorTip(`已切换到 ${label}`)
+      let tip = `已切换到 ${label}${res.simulated ? '（模拟）' : ''}`
+      if (res.sync && res.sync.ok === false) {
+        const errs = [res.sync.mouse && res.sync.mouse.ok === false ? `鼠标：${res.sync.mouse.error || '失败'}` : '', res.sync.keyboard && res.sync.keyboard.ok === false ? `键盘：${res.sync.keyboard.error || '失败'}` : ''].filter(Boolean)
+        if (errs.length) tip += `（同步失败 ${errs.join('，')}）`
+      }
+      setMonitorTip(tip)
       setCurrentMonitorSource(key)
     } catch (e) {
       setMonitorTip(`切换失败：${(e as Error).message}`)

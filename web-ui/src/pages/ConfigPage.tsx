@@ -43,6 +43,12 @@ interface ConfigSnapshot {
   wol: { broadcast: string; port: number }
   fileControl?: { enabled: boolean }
   smallModel?: { enabled: boolean; url: string; model: string }
+  inputSync?: {
+    enabled: boolean
+    mouseModel: string
+    keyboardModel: string
+    mappings: Record<string, { mouseChannel: number; keyboardChannel: number }>
+  }
 }
 
 interface DriveRow {
@@ -170,6 +176,9 @@ export function ConfigPage() {
   const [monitorConfigSaving, setMonitorConfigSaving] = useState(false)
   const [monitorConfigMsg, setMonitorConfigMsg] = useState('')
   const [monitorConfigError, setMonitorConfigError] = useState('')
+  const [inputSyncSaving, setInputSyncSaving] = useState(false)
+  const [inputSyncMsg, setInputSyncMsg] = useState('')
+  const [inputSyncError, setInputSyncError] = useState('')
   const [hoursText, setHoursText] = useState('')
   const [searchMode, setSearchMode] = useState<'builtin' | 'everything'>('builtin')
   // ── 驱动器与文件夹（由原「驱动器」页并入配置中心）──
@@ -209,6 +218,12 @@ export function ConfigPage() {
         enabled: snap.smallModel?.enabled === true,
         url: snap.smallModel?.url ?? 'http://127.0.0.1:11434/api/chat',
         model: snap.smallModel?.model || 'avsub:qwen2.5-14b',
+      }
+      snap.inputSync = {
+        enabled: snap.inputSync?.enabled === true,
+        mouseModel: snap.inputSync?.mouseModel || 'mx_master_3',
+        keyboardModel: snap.inputSync?.keyboardModel || 'mx_keys',
+        mappings: snap.inputSync?.mappings ?? {},
       }
       setCfg(snap)
       const keys = snap.bark?.keys ?? {}
@@ -376,7 +391,7 @@ export function ConfigPage() {
     await updateConventionalFolders(conventionalFolders.filter((f) => f !== name))
   }
 
-  async function save() {
+  async function save(fileControlOverride?: boolean) {
     if (!cfg) return
     setSaving(true)
     setError('')
@@ -411,11 +426,17 @@ export function ConfigPage() {
           targetFolders: evFoldersText.split(',').map((s) => s.trim()).filter(Boolean),
         },
         ignore: { prefixes: lines(ignoreText) },
-        fileControl: { enabled: cfg.fileControl?.enabled === true },
+        fileControl: { enabled: fileControlOverride ?? (cfg.fileControl?.enabled === true) },
         smallModel: {
           enabled: cfg.smallModel?.enabled === true,
           url: (cfg.smallModel?.url ?? '').trim(),
           model: (cfg.smallModel?.model ?? '').trim() || 'avsub:qwen2.5-14b',
+        },
+        inputSync: {
+          enabled: cfg.inputSync?.enabled === true,
+          mouseModel: cfg.inputSync?.mouseModel || 'mx_master_3',
+          keyboardModel: cfg.inputSync?.keyboardModel || 'mx_keys',
+          mappings: cfg.inputSync?.mappings ?? {},
         },
         schedule: {
           ...cfg.schedule,
@@ -482,6 +503,31 @@ export function ConfigPage() {
       setLocalFilesError((e as Error).message)
     } finally {
       setLocalFilesSaving(false)
+    }
+  }
+
+  async function saveLocalFileControl(checked: boolean) {
+    if (!localFiles) return
+    setLocalFiles((prev) => (prev ? { ...prev, fileControlEnabled: checked } : prev))
+    setLocalFilesMsg('')
+    setLocalFilesError('')
+    try {
+      const res = await put<{ fileControlEnabled?: boolean; configFile?: string; message?: string }>(
+        '/api/client-files/config',
+        {
+          indexMode: localFiles.indexMode,
+          everythingBaseUrl: localFiles.everythingBaseUrl,
+          fileControlEnabled: checked,
+        },
+      )
+      setLocalFiles((prev) =>
+        prev ? { ...prev, fileControlEnabled: res.fileControlEnabled ?? checked, configFile: res.configFile ?? prev.configFile } : prev,
+      )
+      await refreshFileControlEnabled(true)
+      setLocalFilesMsg(checked ? '已开启客户端文件控制功能' : '已关闭客户端文件控制功能（修改文件类入口已隐藏）')
+    } catch (e) {
+      setLocalFilesError((e as Error).message)
+      setLocalFiles((prev) => (prev ? { ...prev, fileControlEnabled: !checked } : prev))
     }
   }
 
@@ -576,6 +622,36 @@ export function ConfigPage() {
     }
   }
 
+  async function saveInputSync(next: NonNullable<ConfigSnapshot['inputSync']>) {
+    setCfg((prev) => (prev ? { ...prev, inputSync: next } : prev))
+    setInputSyncSaving(true)
+    setInputSyncError('')
+    setInputSyncMsg('')
+    try {
+      const res = await put<{ ok?: boolean; error?: string; enabled?: boolean; mappings?: Record<string, { mouseChannel: number; keyboardChannel: number }> }>('/api/monitor/sync-config', next)
+      if (res.ok === false || res.error) throw new Error(res.error || '保存失败')
+      setCfg((prev) => (prev ? { ...prev, inputSync: { ...next, enabled: res.enabled ?? next.enabled, mappings: res.mappings ?? next.mappings } } : prev))
+      setInputSyncMsg(next.enabled ? '鼠标/键盘同步切换已启用' : '鼠标/键盘同步切换已关闭')
+    } catch (e) {
+      setInputSyncError((e as Error).message)
+    } finally {
+      setInputSyncSaving(false)
+    }
+  }
+
+  function updateInputSyncMapping(sourceKey: string, patchMap: { mouseChannel?: number; keyboardChannel?: number }) {
+    const cur = cfg?.inputSync ?? { enabled: false, mouseModel: 'mx_master_3', keyboardModel: 'mx_keys', mappings: {} }
+    const prev = cur.mappings[sourceKey] ?? { mouseChannel: 0, keyboardChannel: 0 }
+    const next = {
+      ...cur,
+      mappings: {
+        ...cur.mappings,
+        [sourceKey]: { ...prev, ...patchMap },
+      },
+    }
+    void saveInputSync(next)
+  }
+
   async function saveMonitorConfig() {
     setMonitorConfigSaving(true)
     setMonitorConfigError('')
@@ -613,7 +689,7 @@ export function ConfigPage() {
     }
   }
 
-  function monitorParsed(): { activeProfile?: string; profiles?: { id?: string; name?: string }[] } | null {
+  function monitorParsed(): { activeProfile?: string; profiles?: { id?: string; name?: string; sources?: { key?: string; label?: string; desc?: string; enabled?: boolean }[] }[] } | null {
     try {
       const o = JSON.parse(monitorConfigText)
       return o && typeof o === 'object' ? o : null
@@ -640,6 +716,9 @@ export function ConfigPage() {
   const monObj = monitorParsed()
   const monProfiles = monObj?.profiles ?? []
   const monActive = monObj?.activeProfile ?? ''
+  const monActiveProfile = monProfiles.find((p) => (p.id ?? '') === monActive) ?? monProfiles[0]
+  const monSources = (monActiveProfile?.sources ?? []).filter((s) => !!s.key)
+  const inputSync = cfg.inputSync ?? { enabled: false, mouseModel: 'mx_master_3', keyboardModel: 'mx_keys', mappings: {} }
   return (
     <div className="mx-auto max-w-5xl p-6 pb-16">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -653,7 +732,7 @@ export function ConfigPage() {
               : '按区域集中管理服务、存储、抓取、Bark、Jellyfin、搜索索引等配置。保存后写入部署目录的 runtime-config.json，不覆盖 appsettings 模板。'}
           </p>
         </div>
-        <Button onClick={save} disabled={saving}>
+        <Button onClick={() => void save()} disabled={saving}>
           <Save size={15} /> {saving ? '保存中…' : '保存全部配置'}
         </Button>
       </div>
@@ -876,13 +955,14 @@ export function ConfigPage() {
         </CardContent>
       </Card>
 
-      {/* 文件控制功能（服务器） */}
+      {/* 文件控制功能（server 端） */}
+      {!localFiles && (
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle>文件控制功能{localFiles ? '（服务器）' : ''}</CardTitle>
+          <CardTitle>文件控制功能</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            控制是否在服务器 Web 端提供会修改/移动/删除现有文件的功能：清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等。
-            服务器默认关闭；关闭后只影响服务器 Web 端，不影响已连接的桌面客户端（客户端由自己的本机开关控制）。补封面、番号播放等文件读取类功能不受影响。
+            控制是否在服务器端（Web 管理台与桌面 App 的 server 模式）提供会修改/移动/删除现有文件的功能：清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等。
+            服务器默认关闭；关闭后对应功能入口隐藏并拒绝修改接口。补封面、番号播放等文件读取类功能不受影响。
           </p>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -893,13 +973,35 @@ export function ConfigPage() {
               setCfg((prev) => (prev ? { ...prev, fileControl: { enabled: v } } : prev))
               setNotice('')
               setError('')
+              void save(v)
             }}
           />
-          {localFiles && cfg.fileControl?.enabled === true && localFiles.fileControlEnabled === false && (
-            <p className="text-xs text-[var(--warn,#f59e0b)]">服务器已开启文件控制，但本机客户端开关已关闭，本机客户端仍不会展示这些功能。</p>
-          )}
+          <p className="text-xs text-[var(--text-muted)]">
+            当前为 server 默认关闭 / 已开启由上方开关决定；桌面客户端（client 模式）由客户端自己的文件控制开关独立控制。
+          </p>
         </CardContent>
       </Card>
+      )}
+
+      {/* 文件控制功能（client 端） */}
+      {localFiles && (
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>文件控制功能（客户端）</CardTitle>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            控制是否在本机客户端 App 中提供会修改/移动/删除现有文件的功能（清理文件夹、批量重命名、手动重命名、选择保留、去重、删除/移动文件等）。
+            客户端默认开启；关闭后客户端 App 上的对应入口隐藏并拒绝修改接口。补封面、番号播放等文件读取类功能不受影响。
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <CheckField
+            label="在本机客户端提供文件控制功能（清理、重命名、保留、去重等修改文件操作）"
+            checked={localFiles.fileControlEnabled !== false}
+            onChange={(v) => { void saveLocalFileControl(v) }}
+          />
+        </CardContent>
+      </Card>
+      )}
 
       {/* 客户端本机文件索引/设置 */}
       {localFiles && (
@@ -911,20 +1013,6 @@ export function ConfigPage() {
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="space-y-1 rounded-lg border border-[var(--border)] p-3">
-              <CheckField
-                label="在本机客户端提供文件控制功能（清理、重命名、保留、去重等修改文件操作）"
-                checked={localFiles.fileControlEnabled !== false}
-                onChange={(v) => {
-                  setLocalFiles((prev) => (prev ? { ...prev, fileControlEnabled: v } : prev))
-                  setLocalFilesMsg('')
-                  setLocalFilesError('')
-                }}
-              />
-              <p className="text-xs text-[var(--text-muted)]">
-                客户端默认开启，独立于服务器开关；本机开关关闭时客户端不展示这些功能。服务器文件控制开关只影响服务器 Web 端，不影响桌面客户端。补封面、番号播放等文件读取类功能不受影响。
-              </p>
-            </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field
                 label="本机索引方式"
@@ -1235,6 +1323,83 @@ export function ConfigPage() {
       </Card>
       )}
 
+      {/* 鼠标/键盘同步切换（Logitech HID++） */}
+      {!isClientMode && (
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>鼠标/键盘同步切换（Logitech）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-[var(--text-muted)]">
+            启用后，切换显示器输入源时同时通过 Logitech HID++（Change Host）把配置的鼠标/键盘切到对应设备通道；默认关闭。
+            目前仅支持鼠标 <b>Logitech MX Master 3</b>（<code>mx_master_3</code>）和键盘 <b>Logitech MX Keys</b>（<code>mx_keys</code>），
+            需要 mouse/keyboard 当前连接在 server 所在 Mac 且已授予输入监控权限。
+            可调用 <code>POST /api/monitor/input</code> 传 <code>{`{"source":"hdmi1","simulate":true}`}</code> 模拟显示器切换（跳过显示器命令，仅执行同步切换）；
+            <code>GET/PUT /api/monitor/sync-config</code> 可读写本配置。
+          </p>
+          <div className="flex flex-wrap items-center gap-4">
+            <CheckField
+              label="启用鼠标/键盘同步切换"
+              checked={inputSync.enabled}
+              onChange={(v) => { void saveInputSync({ ...inputSync, enabled: v }) }}
+            />
+            {inputSyncSaving && <span className="text-xs text-[var(--text-muted)]">保存中…</span>}
+            {inputSyncMsg && <span className="text-xs text-[var(--success)]">{inputSyncMsg}</span>}
+            {inputSyncError && <span className="text-xs text-[var(--danger)]">{inputSyncError}</span>}
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <Field label="鼠标设备（目前仅支持）">
+              <Select value={inputSync.mouseModel || 'mx_master_3'} onChange={(e) => { void saveInputSync({ ...inputSync, mouseModel: e.target.value }) }}>
+                <option value="mx_master_3">Logitech MX Master 3（mx_master_3）</option>
+              </Select>
+            </Field>
+            <Field label="键盘设备（目前仅支持）">
+              <Select value={inputSync.keyboardModel || 'mx_keys'} onChange={(e) => { void saveInputSync({ ...inputSync, keyboardModel: e.target.value }) }}>
+                <option value="mx_keys">Logitech MX Keys（mx_keys）</option>
+              </Select>
+            </Field>
+          </div>
+          <div className="space-y-2 rounded-lg border border-[var(--border)] p-3">
+            <div className="text-xs font-medium text-[var(--text-muted)]">显示器输入源 → 鼠标/键盘设备映射（输入源动态来自当前显示器配置；设备通道 1/2/3 对应该设备的 Easy-Switch 设备1/2/3）</div>
+            {monSources.length === 0 ? (
+              <p className="text-xs text-[var(--warn,#f59e0b)]">当前显示器配置没有解析到输入源，请先保存上方显示器配置。</p>
+            ) : (
+              <div className="space-y-2">
+                {monSources.map((src) => {
+                  const key = src.key as string
+                  const m = inputSync.mappings[key] ?? { mouseChannel: 0, keyboardChannel: 0 }
+                  return (
+                    <div key={key} className="grid grid-cols-1 items-center gap-2 md:grid-cols-[1fr_1fr_1fr]">
+                      <div className="text-sm">
+                        <span className="font-medium">{src.label || key}</span>
+                        <code className="ml-1.5 rounded bg-[var(--bg-hover)] px-1 py-0.5 text-[11px] text-[var(--text-muted)]">{key}</code>
+                      </div>
+                      <Field label="鼠标">
+                        <Select value={String(m.mouseChannel)} onChange={(e) => updateInputSyncMapping(key, { mouseChannel: Number(e.target.value) })}>
+                          <option value="0">不切换</option>
+                          <option value="1">设备1</option>
+                          <option value="2">设备2</option>
+                          <option value="3">设备3</option>
+                        </Select>
+                      </Field>
+                      <Field label="键盘">
+                        <Select value={String(m.keyboardChannel)} onChange={(e) => updateInputSyncMapping(key, { keyboardChannel: Number(e.target.value) })}>
+                          <option value="0">不切换</option>
+                          <option value="1">设备1</option>
+                          <option value="2">设备2</option>
+                          <option value="3">设备3</option>
+                        </Select>
+                      </Field>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+      )}
+
       {/* 本地小模型（重命名兜底） */}
       {!isClientMode && (
       <Card className="mt-6">
@@ -1319,7 +1484,7 @@ export function ConfigPage() {
       </Card>
 
       <div className="mt-6 flex justify-end">
-        <Button onClick={save} disabled={saving}>
+        <Button onClick={() => void save()} disabled={saving}>
           <Save size={15} /> {saving ? '保存中…' : '保存全部配置'}
         </Button>
       </div>

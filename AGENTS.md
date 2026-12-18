@@ -51,6 +51,7 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 | 播放器 | 可选 | Windows 机 PotPlayer / Mac IINA | PotPlayer 需注册 `potplayer://` 启动器（`scripts/windows/`）；IINA 由 `open -a IINA` 拉起 |
 | 字幕生成依赖 | 可选（Mac only） | 引擎机 | 路径硬编码：`<VENV_DIR>/whisperjav/bin/whisperjav`（WhisperJAV）、Ollama `127.0.0.1:11434` 模型 `avsub:qwen2.5-14b`、`scripts/avsub/local_translate.py` 与术语/风格库 |
 | 显示器输入切换 | 可选（Mac only） | 引擎机 | 配置文件 `config/monitor-config.json`（默认 LG 32UN880：`m1ddc` input-alt 144/145/208/209；支持 `m1ddc` / `command` 动作自定义）；配置中心可编辑 |
+| 鼠标/键盘同步切换 | 可选 | server 配置 + macOS 引擎/Windows 客户端本机 HID | `runtime-config.json` 的 `InputSync`（默认关闭）；仅支持 Logitech MX Master 3（`mx_master_3`）/ MX Keys（`mx_keys`）；HID++ `0x1814 Change Host`；macOS 用 IOKit HID、Windows 客户端用 HidSharp（Unifying 接收器索引 1..6）；`/api/monitor/input` 返回 `syncPlan`，客户端本机 `/api/hidpp/switch` 切连接在客户端的设备；`GET/PUT /api/monitor/sync-config` 配置；`POST /api/monitor/input {source, simulate:true}` 可模拟显示器切换 |
 | 本地小模型（重命名兜底） | 可选 | 引擎机（server 配置） | `runtime-config.json` 的 `smallModel`（enabled/url/model，OpenAI 兼容或 Ollama `/api/chat`）；识别出的固定文件名替换模式存 DB 表 `filename_patterns`，重命名前自动应用 |
 | OpenClash | 可选 | 网关 :9090 | 代理组切换/测速；`Crawler.ProxyBaseUrl`、`App.OpenClashUrl` |
 | OneDrive + launchd | 可选 | 引擎机 | 每周日 21:00 自动备份 PostgreSQL 到 `~/HomeAvServer/Backups`，保留 8 份 |

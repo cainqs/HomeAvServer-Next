@@ -215,6 +215,36 @@ public static class ClientFileApi
             });
         });
 
+        // ── Logitech HID++ 鼠标/键盘切换（客户端本机执行；设备连接在客户端时使用）──
+        app.MapGet("/api/hidpp/status", () =>
+        {
+            var mouse = LogitechHidSwitcher.Query(LogitechHidSwitcher.ModelMxMaster3);
+            var keyboard = LogitechHidSwitcher.Query(LogitechHidSwitcher.ModelMxKeys);
+            return Results.Json(new { mouse, keyboard });
+        });
+
+        app.MapPost("/api/hidpp/switch", async (HttpContext ctx) =>
+        {
+            var body = await ctx.Request.ReadFromJsonAsync<HidppSwitchBody>();
+            if (body == null) return ErrorResults.BadRequest("body is required");
+            object mouse = null, keyboard = null;
+            bool? mouseOk = null, keyboardOk = null;
+            if (body.MouseChannel > 0)
+            {
+                var m = LogitechHidSwitcher.SwitchTo(string.IsNullOrWhiteSpace(body.MouseModel) ? LogitechHidSwitcher.ModelMxMaster3 : body.MouseModel, body.MouseChannel);
+                mouseOk = m.Ok;
+                mouse = new { ok = m.Ok, model = string.IsNullOrWhiteSpace(body.MouseModel) ? LogitechHidSwitcher.ModelMxMaster3 : body.MouseModel, channel = body.MouseChannel, error = m.Error ?? "", currentHost = m.CurrentHost };
+            }
+            if (body.KeyboardChannel > 0)
+            {
+                var k = LogitechHidSwitcher.SwitchTo(string.IsNullOrWhiteSpace(body.KeyboardModel) ? LogitechHidSwitcher.ModelMxKeys : body.KeyboardModel, body.KeyboardChannel);
+                keyboardOk = k.Ok;
+                keyboard = new { ok = k.Ok, model = string.IsNullOrWhiteSpace(body.KeyboardModel) ? LogitechHidSwitcher.ModelMxKeys : body.KeyboardModel, channel = body.KeyboardChannel, error = k.Error ?? "", currentHost = k.CurrentHost };
+            }
+            var okAll = (mouseOk ?? true) && (keyboardOk ?? true);
+            return Results.Json(new { ok = okAll, enabled = true, mouse, keyboard });
+        });
+
         // ── PlayTab 卡片库 ──
         app.MapPost("/api/playtab/load", (Delegate)HandlePlayTabLoad);
 
@@ -1631,5 +1661,13 @@ public static class ClientFileApi
     private sealed class SubtitleCleanupCleanBody
     {
         public List<Managers.SubtitleCleanupService.CleanupGroup>? Groups { get; set; }
+    }
+
+    private sealed class HidppSwitchBody
+    {
+        public string? MouseModel { get; set; }
+        public string? KeyboardModel { get; set; }
+        public int MouseChannel { get; set; }
+        public int KeyboardChannel { get; set; }
     }
 }

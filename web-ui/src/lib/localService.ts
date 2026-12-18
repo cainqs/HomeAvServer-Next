@@ -68,6 +68,8 @@ export function isLocalFileApi(path: string): boolean {
     return p.slice('/api/operation/'.length).startsWith('lf')
   }
   if (
+    p === '/api/hidpp/switch' ||
+    p === '/api/hidpp/status' ||
     p === '/api/config-backup/export' ||
     p === '/api/config-backup/restore' ||
     p === '/api/settings' ||
