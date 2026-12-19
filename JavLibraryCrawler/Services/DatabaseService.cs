@@ -806,6 +806,43 @@ public class DatabaseService
     }
 
     /// <summary>
+    /// 同番号的备用封面 URL（其它来源，如 JavLibrary 抓到的 DMM 封面）。
+    /// JavBus 的 /pics/cover/ 图片对新片经常 404，/api/imageproxy 取图失败时用它兜底。
+    /// </summary>
+    public async Task<string?> GetAlternateCoverUrlAsync(string code)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return null;
+
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync();
+
+        await using var cmd = new NpgsqlCommand(@"
+            SELECT cover_image, pic_url
+            FROM videos
+            WHERE upper(btrim(code)) = upper(btrim(@code))
+            ORDER BY CASE WHEN cover_image ILIKE '%dmm.co.jp%' THEN 0 ELSE 1 END, site, id
+            LIMIT 10", conn);
+        cmd.Parameters.AddWithValue("code", code.Trim());
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                if (reader.IsDBNull(i)) continue;
+                var url = reader.GetString(i).Trim();
+                if (url.Length == 0) continue;
+                // 跳过 JavBus 自己（失效源）与相对路径
+                if (url.Contains("javbus.com", StringComparison.OrdinalIgnoreCase)) continue;
+                if (url.StartsWith("/pics/", StringComparison.OrdinalIgnoreCase)) continue;
+                return url;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// 按番号批量取全量元数据（库报表用）：比 GetAllVideosSummary 多出 studio / release_date / genres。
     /// 只查文件上实际出现的番号，避免全表扫描。actors / genres 列在库内为 JSON 数组字符串。
     /// </summary>
