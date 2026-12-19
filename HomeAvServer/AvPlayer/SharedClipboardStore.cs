@@ -1,5 +1,7 @@
 using Managers;
 using Newtonsoft.Json;
+using System.Collections.Concurrent;
+using System.Threading.Channels;
 
 namespace HomeAvServer.AvPlayer;
 
@@ -14,6 +16,8 @@ public static class SharedClipboardStore
     public const string Key = "shared:clipboard";
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
+    // 单进程引擎内的实时推送订阅（SSE）：SetAsync 成功后把新快照推给所有打开页面
+    private static readonly ConcurrentDictionary<Guid, Channel<Snapshot>> Subscribers = new();
 
     public sealed class Snapshot
     {
@@ -55,11 +59,40 @@ public static class SharedClipboardStore
                 UpdatedBy = updatedBy ?? ""
             };
             await new RedisClient().SetASync(Key, JsonConvert.SerializeObject(snap));
+            // 推送给所有实时订阅者（SSE）
+            foreach (var kv in Subscribers) kv.Value.Writer.TryWrite(snap);
             return snap;
         }
         finally
         {
             Gate.Release();
+        }
+    }
+
+    /// <summary>订阅实时变更；返回的 IDisposable 释放时取消订阅。缓冲满时丢弃最旧值。</summary>
+    public static IDisposable Subscribe(out ChannelReader<Snapshot> reader)
+    {
+        var id = Guid.NewGuid();
+        var ch = Channel.CreateBounded<Snapshot>(new BoundedChannelOptions(8)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+        Subscribers[id] = ch;
+        reader = ch.Reader;
+        return new Subscription(id, ch);
+    }
+
+    private sealed class Subscription : IDisposable
+    {
+        private readonly Guid _id;
+        private readonly Channel<Snapshot> _ch;
+        public Subscription(Guid id, Channel<Snapshot> ch) { _id = id; _ch = ch; }
+        public void Dispose()
+        {
+            Subscribers.TryRemove(_id, out _);
+            _ch.Writer.TryComplete();
         }
     }
 }

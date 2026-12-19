@@ -751,6 +751,55 @@ public class ManagementApi
         .WithName("SetSharedClipboard")
         .WithSummary("写入跨主机共享输入框内容（整体覆盖，清空也会同步到其它端）");
 
+        // SSE 实时推送：客户端用 EventSource 订阅，任一端 PUT 后毫秒级收到新内容（每 15s 发心跳注释）
+        app.MapGet("/api/shared/clipboard/stream", async (HttpContext context) =>
+        {
+            var ct = context.RequestAborted;
+            context.Response.Headers.CacheControl = "no-cache";
+            context.Response.Headers.Connection = "keep-alive";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+            context.Response.ContentType = "text/event-stream; charset=utf-8";
+
+            static string Payload(SharedClipboardStore.Snapshot s) => "data: " + JsonConvert.SerializeObject(new
+            {
+                ok = true,
+                text = s.Text,
+                version = s.Version,
+                updatedAt = s.UpdatedAt,
+                updatedBy = s.UpdatedBy
+            }) + "\n\n";
+
+            using var sub = SharedClipboardStore.Subscribe(out var reader);
+            try
+            {
+                await context.Response.WriteAsync(Payload(await SharedClipboardStore.GetAsync()), ct);
+                await context.Response.Body.FlushAsync(ct);
+                while (!ct.IsCancellationRequested)
+                {
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeoutCts.CancelAfter(15000);
+                    try
+                    {
+                        var snap = await reader.ReadAsync(timeoutCts.Token);
+                        await context.Response.WriteAsync(Payload(snap), ct);
+                        await context.Response.Body.FlushAsync(ct);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        // 心跳，防止空闲连接被中间层断开
+                        await context.Response.WriteAsync(": ping\n\n", ct);
+                        await context.Response.Body.FlushAsync(ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { /* 客户端断开 */ }
+            catch (IOException) { /* 客户端断开 */ }
+            return Results.Empty;
+        })
+        .WithOpenApi()
+        .WithName("StreamSharedClipboard")
+        .WithSummary("SSE 实时推送跨主机共享输入框内容（EventSource 订阅）");
+
         // POST /api/d115/download-url { pickCode }   取文件下载直链，浏览器/下载器直接拉取
         app.MapPost("/api/d115/download-url", async (D115DownloadUrlRequest req) =>
         {
