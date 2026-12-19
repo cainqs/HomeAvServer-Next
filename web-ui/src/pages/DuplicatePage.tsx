@@ -7,6 +7,8 @@ import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { autoRenameDashSuffix } from '../lib/dupRename'
+import { isChineseSubtitleName } from '../lib/chineseSubtitle'
+import { ChinesePill } from '../components/ChinesePill'
 import { ChevronDown, ChevronRight, Images, X } from 'lucide-react'
 import { SubtitleCleanupPanel } from './SubtitleCleanupPanel'
 
@@ -341,11 +343,7 @@ export function DuplicatePage() {
                         </>
                       )}
                     </span>
-                    {f.isChinese && (
-                      <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--warn)]">
-                        中字
-                      </span>
-                    )}
+                    {(f.isChinese || isChineseSubtitleName(f.name)) && <ChinesePill />}
                     <span className="ml-auto shrink-0 text-xs text-[var(--text-muted)]">
                       {f.folder} · {f.sizeFormatted}
                     </span>

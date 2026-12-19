@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, Clapperboard, FolderOpen, Play, RefreshCw, Square, Subtitles, X } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Button } from '../components/ui/button'
@@ -82,6 +82,8 @@ export function SubtitlePage() {
   const [reordering, setReordering] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [retryingAll, setRetryingAll] = useState(false)
+  const startingRef = useRef(false)
+  const lastStartClickRef = useRef(0)
 
   const loadQueue = useCallback(async (silent = true) => {
     if (!silent) setQueueLoading(true)
@@ -129,6 +131,20 @@ export function SubtitlePage() {
       setError('请先在目录里选择一部视频文件')
       return
     }
+    // 防抖 + 请求进行中锁：快速双击/连点只提交一次
+    const now = Date.now()
+    if (startingRef.current || now - lastStartClickRef.current < 500) return
+    lastStartClickRef.current = now
+    const selName = (selPath.split(/[\\/]/).pop() || '').toLowerCase()
+    const busyNames = new Set<string>()
+    if (queue.running?.path) busyNames.add((queue.running.path.split(/[\\/]/).pop() || '').toLowerCase())
+    for (const q of queue.queued) if (q.path) busyNames.add((q.path.split(/[\\/]/).pop() || '').toLowerCase())
+    if (selName && busyNames.has(selName)) {
+      setError('')
+      setNotice('该文件已在字幕任务中（正在执行或排队），请勿重复添加')
+      return
+    }
+    startingRef.current = true
     setStarting(true)
     setError('')
     setNotice('')
@@ -147,6 +163,7 @@ export function SubtitlePage() {
     } catch (e) {
       setError((e as Error).message)
     } finally {
+      startingRef.current = false
       setStarting(false)
     }
   }

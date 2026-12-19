@@ -11,6 +11,8 @@ import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
 import { copyText } from '../lib/clipboard'
 import { generateSubtitle } from '../lib/subtitle'
+import { isChineseSubtitleName } from '../lib/chineseSubtitle'
+import { ChinesePill } from '../components/ChinesePill'
 
 interface RecentFile {
   fullName: string
@@ -250,7 +252,7 @@ export function PlayRecentPage() {
                     <span>文件</span>
                     <button
                       type="button"
-                      className="rounded px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      className="rounded px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                       onClick={() => {
                         if (selected.size === files.length) {
                           setSelected(new Set())
@@ -297,7 +299,10 @@ export function PlayRecentPage() {
                     ].join(' ')}
                   >
                     <td className={['max-w-0 px-3 py-1.5', played ? 'font-semibold text-[var(--accent)]' : ''].join(' ')}>
-                      <span className="block truncate" title={f.name}>{f.name}</span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="block truncate" title={f.name}>{f.name}</span>
+                        {isChineseSubtitleName(f.fullName || f.name) && <ChinesePill />}
+                      </div>
                     </td>
                     <td className="max-w-0 truncate px-3 py-1.5 text-[var(--text-muted)]">{f.folder}</td>
                     <td className="px-3 py-1.5 text-right">{f.sizeFormatted}</td>

@@ -13,6 +13,8 @@ import { Input } from '../../components/ui/input'
 import { Spinner } from '../../components/ui/spinner'
 import { Cover } from '../../components/Cover'
 import { cn } from '../../lib/utils'
+import { isChineseSubtitleName } from '../../lib/chineseSubtitle'
+import { ChinesePill } from '../../components/ChinesePill'
 
 interface AvVideo {
   id: number
@@ -511,7 +513,10 @@ function VideoCard({ video, cover, onClick }: { video: AvVideo; cover?: AvCover;
         </span>
       </div>
       <div className="p-2">
-        <p className="truncate text-xs font-medium text-[var(--text)]" title={video.name}>{video.name}</p>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <p className="truncate text-xs font-medium text-[var(--text)]" title={video.name}>{video.name}</p>
+          {isChineseSubtitleName(video.filename || video.name) && <ChinesePill />}
+        </div>
         <p className="mt-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>{formatSize(video.size)}</span>
           {code && <span className="text-[var(--accent)]">{code}</span>}

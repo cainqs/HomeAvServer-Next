@@ -10,6 +10,8 @@ import { getMountPrefix, localPlayFailMessage, setMountPrefix, setMountRoot } fr
 import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
 import { copyText } from '../lib/clipboard'
 import { generateSubtitle } from '../lib/subtitle'
+import { isChineseSubtitleName } from '../lib/chineseSubtitle'
+import { ChinesePill } from '../components/ChinesePill'
 
 interface Match {
   code: string
@@ -198,7 +200,12 @@ export function CodePlayPage() {
                   className="cursor-pointer border-t border-[var(--border)] hover:bg-[var(--bg-hover)]"
                   onDoubleClick={() => void playSingleLocal(m.file)}
                 >
-                  <td className="px-3 py-2 font-semibold text-[var(--accent)]">{m.code}</td>
+                  <td className="px-3 py-2 font-semibold text-[var(--accent)]">
+                    <div className="flex items-center gap-1.5">
+                      <span>{m.code}</span>
+                      {isChineseSubtitleName(m.file) && <ChinesePill />}
+                    </div>
+                  </td>
                   <td className="max-w-0 truncate px-3 py-2 text-[var(--text-muted)]">{m.file}</td>
                   <td className="px-3 py-2 text-right">
                     <div className="flex justify-end gap-1">
