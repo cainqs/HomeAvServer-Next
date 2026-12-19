@@ -35,6 +35,7 @@ public static class LogitechHidSwitcher
     [ThreadStatic] private static int _lastOpenRc;
     [ThreadStatic] private static bool _matchedDevice;
     [ThreadStatic] private static string _lastOpenError;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Path, byte Index)> WindowsReceiverCache = new(StringComparer.OrdinalIgnoreCase);
 
     private interface IHidSession : IDisposable
     {
@@ -113,29 +114,45 @@ public static class LogitechHidSwitcher
                 return r;
             }
             var rc = session.Send(fi, 0x01, new[] { (byte)(channel - 1) });
-            if (rc == 0)
+            if (OperatingSystem.IsWindows())
             {
-                r.Ok = true;
-                r.Error = "";
-                return r;
+                // Windows 接收器切换后设备索引需 1~3 秒才断开；直接在原 session 上轮询 getHostInfo 确认，
+                // 不再重新枚举/探测 DeviceName，避免十几秒延迟
+                Thread.Sleep(120);
+                var left = false;
+                for (var poll = 0; poll < 12; poll++)
+                {
+                    var info = session.Request(fi, 0x00, Array.Empty<byte>(), 0.35);
+                    if (info == null)
+                    {
+                        // 可能设备已离开（无响应）或瞬时超时；再确认一次
+                        var info2 = session.Request(fi, 0x00, Array.Empty<byte>(), 0.35);
+                        if (info2 == null) { left = true; break; }
+                        info = info2;
+                    }
+                    if (info.Length > 5 && info[5] == channel - 1) { left = true; break; }
+                    Thread.Sleep(250);
+                }
+                if (left) { r.Ok = true; r.Error = ""; return r; }
+                lastError = rc != 0 ? $"HID++ setCurrentHost 失败 rc=0x{rc:X8}" : $"设备仍在设备{(r.CurrentHost + 1)}，切换未生效";
             }
-            // 设备切换时立刻断开可能导致 SetReport 返回非 0；稍后复查
-            Thread.Sleep(250);
-            var after = Query(model);
-            if (!after.Ok && after.Error.Contains("未找到"))
+            else
             {
-                r.Ok = true;
-                r.Error = "";
-                return r;
+                // macOS 蓝牙设备切换后通常立即从 HID 列表消失
+                Thread.Sleep(rc == 0 ? 150 : 250);
+                Result after = null;
+                for (var poll = 0; poll < 6; poll++)
+                {
+                    after = Query(model);
+                    if (!after.Ok && after.Error.Contains("未找到")) { r.Ok = true; r.Error = ""; return r; }
+                    if (after.Ok && after.CurrentHost == channel - 1) { r.Ok = true; r.Error = ""; return r; }
+                    if (poll < 5) Thread.Sleep(250);
+                }
+                lastError = rc != 0
+                    ? $"HID++ setCurrentHost 失败 rc=0x{rc:X8}"
+                    : (after != null && after.Ok ? $"设备仍在设备{after.CurrentHost + 1}，切换未生效" : $"切换后确认失败：{after?.Error}");
             }
-            if (after.Ok && after.CurrentHost == channel - 1)
-            {
-                r.Ok = true;
-                r.Error = "";
-                return r;
-            }
-            lastError = $"HID++ setCurrentHost 失败 rc=0x{rc:X8}";
-            if (attempt < 3) Thread.Sleep(250);
+            if (attempt < 3) Thread.Sleep(180);
         }
         r.Ok = false;
         r.Error = lastError;
@@ -160,8 +177,7 @@ public static class LogitechHidSwitcher
                     return null;
                 }
                 error = $"未找到已连接的 {product}（HID++ 端点）";
-                if (attempt < 2) Thread.Sleep(180);
-                continue;
+                return null;
             }
             var fi = session.GetChangeHostFeature();
             if (fi != 0)
@@ -214,14 +230,34 @@ public static class LogitechHidSwitcher
                     stream.WriteTimeout = 1500;
                     if (isReceiver)
                     {
+                        var devPath = path ?? "";
+                        // 已缓存接收器路径+设备索引：只验证该索引，快速失败/命中，避免每次扫描 1..6 造成等待
+                        if (WindowsReceiverCache.TryGetValue(productName, out var cached))
+                        {
+                            if (string.Equals(cached.Path, devPath, StringComparison.OrdinalIgnoreCase))
+                            {
+                                var probe = new WindowsSession(stream, product, maxOut, maxIn, cached.Index);
+                                var cachedName = ReadWindowsDeviceName(probe, 0.35);
+                                if (!string.IsNullOrEmpty(cachedName) && cachedName.Contains(productName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _matchedDevice = true;
+                                    return probe;
+                                }
+                                stream.Dispose();
+                                return null;
+                            }
+                            // 接收器路径变化（重新插拔）时丢弃旧缓存后继续扫描
+                            WindowsReceiverCache.TryRemove(productName, out _);
+                        }
                         // 通过 Unifying/Bolt 接收器：设备索引 1..6；逐个用 DeviceName 特性(0x0005)识别型号
                         for (byte idx = 1; idx <= 6; idx++)
                         {
                             var probe = new WindowsSession(stream, product, maxOut, maxIn, idx);
-                            var name = ReadWindowsDeviceName(probe);
+                            var name = ReadWindowsDeviceName(probe, 0.35);
                             if (!string.IsNullOrEmpty(name) && name.Contains(productName, StringComparison.OrdinalIgnoreCase))
                             {
                                 _matchedDevice = true;
+                                WindowsReceiverCache[productName] = (devPath, idx);
                                 return probe;
                             }
                         }
@@ -243,21 +279,21 @@ public static class LogitechHidSwitcher
     }
 
     /// <summary>HID++ 2.0 DeviceName (0x0005)：返回设备型号名；接收器通道未配对时返回空。</summary>
-    private static string ReadWindowsDeviceName(WindowsSession probe)
+    private static string ReadWindowsDeviceName(WindowsSession probe, double timeoutSeconds = 0.8)
     {
         try
         {
-            var root = probe.Request(0x00, 0x00, new byte[] { 0x00, 0x05 }, 0.8);
+            var root = probe.Request(0x00, 0x00, new byte[] { 0x00, 0x05 }, timeoutSeconds);
             if (root == null || root.Length <= 4 || root[4] == 0) return "";
             var fi = root[4];
-            var lenReply = probe.Request(fi, 0x00, Array.Empty<byte>(), 0.8);
+            var lenReply = probe.Request(fi, 0x00, Array.Empty<byte>(), timeoutSeconds);
             if (lenReply == null || lenReply.Length <= 4) return "";
             int len = Math.Min((int)lenReply[4], 64);
             var bytes = new List<byte>();
             int offset = 0;
             while (offset < len)
             {
-                var frag = probe.Request(fi, 0x01, new[] { (byte)offset }, 0.8);
+                var frag = probe.Request(fi, 0x01, new[] { (byte)offset }, timeoutSeconds);
                 if (frag == null || frag.Length <= 4) break;
                 int take = Math.Min(len - offset, Math.Min(16, frag.Length - 4));
                 for (var i = 0; i < take; i++) bytes.Add(frag[4 + i]);

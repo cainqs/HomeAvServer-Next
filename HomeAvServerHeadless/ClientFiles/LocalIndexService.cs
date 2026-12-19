@@ -35,6 +35,40 @@ public sealed class LocalIndexService
     private DateTime _cacheAt = DateTime.MinValue;
     private string _cacheKey = "";
 
+    public void RemoveFile(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return;
+        lock (_lock)
+        {
+            _cache.RemoveAll(e => string.Equals(e.FullPath, fullPath, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public void AddOrUpdateFile(string fullPath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath)) return;
+            if (!VideoExts.Contains(Path.GetExtension(fullPath))) return;
+            var roots = Roots();
+            if (roots.Count == 0 || !roots.Any(r => IsUnderRoot(fullPath, r))) return;
+            var fi = new FileInfo(fullPath);
+            lock (_lock)
+            {
+                if (_cacheKey.Length == 0) return; // 尚未加载缓存，不构造半成品
+                _cache.RemoveAll(e => string.Equals(e.FullPath, fullPath, StringComparison.OrdinalIgnoreCase));
+                _cache.Add(new Entry
+                {
+                    Name = fi.Name,
+                    Dir = fi.DirectoryName ?? "",
+                    FullPath = fullPath,
+                    Size = fi.Length
+                });
+            }
+        }
+        catch { /* ignore */ }
+    }
+
     public void Invalidate()
     {
         lock (_lock)

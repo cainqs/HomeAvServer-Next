@@ -68,9 +68,9 @@ export function CodePlayPage() {
     setMsg('')
     try {
       const added = await addFavoriteCodes(codes)
-      setMsg(`已把 ${added.length} 个番号加入喜爱：${added.join('、')}`)
+      setMsg(`已把 ${added.length} 个番号加入收藏：${added.join('、')}`)
     } catch (e) {
-      setError(`添加喜爱失败：${(e as Error).message}`)
+      setError(`添加收藏失败：${(e as Error).message}`)
     }
   }
 
@@ -165,9 +165,9 @@ export function CodePlayPage() {
               variant="outline"
               onClick={() => void onFavoriteAll()}
               disabled={!input.trim()}
-              title="把输入框里的所有番号都加入「喜爱」（统一小写带连字符保存，如 vdd-100）"
+              title="把输入框里的所有番号都加入「收藏」（统一小写带连字符保存，如 vdd-100）"
             >
-              <Heart size={15} /> 全部添加喜爱
+              <Heart size={15} /> 全部添加收藏
             </Button>
           </div>
         </CardContent>

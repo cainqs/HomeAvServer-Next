@@ -57,6 +57,17 @@ function compareByCode(a: PlayTabFile, b: PlayTabFile): number {
   return a.filePath.localeCompare(b.filePath, undefined, { numeric: true, sensitivity: 'base' })
 }
 
+// 翻页后自动回到页面最上方（管理台滚动容器为 main；兼容窗口滚动）
+function scrollPlayPageToTop() {
+  requestAnimationFrame(() => {
+    try {
+      const main = document.querySelector('main')
+      if (main) main.scrollTo({ top: 0, behavior: 'auto' })
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    } catch { /* ignore */ }
+  })
+}
+
 // 磁盘未挂载自愈：列表为空且检测到离线盘时，每 45s 自动重拉一次
 const AUTO_RETRY_MS = 45000
 
@@ -85,12 +96,14 @@ export function PlayPage() {
   const [randomOrder, setRandomOrder] = useState<string[] | null>(null)
   // 当前页（1 起）。每次视图数据（加载/筛选/随机）变化会重置回第 1 页
   const [page, setPage] = useState(1)
-  // 只看喜爱（页面内临时勾选，不持久化）：展示与随机都只在喜爱范围内
+  // 只看收藏（页面内临时勾选，不持久化）：展示与随机都只在喜爱范围内
   const [favoriteOnly, setFavoriteOnly] = useState(false)
   // 仅中文：只看带中文字幕的版本（-C / [中文字幕]）；翻页/随机均只在中文范围内
   const [chineseOnly, setChineseOnly] = useState(false)
   // 猜我喜欢（实验性）：根据收藏偏好加权随机挑选 25 个，每次点击换一批
   const [guessOrder, setGuessOrder] = useState<string[] | null>(null)
+  // 猜我喜欢历史（最多保存最近 3 批，用于 PageUp 返回上一批；PageDown/再换一批不记录前进历史）
+  const [guessHistory, setGuessHistory] = useState<string[][]>([])
   const { favorites } = useFavorites()
   const filesRef = useRef<PlayTabFile[]>([])
   useEffect(() => {
@@ -158,6 +171,38 @@ export function PlayPage() {
       retryTimerRef.current = null
     }
   }, [loadStatus, loadData, loading])
+
+  // 进入播放页时仅尝试读取已有缓存：有数据直接显示；无缓存时保持空列表，等用户点击「加载卡片库」
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await post<
+          | {
+              files?: PlayTabFile[]
+              actors?: string[]
+              directors?: string[]
+              publishers?: string[]
+              mountRoot?: string | null
+              fromCache?: boolean
+              cacheMiss?: boolean
+            }
+          | { opId: string; status: string }
+        >('/api/playtab/load', { forceRefresh: false, cacheOnly: true })
+        if (cancelled || !('files' in res)) return
+        const list = res.files ?? []
+        if (list.length === 0) return // 无缓存：等待用户点击加载
+        filesRef.current = list
+        setFiles(list)
+        setActors(res.actors ?? [])
+        setDirectors(res.directors ?? [])
+        setPublishers(res.publishers ?? [])
+        setMountRoot(res.mountRoot)
+        setMsg(`已加载 ${list.length} 个文件（缓存）`)
+      } catch { /* 忽略：交给用户手动加载 */ }
+    })()
+    return () => { cancelled = true }
+  }, [])
 
   async function onLoad(afterLoad?: () => void, force?: boolean) {
     loadingRef.current = true
@@ -289,6 +334,20 @@ export function PlayPage() {
   const currentPage = Math.max(1, Math.min(page, totalPages))
   const paged = display.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
+  function goToPage(next: number) {
+    setPage(next)
+    scrollPlayPageToTop()
+  }
+
+  // 页码实际变化（按钮/快捷键/筛选重置等）后滚回页面顶部
+  const prevPageRef = useRef(currentPage)
+  useEffect(() => {
+    if (prevPageRef.current !== currentPage) {
+      prevPageRef.current = currentPage
+      scrollPlayPageToTop()
+    }
+  }, [currentPage])
+
   function toggle(filePath: string) {
     setSelected((prev) => {
       const next = new Set(prev)
@@ -342,7 +401,7 @@ export function PlayPage() {
 
   // 随机：打乱全部文件顺序（不截断），单页展示 25 个，可继续翻页查看其余随机结果；
   // 再次点击随机会重新打乱全部并回到第 1 页；翻页不重新打乱。
-  // 勾选「只看喜爱」时只在喜爱范围内打乱。
+  // 勾选「只看收藏」时只在喜爱范围内打乱。
   function doRandomShuffle() {
     if (files.length === 0) {
       setMsg('文件库为空')
@@ -351,18 +410,18 @@ export function PlayPage() {
     let pool = favoriteOnly ? files.filter((f) => favorites.has(normalizeFavoriteCode(f.code))) : files
     if (chineseOnly) pool = pool.filter((f) => isChineseFile(f.filePath))
     if (pool.length === 0) {
-      setMsg(chineseOnly ? '仅中文范围内没有文件' : favoriteOnly ? '喜爱范围内没有文件' : '文件库为空')
+      setMsg(chineseOnly ? '仅中文范围内没有文件' : favoriteOnly ? '收藏范围内没有文件' : '文件库为空')
       return
     }
     const shuffled = shuffleAll(pool)
     setRandomOrder(shuffled.map((f) => f.filePath))
-    setGuessOrder(null)
+    setGuessOrder(null); setGuessHistory([])
     setQuery('')
     setFilterActor('')
     setFilterDirector('')
     setFilterPublisher('')
     setFilterCode('')
-    const scope = [favoriteOnly ? '喜爱' : '', chineseOnly ? '中文' : ''].filter(Boolean).join('+')
+    const scope = [favoriteOnly ? '收藏' : '', chineseOnly ? '中文' : ''].filter(Boolean).join('+')
     setMsg(`已打乱${scope ? scope + '范围内' : ''}全部 ${shuffled.length} 个文件（每页 25 个，可翻页浏览）`)
   }
 
@@ -376,7 +435,7 @@ export function PlayPage() {
     doRandomShuffle()
   }
 
-  // 猜我喜欢（实验性）：根据「喜爱」番号的演员/导演/发行商/类型/系列前缀偏好，加权随机抽取 25 个（排除已喜爱）
+  // 猜我喜欢（实验性）：根据「收藏」番号的演员/导演/发行商/类型/系列前缀偏好，加权随机抽取 25 个（排除已收藏）
   function doGuessLikes() {
     const poolAll = filesRef.current.length > 0 ? filesRef.current : files
     if (poolAll.length === 0) {
@@ -387,7 +446,7 @@ export function PlayPage() {
     const pickPool = chineseOnly ? poolAll.filter((f) => isChineseFile(f.filePath)) : poolAll
     const candidates = pickPool.filter((f) => !favorites.has(normalizeFavoriteCode(f.code)))
     if (candidates.length === 0) {
-      setMsg(chineseOnly ? '仅中文范围内没有可推荐的非喜爱文件' : '文件库里没有可推荐的非喜爱文件')
+      setMsg(chineseOnly ? '仅中文范围内没有可推荐的非收藏文件' : '文件库里没有可推荐的非收藏文件')
       return
     }
 
@@ -447,6 +506,9 @@ export function PlayPage() {
       .slice(0, target)
       .map((d) => d.f)
 
+    if (guessOrder && guessOrder.length > 0) {
+      setGuessHistory((h) => [...h, guessOrder].slice(-3))
+    }
     setGuessOrder(picked.map((f) => f.filePath))
     setRandomOrder(null)
     setFavoriteOnly(false)
@@ -455,8 +517,9 @@ export function PlayPage() {
     setFilterDirector('')
     setFilterPublisher('')
     setFilterCode('')
-    const basis = favored.length > 0 ? `根据 ${favored.length} 个喜爱番号的偏好` : '暂无喜爱数据，先随机推荐'
+    const basis = favored.length > 0 ? `根据 ${favored.length} 个收藏番号的偏好` : '暂无收藏数据，先随机推荐'
     setMsg(`猜我喜欢（实验性）：${basis}，为你挑选 ${picked.length} 个${chineseOnly ? '（仅中文）' : ''}，再次点击可换一批`)
+    scrollPlayPageToTop()
   }
 
   async function onGuessLikes() {
@@ -478,7 +541,7 @@ export function PlayPage() {
     setFavoriteOnly(false)
     setChineseOnly(false)
     setRandomOrder(null)
-    setGuessOrder(null)
+    setGuessOrder(null); setGuessHistory([])
     setMsg('已清除全部筛选，正在刷新…')
     void onLoad()
   }
@@ -492,7 +555,7 @@ export function PlayPage() {
     if (!val) return
     setQuery('')
     setRandomOrder(null)
-    setGuessOrder(null)
+    setGuessOrder(null); setGuessHistory([])
     setFilterActor('')
     setFilterDirector('')
     setFilterPublisher('')
@@ -541,8 +604,26 @@ export function PlayPage() {
   useHotkeys(
     {
       ' ': () => onPlay(),
-      PageUp: () => { if (currentPage > 1) setPage(currentPage - 1) },
-      PageDown: () => { if (currentPage < totalPages) setPage(currentPage + 1) },
+      PageUp: () => {
+        if (guessOrder) {
+          if (guessHistory.length === 0) return
+          const prev = guessHistory[guessHistory.length - 1]
+          setGuessOrder(prev)
+          setGuessHistory(guessHistory.slice(0, -1))
+          scrollPlayPageToTop()
+          setMsg(`猜我喜欢：已返回上一批（还可返回 ${guessHistory.length - 1} 批）`)
+          return
+        }
+        if (currentPage > 1) goToPage(currentPage - 1)
+      },
+      PageDown: () => {
+        // 猜我喜欢模式下 PageDown = 换一批 25 个
+        if (guessOrder) {
+          void onGuessLikes()
+          return
+        }
+        if (currentPage < totalPages) goToPage(currentPage + 1)
+      },
     },
     files.length > 0,
   )
@@ -569,7 +650,7 @@ export function PlayPage() {
           </label>
           <label
             className="flex items-center gap-1.5 text-sm text-[var(--text-muted)]"
-            title="只看「喜爱」番号；展示、分页和随机打乱都只在喜爱范围内"
+            title="只看收藏番号；展示、分页和随机打乱都只在收藏范围内"
           >
             <input
               type="checkbox"
@@ -581,7 +662,7 @@ export function PlayPage() {
               className="accent-[var(--accent)]"
             />
             <Heart size={14} className={favoriteOnly ? 'fill-current text-red-500' : ''} />
-            只看喜爱
+            只看收藏
           </label>
           <label
             className="flex items-center gap-1.5 text-sm text-[var(--text-muted)]"
@@ -593,7 +674,7 @@ export function PlayPage() {
               onChange={(e) => {
                 setChineseOnly(e.target.checked)
                 setRandomOrder(null)
-                setGuessOrder(null)
+                setGuessOrder(null); setGuessHistory([])
               }}
               className="accent-[var(--accent)]"
             />
@@ -618,7 +699,7 @@ export function PlayPage() {
             variant="outline"
             onClick={() => void onGuessLikes()}
             disabled={loading}
-            title="实验性：根据你收藏的喜爱番号（演员/导演/发行商/类型/系列）加权随机推荐 25 个，每次点击换一批"
+            title="实验性：根据你收藏的番号（演员/导演/发行商/类型/系列）加权随机推荐 25 个，每次点击换一批"
           >
             <Sparkles size={15} /> 猜我喜欢
             <span className="ml-1 rounded bg-[var(--accent)]/15 px-1 py-0.5 text-[10px] text-[var(--accent)]">实验</span>
@@ -626,7 +707,7 @@ export function PlayPage() {
           {(randomOrder || guessOrder) && (
             <Button
               variant="ghost"
-              onClick={() => { setRandomOrder(null); setGuessOrder(null) }}
+              onClick={() => { setRandomOrder(null); setGuessOrder(null); setGuessHistory([]) }}
               title="返回查看全部文件"
             >
               <List size={15} /> 查看全部
@@ -696,7 +777,7 @@ export function PlayPage() {
       {display.length > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-[var(--text-muted)]">
-            {guessOrder ? `猜我喜欢 ${display.length} 个：` : randomOrder ? `随机打乱 ${display.length} 个：` : `共 ${display.length} 个`}
+            {guessOrder ? `猜我喜欢 ${display.length} 个${guessHistory.length > 0 ? `（可返回 ${guessHistory.length} 批）` : ''}：` : randomOrder ? `随机打乱 ${display.length} 个：` : `共 ${display.length} 个`}
             （已选 {selected.size} 个）
           </p>
           <div className="flex items-center gap-2">
@@ -704,7 +785,7 @@ export function PlayPage() {
               variant="outline"
               size="sm"
               disabled={currentPage <= 1}
-              onClick={() => setPage(currentPage - 1)}
+              onClick={() => goToPage(currentPage - 1)}
             >
               <ChevronLeft size={15} /> 上一页
             </Button>
@@ -715,7 +796,7 @@ export function PlayPage() {
               variant="outline"
               size="sm"
               disabled={currentPage >= totalPages}
-              onClick={() => setPage(currentPage + 1)}
+              onClick={() => goToPage(currentPage + 1)}
             >
               下一页 <ChevronRight size={15} />
             </Button>
@@ -737,7 +818,7 @@ export function PlayPage() {
             <div className="relative">
               <Cover url={f.cover} localFile={f.filePath} promptText="需要补封面" className="aspect-video w-full object-top" />
               <div className="absolute left-2 top-2">
-                <FavoriteButton code={f.code} overlay />
+                <FavoriteButton code={f.code} overlay batchCodes={selected.size > 1 && selected.has(f.filePath) ? files.filter((x) => selected.has(x.filePath) && x.code).map((x) => x.code) : undefined} />
               </div>
               {selected.has(f.filePath) && (
                 <div className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-white">

@@ -68,6 +68,14 @@ export function toWindowsPath(localPath: string, root: string | null = cachedMou
   return localPath
 }
 
+/** 把服务器挂载路径（.../mnt/G/Keep/a.mkv）反解成 Windows 盘符路径（G:\Keep\a.mkv）；非该形式原样返回。 */
+export function serverPathToWindowsPath(serverPath: string): string {
+  if (!serverPath) return serverPath
+  const m = serverPath.match(/^(?:.*\/)?mnt\/([A-Za-z])\/(.*)$/)
+  if (!m) return serverPath
+  return `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, '\\')}`
+}
+
 /**
  * 把 Windows 路径 (O:\Keep\file.mkv) 转成 Mac/Linux 上能访问的本地路径。
  * 挂载约定：Windows 上的每个盘符作为一个 mount point，例如 O: → /Users/me/mnt/O

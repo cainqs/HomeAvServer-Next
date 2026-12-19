@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ArrowDown, ArrowUp, Clapperboard, FolderOpen, RefreshCw, Square, Subtitles, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, Clapperboard, FolderOpen, Play, RefreshCw, Square, Subtitles, X } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { FolderPicker } from '../components/FolderPicker'
 import { OperationProgress } from '../components/OperationProgress'
 import { Spinner } from '../components/ui/spinner'
+import { playSingleLocal } from '../components/player/playPlaylist'
+import { detectOs, serverPathToWindowsPath } from '../components/player/playLocal'
 
 interface VideoItem {
   name: string
@@ -183,6 +185,14 @@ export function SubtitlePage() {
     } finally {
       setReordering(false)
     }
+  }
+
+  async function onPlayCompleted(h: HistoryTask) {
+    if (!h.path) return
+    const outPath = h.path.replace(/\.[^./\\]+$/, '') + '-C.mkv'
+    const target = detectOs() === 'win' ? serverPathToWindowsPath(outPath) : outPath
+    const ok = await playSingleLocal(target)
+    if (!ok) setNotice('无法打开本地播放器（请确认已安装并配置播放器）')
   }
 
   async function onRetryHistory(h: HistoryTask) {
@@ -404,6 +414,15 @@ export function SubtitlePage() {
                       </span>
                       <span className="min-w-0 flex-1 truncate text-sm" title={h.path}>{h.name}</span>
                       <span className="shrink-0 text-[11px] text-[var(--text-muted)]">{finished}</span>
+                      {ok && (
+                        <Button
+                          size="sm"
+                          onClick={() => void onPlayCompleted(h)}
+                          title="本地播放生成的 -C 字幕视频"
+                        >
+                          <Play size={13} /> 播放
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"

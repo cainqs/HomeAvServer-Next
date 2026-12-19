@@ -42,6 +42,9 @@ public static class JavLibraryServices
         catch { return null; }
     }
 
+    /// <summary>从根 ServiceProvider 懒解析服务（供缓存刷新等静态辅助类使用）。</summary>
+    public static T? GetService<T>() where T : class => SafeGet<T>();
+
     public static RedisCacheService? Redis
     {
         get { if (_redis == null) _redis = SafeGet<RedisCacheService>(); return _redis; }
