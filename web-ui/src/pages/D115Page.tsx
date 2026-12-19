@@ -18,9 +18,7 @@ interface CloudLocalEntry {
 interface CloudLocalTask {
   key: string
   name: string
-  status: string
-  statusText: string
-  percent: number
+  isDir: boolean
   size: number
   sizeText: string
   timeText: string
@@ -35,7 +33,7 @@ interface CloudLocalRes {
   warning?: string
   scannedAt?: number
   localDirs?: string[]
-  totalTasks?: number
+  totalItems?: number
   localMatched?: number
   localEntryCount?: number
   items?: CloudLocalTask[]
@@ -356,7 +354,7 @@ export function D115Page() {
     const entries = [...entryMap.values()]
     const preview = entries.slice(0, 8).map((e) => `${e.isDir ? '📁 文件夹' : '📄 文件'}  ${e.name}`).join('\n') + (entries.length > 8 ? `\n……共 ${entries.length} 项` : '')
     const ok1 = await confirmDialog(
-      `已选 ${tasks.length} 个云下载任务，将在本地删除 ${entries.length} 个文件/文件夹：\n\n${preview}`,
+      `已选 ${tasks.length} 个云下载条目，将在本地删除 ${entries.length} 个文件/文件夹：\n\n${preview}`,
       { title: '删除本地云下载文件（第 1 次确认）', confirmText: '继续', cancelText: '取消', danger: true },
     )
     if (!ok1) return
@@ -549,18 +547,18 @@ export function D115Page() {
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-[var(--text-muted)]">
-            对照 115 云下载（离线任务）与本地 115 下载目录顶层的文件 / 文件夹，在每个云下载任务名称后面标注「本地已有 / 本地无」；勾选本地已有的任务可删除本地文件/文件夹（避免下次重复下载；删除需两次确认）。状态由服务端统一计算，server 与 client 看到的一致。
+            列出 115 客户端「云下载」文件夹中展示的顶层条目（文件或文件夹），对照本地 115 下载目录（Download/115）顶层的文件 / 文件夹，在每个条目名称后面标注「本地已有 / 本地无」；勾选本地已有的条目可删除本地文件/文件夹（避免下次重复下载；删除需两次确认）。状态由服务端统一计算，server 与 client 看到的一致。
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
             <span>
               本地云下载目录：
               {cloudData?.localDirs?.length ? <code className="break-all">{cloudData.localDirs.join('、')}</code> : <span className="text-[var(--danger)]">未找到（各驱动器 Download/115）</span>}
             </span>
-            <span>115 云下载任务 <b className="text-[var(--text)]">{cloudData?.totalTasks ?? '—'}</b></span>
+            <span>115 云下载文件夹条目 <b className="text-[var(--text)]">{cloudData?.totalItems ?? '—'}</b></span>
             <span>本地已有 <b className="text-[var(--success)]">{cloudData?.localMatched ?? '—'}</b></span>
             <span>本地顶层条目 <b className="text-[var(--text)]">{cloudData?.localEntryCount ?? '—'}</b></span>
             <Button variant="outline" size="sm" onClick={() => void loadCloudLocal(true)} disabled={cloudLoading}>
-              {cloudLoading ? '刷新中…' : '刷新（重取 115 列表）'}
+              {cloudLoading ? '刷新中…' : '刷新（重取 115 云下载文件夹）'}
             </Button>
           </div>
           {cloudData?.warning && <p className="text-xs text-[var(--warn)]">{cloudData.warning}</p>}
@@ -569,7 +567,7 @@ export function D115Page() {
           <div className="flex flex-wrap items-center gap-2">
             <Input
               className="h-8 w-56"
-              placeholder="搜索任务名 / 番号 / 本地文件名"
+              placeholder="搜索条目名 / 番号 / 本地文件名"
               value={cloudQuery}
               onChange={(e) => setCloudQuery(e.target.value)}
             />
@@ -596,17 +594,16 @@ export function D115Page() {
             </Button>
           </div>
           {cloudLoading && !cloudData ? (
-            <p className="text-xs text-[var(--text-muted)]">加载中（首次会分页拉取全部 115 云下载任务）…</p>
+            <p className="text-xs text-[var(--text-muted)]">加载中（首次会读取 115 云下载文件夹列表）…</p>
           ) : cloudPageItems.length === 0 ? (
-            <p className="py-6 text-center text-xs text-[var(--text-muted)]">没有符合条件的任务</p>
+            <p className="py-6 text-center text-xs text-[var(--text-muted)]">没有符合条件的条目</p>
           ) : (
             <div className="scroll-thin max-h-[560px] overflow-auto rounded-lg border border-[var(--border)]">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-[var(--bg-card)] text-[var(--text-muted)]">
                   <tr className="border-b border-[var(--border)]">
                     <th className="w-8 px-2 py-2"></th>
-                    <th className="px-2 py-2">115 云下载任务（本地存在状态）</th>
-                    <th className="px-2 py-2">115 状态</th>
+                    <th className="px-2 py-2">115 云下载文件夹条目（本地存在状态）</th>
                     <th className="px-2 py-2">大小</th>
                     <th className="px-2 py-2">添加时间</th>
                     <th className="px-2 py-2">本地匹配条目（顶层文件/文件夹）</th>
@@ -627,17 +624,13 @@ export function D115Page() {
                           />
                         </td>
                         <td className="max-w-[24rem] px-2 py-1.5 align-top">
+                          <span className="mr-1" title={t.isDir ? '文件夹' : '文件'}>{t.isDir ? '📁' : '📄'}</span>
                           <span className="break-all text-[var(--text)]" title={t.name}>{t.name}</span>{' '}
                           {t.localExists ? (
                             <span className="ml-1 inline-flex items-center rounded-full border border-[color-mix(in_srgb,var(--success)_25%,transparent)] bg-[color-mix(in_srgb,var(--success)_15%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--success)]">本地已有</span>
                           ) : (
                             <span className="ml-1 inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">本地无</span>
                           )}
-                        </td>
-                        <td className="whitespace-nowrap px-2 py-1.5 align-top">
-                          <span className={t.status === 'finished' ? 'text-[var(--success)]' : t.status === 'failed' ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'}>
-                            {t.statusText || t.status || '—'}
-                          </span>
                         </td>
                         <td className="whitespace-nowrap px-2 py-1.5 align-top text-[var(--text-muted)]">{t.sizeText || '—'}</td>
                         <td className="whitespace-nowrap px-2 py-1.5 align-top text-[var(--text-muted)]">{t.timeText || '—'}</td>

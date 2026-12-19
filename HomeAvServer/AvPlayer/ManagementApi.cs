@@ -640,7 +640,7 @@ public class ManagementApi
         .WithOpenApi()
         .WithName("GetD115CloudLocalStatus")
         .WithSummary("115 云下载任务本地存在状态（服务端统一计算，server/client 共用）")
-        .WithDescription("拉取 115 云下载（离线任务）完整列表（缓存 5 分钟，refresh=true 强制刷新），与本地 115 下载目录（各驱动器 Download/115，可用环境变量 HOMEAV_D115_CLOUD_DIRS 追加）顶层条目（文件或文件夹）按名称/番号匹配，返回每个任务是否本地已有及匹配到的本地条目。");
+        .WithDescription("读取 115 网盘根目录「云下载」文件夹顶层条目（即 115 客户端云下载展示内容，缓存 5 分钟，refresh=true 强制刷新），与本地 115 下载目录（各驱动器 Download/115，可用环境变量 HOMEAV_D115_CLOUD_DIRS 追加）顶层条目（文件或文件夹）按名称/番号匹配，返回每个任务是否本地已有及匹配到的本地条目。");
 
         // POST /api/d115/cloud-local/delete { keys: [...], dryRun? }   删除本地已存在的对应云下载条目（需前端两次确认）
         app.MapPost("/api/d115/cloud-local/delete", async (HttpContext context, CancellationToken ct) =>
@@ -656,7 +656,7 @@ public class ManagementApi
         .WithOpenApi()
         .WithName("DeleteD115CloudLocal")
         .WithSummary("删除选中的本地已有云下载文件/文件夹（仅限本地云下载目录顶层匹配条目）")
-        .WithDescription("按任务 key 在服务端重新匹配本地条目并删除：文件同时删除同名 .115chrome_* 附属文件，文件夹递归删除；仅允许删除本地云下载目录（Download/115）顶层条目。dryRun=true 时只返回将删除的路径。");
+        .WithDescription("按条目 key 在服务端重新匹配本地条目并删除：文件同时删除同名 .115chrome_* 附属文件，文件夹递归删除；仅允许删除本地云下载目录（Download/115）顶层条目。dryRun=true 时只返回将删除的路径。");
 
         // ── 扩展诊断信息（角标扫描等，仅保存最近一条，TTL 1 天）──
         app.MapPost("/api/d115/diag", async (HttpContext context) =>

@@ -688,6 +688,109 @@ public class D115Service
         }
     }
 
+    public sealed class D115CloudFolderItem
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public bool IsDir { get; set; }
+        public long Size { get; set; }
+        public long Time { get; set; }
+    }
+
+    /// <summary>
+    /// 读取 115 网盘根目录「云下载」文件夹的顶层内容（文件或文件夹）——即 115 客户端「云下载」中展示的条目。
+    /// 与 clouddownload task_lists 历史任务列表不同：只包含当前仍在「云下载」文件夹里的条目。
+    /// </summary>
+    public async Task<List<D115CloudFolderItem>> ListCloudDownloadFolderAsync(CancellationToken ct = default)
+    {
+        var (cookie, ua) = await GetSessionAsync(ct);
+
+        async Task<(JArray Data, long Count)> FetchPageAsync(string cid, int offset, int limit)
+        {
+            var url = $"https://webapi.115.com/files?aid=1&cid={WebUtility.UrlEncode(cid)}&o=user_ptime&asc=0&offset={offset}&show_dir=1&limit={limit}&format=json&fc_mix=0";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Cookie", cookie);
+            req.Headers.TryAddWithoutValidation("User-Agent", ua);
+            req.Headers.TryAddWithoutValidation("Referer", "https://115.com/");
+            using var resp = await _scanHttp.SendAsync(req, ct);
+            if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+                throw new InvalidOperationException($"115 登录被拒绝（HTTP {(int)resp.StatusCode}）");
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(json)) throw new InvalidOperationException("115 目录接口返回空响应");
+            var root = JObject.Parse(json);
+            if (!IsStateOk(root))
+            {
+                var msg = root["error"]?.ToString();
+                if (string.IsNullOrEmpty(msg)) msg = root["msg"]?.ToString();
+                if (string.IsNullOrEmpty(msg)) msg = root["errmsg"]?.ToString();
+                if (string.IsNullOrEmpty(msg)) msg = "115 登录失效或接口错误";
+                throw new InvalidOperationException(msg);
+            }
+            return (root["data"] as JArray ?? new JArray(), ReadLong(root["count"]));
+        }
+
+        // 1) 根目录找「云下载」文件夹
+        string? folderId = null;
+        var offset = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (data, count) = await FetchPageAsync("0", offset, 200);
+            if (data.Count == 0) break;
+            foreach (var item in data)
+            {
+                var name = (item["n"]?.ToString() ?? "").Trim();
+                if (ReadLong(item["m"]) == 1 && string.Equals(name, "云下载", StringComparison.Ordinal))
+                {
+                    folderId = item["cid"]?.ToString() ?? item["c"]?.ToString();
+                    break;
+                }
+            }
+            if (!string.IsNullOrEmpty(folderId)) break;
+            offset += data.Count;
+            if (count > 0 && offset >= count) break;
+        }
+        if (string.IsNullOrEmpty(folderId)) throw new InvalidOperationException("115 根目录未找到「云下载」文件夹");
+
+        // 2) 列出云下载文件夹顶层内容（文件或文件夹）
+        var result = new List<D115CloudFolderItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        offset = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (data, count) = await FetchPageAsync(folderId, offset, 500);
+            if (data.Count == 0) break;
+            foreach (var item in data)
+            {
+                var name = (item["n"]?.ToString() ?? "").Trim();
+                if (name.Length == 0) continue;
+                var isDir = ReadLong(item["m"]) == 1;
+                var id = item["fid"]?.ToString();
+                if (string.IsNullOrEmpty(id)) id = item["c"]?.ToString();
+                if (string.IsNullOrEmpty(id)) id = item["cid"]?.ToString();
+                if (string.IsNullOrEmpty(id)) id = item["pc"]?.ToString();
+                if (string.IsNullOrEmpty(id)) id = "name:" + name;
+                if (!seen.Add(id)) continue;
+                var time = ReadLong(item["te"]);
+                if (time <= 0) time = ReadLong(item["tp"]);
+                if (time <= 0) time = ReadLong(item["t"]);
+                result.Add(new D115CloudFolderItem
+                {
+                    Id = id,
+                    Name = name,
+                    IsDir = isDir,
+                    Size = isDir ? 0 : ReadLong(item["s"]),
+                    Time = time
+                });
+            }
+            offset += data.Count;
+            if (count > 0 && offset >= count) break;
+            if (data.Count < 500) break;
+        }
+        return result;
+    }
+
     public sealed class D115CloudTask
     {
         public string Key { get; set; } = "";
