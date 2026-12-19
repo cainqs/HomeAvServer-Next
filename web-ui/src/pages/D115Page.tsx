@@ -4,6 +4,42 @@ import { getDesktopNative } from '../lib/desktop'
 import { copyText } from '../lib/clipboard'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
+import { Input } from '../components/ui/input'
+import { confirmDialog } from '../lib/confirm'
+import { cn } from '../lib/utils'
+
+interface CloudLocalEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+}
+
+interface CloudLocalTask {
+  key: string
+  name: string
+  status: string
+  statusText: string
+  percent: number
+  size: number
+  sizeText: string
+  timeText: string
+  code: string
+  localExists: boolean
+  localEntries: CloudLocalEntry[]
+}
+
+interface CloudLocalRes {
+  ok: boolean
+  msg?: string
+  warning?: string
+  scannedAt?: number
+  localDirs?: string[]
+  totalTasks?: number
+  localMatched?: number
+  localEntryCount?: number
+  items?: CloudLocalTask[]
+}
 
 interface SessionInfo {
   ok: boolean
@@ -47,6 +83,17 @@ export function D115Page() {
   const [extNotice, setExtNotice] = useState('')
   const [extError, setExtError] = useState('')
   const [preparedPath, setPreparedPath] = useState('')
+
+  // ── 云下载本地状态（115 云下载任务 × 本地 Download/115 顶层条目）──
+  const [cloudData, setCloudData] = useState<CloudLocalRes | null>(null)
+  const [cloudLoading, setCloudLoading] = useState(false)
+  const [cloudError, setCloudError] = useState('')
+  const [cloudNotice, setCloudNotice] = useState('')
+  const [cloudQuery, setCloudQuery] = useState('')
+  const [cloudOnlyLocal, setCloudOnlyLocal] = useState(false)
+  const [cloudPage, setCloudPage] = useState(1)
+  const [cloudSelected, setCloudSelected] = useState<Set<string>>(new Set())
+  const [cloudDeleting, setCloudDeleting] = useState(false)
 
   // ── 跨主机共享输入框（server / client 实时同步，用于复制磁力链接）──
   const [sharedText, setSharedText] = useState('')
@@ -271,15 +318,117 @@ export function D115Page() {
     }
   }
 
+  async function loadCloudLocal(refresh = false) {
+    setCloudLoading(true)
+    setCloudError('')
+    try {
+      const r = await get<CloudLocalRes>(`/api/d115/cloud-local${refresh ? '?refresh=1' : ''}`)
+      if (!r?.ok) throw new Error(r?.msg || '加载云下载状态失败')
+      setCloudData(r)
+      setCloudSelected((prev) => {
+        const valid = new Set((r.items || []).filter((x) => x.localExists).map((x) => x.key))
+        const next = new Set<string>()
+        prev.forEach((k) => { if (valid.has(k)) next.add(k) })
+        return next
+      })
+    } catch (e) {
+      setCloudError((e as Error).message)
+    } finally {
+      setCloudLoading(false)
+    }
+  }
+
+  function toggleCloudSelect(t: CloudLocalTask) {
+    if (!t.localExists) return
+    setCloudSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(t.key)) next.delete(t.key)
+      else next.add(t.key)
+      return next
+    })
+  }
+
+  async function deleteCloudLocal() {
+    const tasks = cloudItems.filter((t) => cloudSelected.has(t.key) && t.localExists)
+    if (tasks.length === 0) return
+    const entryMap = new Map<string, CloudLocalEntry>()
+    for (const t of tasks) for (const e of t.localEntries) entryMap.set(e.path, e)
+    const entries = [...entryMap.values()]
+    const preview = entries.slice(0, 8).map((e) => `${e.isDir ? '📁 文件夹' : '📄 文件'}  ${e.name}`).join('\n') + (entries.length > 8 ? `\n……共 ${entries.length} 项` : '')
+    const ok1 = await confirmDialog(
+      `已选 ${tasks.length} 个云下载任务，将在本地删除 ${entries.length} 个文件/文件夹：\n\n${preview}`,
+      { title: '删除本地云下载文件（第 1 次确认）', confirmText: '继续', cancelText: '取消', danger: true },
+    )
+    if (!ok1) return
+    const ok2 = await confirmDialog(
+      `此操作不可恢复（不进回收站），文件对应的 .115chrome 附属文件也会一并删除。\n\n本地目录：${(cloudData?.localDirs ?? []).join('、') || '—'}\n共 ${entries.length} 项\n\n确定永久删除？`,
+      { title: '最后确认（第 2 次确认）', confirmText: '永久删除', cancelText: '取消', danger: true },
+    )
+    if (!ok2) return
+    setCloudDeleting(true)
+    setCloudError('')
+    setCloudNotice('')
+    try {
+      const r = await post<{ ok: boolean; msg?: string; deleted?: string[]; failed?: { path: string; error: string }[] }>('/api/d115/cloud-local/delete', {
+        keys: tasks.map((t) => t.key),
+      })
+      const deleted = r.deleted?.length ?? 0
+      const failed = r.failed ?? []
+      if (deleted > 0) {
+        setCloudNotice(`已删除本地 ${deleted} 项${failed.length ? `，${failed.length} 项失败：${failed.slice(0, 3).map((f) => `${f.path}（${f.error}）`).join('；')}` : ''}`)
+      } else {
+        setCloudError(r.msg || '删除失败')
+      }
+      setCloudSelected(new Set())
+      await loadCloudLocal(false)
+    } catch (e) {
+      setCloudError(`删除失败：${(e as Error).message}`)
+    } finally {
+      setCloudDeleting(false)
+    }
+  }
+
   useEffect(() => {
     void loadSession()
     void checkStatus()
     void loadExtInfo()
+    void loadCloudLocal(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  useEffect(() => {
+    setCloudPage(1)
+  }, [cloudQuery, cloudOnlyLocal, cloudData])
+
   const sessionValid = !!(session && session.cookie)
   const statusValid = !!(status && status.ok)
+
+  const cloudItems = cloudData?.items ?? []
+  const cloudFiltered = cloudItems.filter((t) => {
+    if (cloudOnlyLocal && !t.localExists) return false
+    const q = cloudQuery.trim().toLowerCase()
+    if (!q) return true
+    if (t.name.toLowerCase().includes(q)) return true
+    if (t.code && t.code.toLowerCase().includes(q)) return true
+    return t.localEntries.some((e) => e.name.toLowerCase().includes(q))
+  })
+  const CLOUD_PAGE_SIZE = 50
+  const cloudPageCount = Math.max(1, Math.ceil(cloudFiltered.length / CLOUD_PAGE_SIZE))
+  const cloudCurPage = Math.min(cloudPage, cloudPageCount)
+  const cloudPageItems = cloudFiltered.slice((cloudCurPage - 1) * CLOUD_PAGE_SIZE, cloudCurPage * CLOUD_PAGE_SIZE)
+  const cloudFilteredSelectable = cloudFiltered.filter((t) => t.localExists)
+  const cloudAllFilteredSelected = cloudFilteredSelectable.length > 0 && cloudFilteredSelectable.every((t) => cloudSelected.has(t.key))
+  function toggleCloudSelectAll() {
+    setCloudSelected((prev) => {
+      const next = new Set(prev)
+      if (cloudAllFilteredSelected) {
+        cloudFilteredSelectable.forEach((t) => next.delete(t.key))
+      } else {
+        cloudFilteredSelectable.forEach((t) => next.add(t.key))
+      }
+      return next
+    })
+  }
 
   return (
     <div className="p-6">
@@ -390,6 +539,133 @@ export function D115Page() {
             </span>
             {sharedHint && <span className="text-xs text-[var(--success)]">{sharedHint}</span>}
           </div>
+        </CardContent>
+      </Card>
+
+      {/* ④ 云下载本地状态：判断 115 云下载任务哪些已下载到本地（顶层文件或文件夹），可勾选删除本地已存在项 */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>云下载本地状态（115 云下载 × 本地已下载）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-[var(--text-muted)]">
+            对照 115 云下载（离线任务）与本地 115 下载目录顶层的文件 / 文件夹，在每个云下载任务名称后面标注「本地已有 / 本地无」；勾选本地已有的任务可删除本地文件/文件夹（避免下次重复下载；删除需两次确认）。状态由服务端统一计算，server 与 client 看到的一致。
+          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+            <span>
+              本地云下载目录：
+              {cloudData?.localDirs?.length ? <code className="break-all">{cloudData.localDirs.join('、')}</code> : <span className="text-[var(--danger)]">未找到（各驱动器 Download/115）</span>}
+            </span>
+            <span>115 云下载任务 <b className="text-[var(--text)]">{cloudData?.totalTasks ?? '—'}</b></span>
+            <span>本地已有 <b className="text-[var(--success)]">{cloudData?.localMatched ?? '—'}</b></span>
+            <span>本地顶层条目 <b className="text-[var(--text)]">{cloudData?.localEntryCount ?? '—'}</b></span>
+            <Button variant="outline" size="sm" onClick={() => void loadCloudLocal(true)} disabled={cloudLoading}>
+              {cloudLoading ? '刷新中…' : '刷新（重取 115 列表）'}
+            </Button>
+          </div>
+          {cloudData?.warning && <p className="text-xs text-[var(--warn)]">{cloudData.warning}</p>}
+          {cloudError && <p className="text-sm text-[var(--danger)]">{cloudError}</p>}
+          {cloudNotice && <p className="text-sm text-[var(--success)]">{cloudNotice}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              className="h-8 w-56"
+              placeholder="搜索任务名 / 番号 / 本地文件名"
+              value={cloudQuery}
+              onChange={(e) => setCloudQuery(e.target.value)}
+            />
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <input type="checkbox" className="h-3.5 w-3.5 accent-[var(--accent)]" checked={cloudOnlyLocal} onChange={(e) => setCloudOnlyLocal(e.target.checked)} />
+              只看本地已有
+            </label>
+            <label className={cn('flex cursor-pointer select-none items-center gap-1.5 text-xs', cloudFilteredSelectable.length === 0 ? 'cursor-default text-[var(--text-muted)] opacity-50' : 'text-[var(--text-muted)]')}>
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+                checked={cloudAllFilteredSelected}
+                disabled={cloudFilteredSelectable.length === 0}
+                onChange={toggleCloudSelectAll}
+              />
+              全选本地已有（当前筛选 {cloudFilteredSelectable.length} 个）
+            </label>
+            <span className="text-xs text-[var(--text-muted)]">已选 {cloudSelected.size} 项</span>
+            {cloudSelected.size > 0 && (
+              <Button variant="outline" size="sm" onClick={() => setCloudSelected(new Set())}>清空选择</Button>
+            )}
+            <Button variant="danger" size="sm" onClick={() => void deleteCloudLocal()} disabled={cloudSelected.size === 0 || cloudDeleting}>
+              {cloudDeleting ? '删除中…' : `删除本地文件/文件夹（${cloudSelected.size}）`}
+            </Button>
+          </div>
+          {cloudLoading && !cloudData ? (
+            <p className="text-xs text-[var(--text-muted)]">加载中（首次会分页拉取全部 115 云下载任务）…</p>
+          ) : cloudPageItems.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--text-muted)]">没有符合条件的任务</p>
+          ) : (
+            <div className="scroll-thin max-h-[560px] overflow-auto rounded-lg border border-[var(--border)]">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-[var(--bg-card)] text-[var(--text-muted)]">
+                  <tr className="border-b border-[var(--border)]">
+                    <th className="w-8 px-2 py-2"></th>
+                    <th className="px-2 py-2">115 云下载任务（本地存在状态）</th>
+                    <th className="px-2 py-2">115 状态</th>
+                    <th className="px-2 py-2">大小</th>
+                    <th className="px-2 py-2">添加时间</th>
+                    <th className="px-2 py-2">本地匹配条目（顶层文件/文件夹）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cloudPageItems.map((t) => {
+                    const checked = cloudSelected.has(t.key)
+                    return (
+                      <tr key={t.key} className="border-b border-[var(--border)]/60 hover:bg-[var(--bg-hover)]">
+                        <td className="px-2 py-1.5 align-top">
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 accent-[var(--accent)] disabled:opacity-30"
+                            disabled={!t.localExists}
+                            checked={checked}
+                            onChange={() => toggleCloudSelect(t)}
+                          />
+                        </td>
+                        <td className="max-w-[24rem] px-2 py-1.5 align-top">
+                          <span className="break-all text-[var(--text)]" title={t.name}>{t.name}</span>{' '}
+                          {t.localExists ? (
+                            <span className="ml-1 inline-flex items-center rounded-full border border-[color-mix(in_srgb,var(--success)_25%,transparent)] bg-[color-mix(in_srgb,var(--success)_15%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--success)]">本地已有</span>
+                          ) : (
+                            <span className="ml-1 inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">本地无</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-2 py-1.5 align-top">
+                          <span className={t.status === 'finished' ? 'text-[var(--success)]' : t.status === 'failed' ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'}>
+                            {t.statusText || t.status || '—'}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-2 py-1.5 align-top text-[var(--text-muted)]">{t.sizeText || '—'}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5 align-top text-[var(--text-muted)]">{t.timeText || '—'}</td>
+                        <td className="max-w-[22rem] px-2 py-1.5 align-top">
+                          {t.localExists ? (
+                            t.localEntries.map((e) => (
+                              <div key={e.path} className="truncate text-[var(--text-muted)]" title={e.path}>
+                                {e.isDir ? '📁' : '📄'} {e.name}
+                              </div>
+                            ))
+                          ) : (
+                            <span className="text-[var(--text-muted)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {cloudPageCount > 1 && (
+            <div className="flex items-center justify-center gap-2">
+              <Button variant="outline" size="sm" disabled={cloudCurPage <= 1} onClick={() => setCloudPage(cloudCurPage - 1)}>上一页</Button>
+              <span className="px-2 text-xs text-[var(--text-muted)]">{cloudCurPage} / {cloudPageCount}（筛选后 {cloudFiltered.length} 条）</span>
+              <Button variant="outline" size="sm" disabled={cloudCurPage >= cloudPageCount} onClick={() => setCloudPage(cloudCurPage + 1)}>下一页</Button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

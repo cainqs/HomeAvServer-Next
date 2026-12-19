@@ -688,6 +688,82 @@ public class D115Service
         }
     }
 
+    public sealed class D115CloudTask
+    {
+        public string Key { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string InfoHash { get; set; } = "";
+        public string FileId { get; set; } = "";
+        public long Size { get; set; }
+        public double Percent { get; set; }
+        public string DisplayStatus { get; set; } = "";
+        public string StatusText { get; set; } = "";
+        public long AddTime { get; set; }
+        public long LastUpdate { get; set; }
+    }
+
+    /// <summary>
+    /// 分页读取全部 115 云下载（离线任务）列表（stat=0 全部状态，含已完成/失败）。
+    /// 供「云下载本地状态」与本地云下载目录比对使用。
+    /// </summary>
+    public async Task<List<D115CloudTask>> ListAllCloudTasksAsync(CancellationToken ct = default)
+    {
+        var (cookie, ua) = await GetSessionAsync(ct);
+        var result = new List<D115CloudTask>();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        const int pageSize = 200;
+        for (var page = 1; page <= 100; page++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var url = $"https://clouddownload.115.com/web/?ac=task_lists&page={page}&page_size={pageSize}&stat=0&format=json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Cookie", cookie);
+            req.Headers.TryAddWithoutValidation("User-Agent", ua);
+            req.Headers.TryAddWithoutValidation("Referer", "https://115.com/");
+            using var resp = await _http.SendAsync(req, ct);
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            var root = JObject.Parse(json);
+            var state = root["state"];
+            if (state != null && (state.Type == JTokenType.Boolean ? !state.ToObject<bool>() : state.Value<long>() == 0))
+            {
+                var err = root["error_msg"]?.ToString() ?? root["msg"]?.ToString() ?? root["error"]?.ToString() ?? "115 登录已失效";
+                throw new InvalidOperationException($"读取 115 云下载任务失败：{err}");
+            }
+            var arr = root["tasks"] as JArray ?? new JArray();
+            if (arr.Count == 0) break;
+            foreach (var item in arr)
+            {
+                var name = (item["name"]?.ToString() ?? "").Trim();
+                if (name.Length == 0) continue;
+                var hash = item["info_hash"]?.ToString() ?? "";
+                var fileId = item["file_id"]?.ToString() ?? item["cid"]?.ToString() ?? "";
+                var key = !string.IsNullOrEmpty(hash) ? hash : (!string.IsNullOrEmpty(fileId) ? fileId : "name:" + name);
+                if (!keys.Add(key)) key = key + "#" + Guid.NewGuid().ToString("N")[..6];
+                keys.Add(key);
+                var pctToken = item["percentDone"];
+                var pct = pctToken == null ? 0d : (pctToken.Type == JTokenType.Float ? pctToken.Value<double>() : ReadLong(pctToken));
+                result.Add(new D115CloudTask
+                {
+                    Key = key,
+                    Name = name,
+                    InfoHash = hash,
+                    FileId = fileId,
+                    Size = ReadLong(item["size"]),
+                    Percent = pct,
+                    DisplayStatus = item["display_status"]?.ToString() ?? "",
+                    StatusText = item["status_text"]?.ToString() ?? "",
+                    AddTime = ReadLong(item["add_time"]),
+                    LastUpdate = ReadLong(item["last_update"])
+                });
+            }
+            var total = ReadLong(root["count"]);
+            if (arr.Count < pageSize) break;
+            if (total > 0 && page * pageSize >= total) break;
+            await Task.Delay(60, ct);
+        }
+        return result;
+    }
+
     /// <summary>
     /// 扫描 115 云下载（离线任务）列表中的视频文件名：按任务列表分页读取（stat=0 全部状态），
     /// 供 AvFileSyncService 写入 avfiles 索引（source=115），让「已在115 / 去115」也覆盖云下载任务。

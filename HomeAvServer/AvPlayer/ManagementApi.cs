@@ -627,6 +627,37 @@ public class ManagementApi
         .WithSummary("列出 115 离线（云下载）任务")
         .WithDescription("通过 CDP 读取登录 Cookie 后调用 clouddownload.115.com/web/?ac=task_lists（stat=0 全部状态）。返回结构化任务列表（name/type/size/status/percentDone/progress/pickCode/time/raw），字段不稳定时保留 raw 供排查。");
 
+        // GET /api/d115/cloud-local?refresh=0   115 云下载任务 × 本地云下载目录（P:\Download\115 等）比对状态
+        app.MapGet("/api/d115/cloud-local", async (bool? refresh, CancellationToken ct) =>
+        {
+            try
+            {
+                var res = await D115CloudLocalService.GetStatusAsync(refresh == true, ct);
+                return Results.Json(res);
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("GetD115CloudLocalStatus")
+        .WithSummary("115 云下载任务本地存在状态（服务端统一计算，server/client 共用）")
+        .WithDescription("拉取 115 云下载（离线任务）完整列表（缓存 5 分钟，refresh=true 强制刷新），与本地 115 下载目录（各驱动器 Download/115，可用环境变量 HOMEAV_D115_CLOUD_DIRS 追加）顶层条目（文件或文件夹）按名称/番号匹配，返回每个任务是否本地已有及匹配到的本地条目。");
+
+        // POST /api/d115/cloud-local/delete { keys: [...], dryRun? }   删除本地已存在的对应云下载条目（需前端两次确认）
+        app.MapPost("/api/d115/cloud-local/delete", async (HttpContext context, CancellationToken ct) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<D115CloudLocalDeleteRequest>(ct);
+                var res = await D115CloudLocalService.DeleteAsync(body?.Keys, body?.DryRun == true, ct);
+                return Results.Json(res);
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("DeleteD115CloudLocal")
+        .WithSummary("删除选中的本地已有云下载文件/文件夹（仅限本地云下载目录顶层匹配条目）")
+        .WithDescription("按任务 key 在服务端重新匹配本地条目并删除：文件同时删除同名 .115chrome_* 附属文件，文件夹递归删除；仅允许删除本地云下载目录（Download/115）顶层条目。dryRun=true 时只返回将删除的路径。");
+
         // ── 扩展诊断信息（角标扫描等，仅保存最近一条，TTL 1 天）──
         app.MapPost("/api/d115/diag", async (HttpContext context) =>
         {
@@ -4478,6 +4509,12 @@ public class D115OfflineResultRequest
     public bool Ok { get; set; }
     public string? Msg { get; set; }
     public int Added { get; set; }
+}
+
+public class D115CloudLocalDeleteRequest
+{
+    public List<string>? Keys { get; set; }
+    public bool DryRun { get; set; }
 }
 
 public class SharedClipboardPutRequest
