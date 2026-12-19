@@ -131,13 +131,21 @@ export function TaskDetailWindowPage() {
         })}
         {tabs.length === 0 && <span className="px-2 py-1 text-xs text-[var(--text-muted)]">暂无打开的任务</span>}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {activeId != null ? (
-          <TaskDetailsPage key={activeId} taskId={String(activeId)} embedded onDeleted={() => closeTab(activeId)} />
-        ) : (
+      {/* 所有标签页常驻挂载、仅用 hidden 切换：切换标签不丢筛选/去VR/去115/翻页/勾选等本地状态，且各自保留滚动位置 */}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {tabs.length === 0 ? (
           <div className="flex h-full items-center justify-center p-8 text-sm text-[var(--text-muted)]">
             在任务列表点击任务即可在此窗口的标签页中打开详情
           </div>
+        ) : (
+          tabs.map((tab) => {
+            const active = tab.id === activeId
+            return (
+              <div key={tab.id} className={cn('h-full overflow-y-auto', !active && 'hidden')}>
+                <TaskDetailsPage taskId={String(tab.id)} embedded onDeleted={() => closeTab(tab.id)} />
+              </div>
+            )
+          })
         )}
       </div>
     </div>

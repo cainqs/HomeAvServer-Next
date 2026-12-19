@@ -723,6 +723,34 @@ public class ManagementApi
         .WithName("ClearD115OfflineBatches")
         .WithSummary("清空 115 离线下载待处理队列");
 
+        // ── 跨主机共享输入框（115 下载页磁力链接复制用）──
+        app.MapGet("/api/shared/clipboard", async () =>
+        {
+            try
+            {
+                var snap = await SharedClipboardStore.GetAsync();
+                return Results.Json(new { ok = true, text = snap.Text, version = snap.Version, updatedAt = snap.UpdatedAt, updatedBy = snap.UpdatedBy });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("GetSharedClipboard")
+        .WithSummary("读取跨主机共享输入框内容（115 下载页）");
+
+        app.MapPut("/api/shared/clipboard", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<SharedClipboardPutRequest>();
+                var snap = await SharedClipboardStore.SetAsync(body?.Text ?? "", body?.UpdatedBy ?? "");
+                return Results.Json(new { ok = true, text = snap.Text, version = snap.Version, updatedAt = snap.UpdatedAt, updatedBy = snap.UpdatedBy });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("SetSharedClipboard")
+        .WithSummary("写入跨主机共享输入框内容（整体覆盖，清空也会同步到其它端）");
+
         // POST /api/d115/download-url { pickCode }   取文件下载直链，浏览器/下载器直接拉取
         app.MapPost("/api/d115/download-url", async (D115DownloadUrlRequest req) =>
         {
@@ -4382,6 +4410,12 @@ public class D115OfflineResultRequest
     public bool Ok { get; set; }
     public string? Msg { get; set; }
     public int Added { get; set; }
+}
+
+public class SharedClipboardPutRequest
+{
+    public string? Text { get; set; }
+    public string? UpdatedBy { get; set; }
 }
 
 public class SubtitleReorderRequest
