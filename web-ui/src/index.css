@@ -132,6 +132,15 @@ main h3 {
   * {
     border-color: var(--border);
   }
+  button:not(:disabled) {
+    transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), filter 130ms ease, background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  }
+  button:not(:disabled):active {
+    transform: scale(0.95);
+    filter: brightness(0.9);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+    transition-duration: 60ms;
+  }
 }
 
 /* 尊重系统减弱动态效果 / 增强对比度设置 */

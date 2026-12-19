@@ -65,7 +65,7 @@ export function FavoriteButton({
       }}
       onDoubleClick={(e) => e.stopPropagation()}
       className={cn(
-        'inline-flex h-9 w-9 items-center justify-center rounded-full transition-colors',
+        'inline-flex h-9 w-9 select-none items-center justify-center rounded-full transition-[transform,background-color,color,filter] duration-150 hover:scale-105 active:scale-90 active:brightness-90',
         fav ? 'text-red-500' : 'text-[var(--text-muted)] hover:text-red-400',
         overlay ? 'bg-black/55 backdrop-blur-sm hover:bg-black/70' : 'hover:bg-[var(--bg-hover)]',
         className,

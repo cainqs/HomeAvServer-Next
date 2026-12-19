@@ -2144,7 +2144,19 @@ public class ManagementApi
             if (!File.Exists(videoPath))
                 return ErrorResults.BadRequest($"视频不存在: {videoPath}");
             var engaged = string.IsNullOrWhiteSpace(req?.Engine) ? "whisperjav" : req!.Engine!;
-            var (taskId, fileName, taskOpId, queued, position) = SubtitleQueue.Enqueue(videoPath, engaged);
+            var (taskId, fileName, taskOpId, queued, position, duplicate) = SubtitleQueue.Enqueue(videoPath, engaged);
+            if (duplicate)
+            {
+                return Results.Json(new
+                {
+                    ok = false,
+                    duplicate = true,
+                    error = queued
+                        ? $"该文件已在排队中（第 {position} 位），请勿重复添加：{fileName}"
+                        : $"该文件正在生成字幕，请勿重复添加：{fileName}",
+                    taskId, id = taskId, video = fileName, queued, position
+                }, statusCode: StatusCodes.Status409Conflict);
+            }
             var historyRemoved = !string.IsNullOrWhiteSpace(req?.HistoryId) && SubtitleQueue.RemoveHistory(req!.HistoryId!);
             return Results.Json(new
             {
@@ -3716,12 +3728,32 @@ public class ManagementApi
             }
         }
 
-        public static (string Id, string FileName, string OpId, bool Queued, int Position) Enqueue(string filePath, string engine)
+        private static bool SameSubtitlePath(string a, string b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+            try
+            {
+                var pa = Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var pb = Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return string.Equals(pa, pb, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public static (string Id, string FileName, string OpId, bool Queued, int Position, bool Duplicate) Enqueue(string filePath, string engine)
         {
             lock (Sync)
             {
                 EnsureHistoryLoaded();
                 EnsureStateLoaded();
+                if (Running != null && SameSubtitlePath(Running.FilePath, filePath))
+                    return (Running.Id, Running.FileName, Running.OpId, false, 0, true);
+                var existed = Queued.FirstOrDefault(q => SameSubtitlePath(q.FilePath, filePath));
+                if (existed != null)
+                    return (existed.Id, existed.FileName, existed.OpId, true, Queued.IndexOf(existed) + 1, true);
                 var task = new SubtitleTask
                 {
                     Id = Guid.NewGuid().ToString("N")[..8],
@@ -3734,11 +3766,11 @@ public class ManagementApi
                 {
                     StartLocked(task);
                     SaveStateLocked();
-                    return (task.Id, task.FileName, task.OpId, false, 0);
+                    return (task.Id, task.FileName, task.OpId, false, 0, false);
                 }
                 Queued.Add(task);
                 SaveStateLocked();
-                return (task.Id, task.FileName, task.OpId, true, Queued.Count);
+                return (task.Id, task.FileName, task.OpId, true, Queued.Count, false);
             }
         }
 

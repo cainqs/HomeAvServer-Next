@@ -8,6 +8,8 @@ import { Spinner } from '../components/ui/spinner'
 import { confirmDialog } from '../lib/confirm'
 import { useHotkeys } from '../lib/useHotkeys'
 import { scrollPageToTop } from '../lib/scrollTop'
+import { isChineseSubtitleName } from '../lib/chineseSubtitle'
+import { ChinesePill } from '../components/ChinesePill'
 
 interface KeepFile {
   fullName: string
@@ -219,7 +221,10 @@ export function ChooseKeepPage() {
                 />
               </div>
               <div className="p-2">
-                <p className="truncate text-xs font-semibold text-[var(--accent)]">{c.code || c.name}</p>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <p className="truncate text-xs font-semibold text-[var(--accent)]">{c.code || c.name}</p>
+                  {isChineseSubtitleName(c.fullName || c.name) && <ChinesePill />}
+                </div>
                 <p className="line-clamp-2 text-xs text-[var(--text-muted)]">{c.title}</p>
                 <p className="mt-1 text-[10px] text-[var(--text-muted)]">{c.sizeFormatted}</p>
               </div>

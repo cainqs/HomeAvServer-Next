@@ -18,6 +18,8 @@ import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
 import { confirmDialog } from '../lib/confirm'
 import { generateSubtitle } from '../lib/subtitle'
+import { isChineseSubtitleName } from '../lib/chineseSubtitle'
+import { ChinesePill } from '../components/ChinesePill'
 
 interface PlayTabFile {
   filePath: string
@@ -30,11 +32,6 @@ interface PlayTabFile {
   genres?: string[] | null
 }
 
-// 中文版本判定：沿用项目约定（-C 后缀 / [中文字幕] 标记）
-function isChineseFile(filePath: string): boolean {
-  const name = (filePath || '').split(/[\\/]/).pop() || ''
-  return /-c\./i.test(name) || /\[中文字幕\]/i.test(name)
-}
 
 // 番号系列前缀：取首个 "-" 之前的部分（如 ABF-177 → ABF）；无 "-" 则返回整体。
 // 「番号的作品」筛选按系列前缀匹配，而不是精确到单部。
@@ -295,7 +292,7 @@ export function PlayPage() {
     const q = query.trim().toLowerCase()
     return files.filter((f) => {
       if (favoriteOnly && !favorites.has(normalizeFavoriteCode(f.code))) return false
-      if (chineseOnly && !isChineseFile(f.filePath)) return false
+      if (chineseOnly && !isChineseSubtitleName(f.filePath)) return false
       if (filterActor && !(f.actors ?? []).includes(filterActor)) return false
       if (filterDirector && f.director !== filterDirector) return false
       if (filterPublisher && f.publisher !== filterPublisher) return false
@@ -408,7 +405,7 @@ export function PlayPage() {
       return
     }
     let pool = favoriteOnly ? files.filter((f) => favorites.has(normalizeFavoriteCode(f.code))) : files
-    if (chineseOnly) pool = pool.filter((f) => isChineseFile(f.filePath))
+    if (chineseOnly) pool = pool.filter((f) => isChineseSubtitleName(f.filePath))
     if (pool.length === 0) {
       setMsg(chineseOnly ? '仅中文范围内没有文件' : favoriteOnly ? '收藏范围内没有文件' : '文件库为空')
       return
@@ -443,7 +440,7 @@ export function PlayPage() {
       return
     }
     const favored = poolAll.filter((f) => favorites.has(normalizeFavoriteCode(f.code)))
-    const pickPool = chineseOnly ? poolAll.filter((f) => isChineseFile(f.filePath)) : poolAll
+    const pickPool = chineseOnly ? poolAll.filter((f) => isChineseSubtitleName(f.filePath)) : poolAll
     const candidates = pickPool.filter((f) => !favorites.has(normalizeFavoriteCode(f.code)))
     if (candidates.length === 0) {
       setMsg(chineseOnly ? '仅中文范围内没有可推荐的非收藏文件' : '文件库里没有可推荐的非收藏文件')
@@ -809,7 +806,7 @@ export function PlayPage() {
           <div
             key={f.filePath}
             className={`group relative cursor-pointer overflow-hidden rounded-xl border bg-[var(--bg-card)] transition-colors ${
-              selected.has(f.filePath) ? 'border-[var(--accent)]' : 'border-[var(--border)] hover:border-[var(--text-muted)]'
+              selected.has(f.filePath) ? 'border-[var(--accent)] shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_45%,transparent)]' : 'border-[var(--border)] hover:border-[var(--accent)] hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_30%,transparent)]'
             }`}
             onClick={() => toggle(f.filePath)}
             onDoubleClick={() => void playSingleLocal(f.filePath)}
@@ -869,7 +866,10 @@ export function PlayPage() {
                   )}
                 </Select>
               ) : null}
-              <p className="truncate text-xs font-semibold text-[var(--accent)]">{f.code || '未识别'}</p>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <p className="truncate text-xs font-semibold text-[var(--accent)]">{f.code || '未识别'}</p>
+                {isChineseSubtitleName(f.filePath) && <ChinesePill />}
+              </div>
               <p className="line-clamp-2 text-xs text-[var(--text-muted)]">{f.title}</p>
               {f.actors && f.actors.length > 0 && (
                 <p className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">{f.actors.join(' / ')}</p>
@@ -878,7 +878,7 @@ export function PlayPage() {
             <div className="absolute inset-x-0 bottom-0 hidden justify-center gap-1 bg-black/70 p-1.5 group-hover:flex">
               <button
                 type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] hover:bg-[var(--border)]"
+                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
                 onClick={(e) => {
                   e.stopPropagation()
                   void playSingleLocal(f.filePath)
@@ -888,7 +888,7 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] hover:bg-[var(--border)]"
+                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
                 onClick={(e) => {
                   e.stopPropagation()
                   onRefreshCover(f.filePath)
@@ -898,7 +898,7 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                className="flex items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] hover:bg-[var(--border)]"
+                className="flex items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
                 onClick={(e) => {
                   e.stopPropagation()
                   void generateSubtitle(f.filePath)
@@ -909,7 +909,7 @@ export function PlayPage() {
               {fileControl && (
                 <button
                   type="button"
-                  className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--danger)] hover:bg-[var(--border)]"
+                  className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--danger)] transition-colors hover:bg-[var(--danger-solid)] hover:text-white active:brightness-90"
                   onClick={(e) => {
                     e.stopPropagation()
                     onDelete(f.filePath)
