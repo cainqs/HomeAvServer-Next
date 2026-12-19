@@ -2534,6 +2534,8 @@ public class ManagementApi
                 try { RuntimeConfigStore.Load(configDir); } catch { }
                 try { DriveConfigStore.Load(); } catch { }
                 try { ApiConfigStore.Load(configDir); } catch { }
+                try { FetcherConfigStore.Load(configDir); } catch { }
+                try { MonitorConfigStore.Load(); } catch { } // 每次调用都读文件；这里仅确保恢复的 monitor-config.json 合法可读
                 if (CrawlerSetting.DbConnectionString != oldDb)
                 {
                     try { JavLibraryServices.Database?.Reconfigure(); } catch { }

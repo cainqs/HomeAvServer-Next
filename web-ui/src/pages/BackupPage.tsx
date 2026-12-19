@@ -319,7 +319,7 @@ export function BackupPage() {
         <CardHeader><CardTitle>配置备份与恢复</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <p className="text-xs text-[var(--text-muted)]">
-            导出当前端配置目录中的 JSON 配置（服务端或 Windows/Mac 客户端本机配置：runtime-config.json、驱动器、约定文件夹、抓取、Bark、Jellyfin、launcher/desktop 等）。
+            导出当前端配置目录中的全部 JSON 配置（服务端或 Windows/Mac 客户端本机配置：runtime-config.json（含 Bark、Jellyfin、抓取、小模型、输入同步、文件控制等）、appsettings.json、drives-config.json、conventional-folders.json、monitor-config.json 显示器配置、client-files.json、fetcher-config.json、api-config.json、launcher/desktop 等）。
             备份包包含密码、密钥和 token，请妥善保管；不包含数据库数据（数据库请使用上方全库备份）。
           </p>
           <div className="flex flex-wrap items-center gap-3">
