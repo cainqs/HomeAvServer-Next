@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { RefreshCw, ScrollText, Square, Trash2, X } from 'lucide-react'
+import { addTaskTab } from '../../lib/taskTabs'
 import { get, post } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
@@ -37,6 +39,7 @@ function fmtTime(s: string | null): string {
 }
 
 export function TasksPage() {
+  const navigate = useNavigate()
   const [tasks, setTasks] = useState<TaskListItem[]>([])
   const [page, setPage] = useState(1)
   const [totalCount, setTotalCount] = useState(0)
@@ -231,9 +234,14 @@ export function TasksPage() {
               <a
                 key={t.id}
                 href={`/crawler/tasks-window?add=${t.id}&source=${encodeURIComponent(t.source || '')}&name=${encodeURIComponent(t.name || '')}`}
-                target="homeavTaskDetailWindow"
                 className="block"
-                title="在任务详情窗口中打开（多任务以标签页分隔）"
+                title="在主界面顶部标题栏的标签页中打开任务详情"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+                  e.preventDefault()
+                  addTaskTab({ id: t.id, source: t.source || undefined, name: t.name || undefined })
+                  navigate('/crawler/tasks-window')
+                }}
               >
               <Card
                 className="flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:border-[var(--accent)]"

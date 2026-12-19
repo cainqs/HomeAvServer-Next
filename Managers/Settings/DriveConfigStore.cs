@@ -146,6 +146,8 @@ public static class DriveConfigStore
     /// </summary>
     public static void Load()
     {
+        // 重新读取 conventional-folders.json（配置恢复后调用本方法即可立即生效，不再沿用旧内存缓存）
+        _conventionalFolders = null;
         if (File.Exists(ConfigPath))
         {
             try
@@ -178,6 +180,8 @@ public static class DriveConfigStore
     /// </summary>
     public static void LoadClient()
     {
+        // 同 Load()：清掉约定文件夹缓存，使恢复后的 conventional-folders.json 立即生效
+        _conventionalFolders = null;
         if (File.Exists(ConfigPath))
         {
             try

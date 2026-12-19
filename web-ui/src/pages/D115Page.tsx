@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
-import { get, post } from '../api/client'
+import { useEffect, useRef, useState } from 'react'
+import { get, post, put } from '../api/client'
 import { getDesktopNative } from '../lib/desktop'
+import { copyText } from '../lib/clipboard'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -129,6 +130,154 @@ export function D115Page() {
   const [offlineSubmitting, setOfflineSubmitting] = useState(false)
   const [offlineMsg, setOfflineMsg] = useState('')
   const [offlineQueue, setOfflineQueue] = useState<{ pending: number; processing: number; lastResult: { batchId: string; ok: boolean; msg: string; added: number; urlCount?: number } | null }>({ pending: 0, processing: 0, lastResult: null })
+
+  // ── 跨主机共享输入框（server / client 实时同步，用于复制磁力链接）──
+  const [sharedText, setSharedText] = useState('')
+  const [sharedUpdatedAt, setSharedUpdatedAt] = useState(0)
+  const [sharedBy, setSharedBy] = useState('')
+  const [sharedHint, setSharedHint] = useState('')
+  const [sharedConnected, setSharedConnected] = useState(false)
+  const sharedTextRef = useRef('')
+  const sharedVersionRef = useRef(0)
+  const sharedEditSeqRef = useRef(0)   // 本地编辑序号；与 saved 不等 = 有未同步的本地修改
+  const sharedSavedSeqRef = useRef(0)
+  const sharedSavingRef = useRef(false)
+  const sharedTimerRef = useRef<number | null>(null)
+  const sharedHintTimerRef = useRef<number | null>(null)
+  const sharedClientRef = useRef<string>((() => {
+    try {
+      const old = sessionStorage.getItem('homeav_shared_clipboard_client')
+      if (old) return old
+      const id = Math.random().toString(36).slice(2, 8)
+      sessionStorage.setItem('homeav_shared_clipboard_client', id)
+      return id
+    } catch { return Math.random().toString(36).slice(2, 8) }
+  })())
+
+  async function flushSharedClipboard(): Promise<void> {
+    if (sharedSavingRef.current) return
+    const seq = sharedEditSeqRef.current
+    if (seq === sharedSavedSeqRef.current) return
+    const text = sharedTextRef.current
+    sharedSavingRef.current = true
+    let saved = false
+    try {
+      const r = await put<{ ok: boolean; text?: string; version?: number; updatedAt?: number; updatedBy?: string }>('/api/shared/clipboard', {
+        text,
+        updatedBy: `${getDesktopNative() ? 'client' : 'web'}:${sharedClientRef.current}`,
+      })
+      if (r?.ok) {
+        saved = true
+        sharedSavedSeqRef.current = seq
+        if (sharedTextRef.current === text) {
+          sharedVersionRef.current = r.version ?? sharedVersionRef.current
+          setSharedUpdatedAt(r.updatedAt ?? 0)
+          setSharedBy(r.updatedBy ?? '')
+        }
+      }
+    } catch { /* 忽略：下方延迟重试 */ }
+    finally {
+      sharedSavingRef.current = false
+      if (sharedEditSeqRef.current !== sharedSavedSeqRef.current) {
+        // 保存期间又有新编辑：继续提交最新内容；保存失败则 1.5 秒后重试，避免死循环
+        if (saved) void flushSharedClipboard()
+        else if (sharedTimerRef.current == null) {
+          sharedTimerRef.current = window.setTimeout(() => {
+            sharedTimerRef.current = null
+            void flushSharedClipboard()
+          }, 1500)
+        }
+      }
+    }
+  }
+
+  // 应用远端快照：本地有未提交修改/正在保存/防抖计时中时不覆盖本地输入
+  function applyRemoteShared(r: { text?: string; version?: number; updatedAt?: number; updatedBy?: string }): void {
+    if (sharedEditSeqRef.current !== sharedSavedSeqRef.current || sharedSavingRef.current || sharedTimerRef.current != null) return
+    const ver = r.version ?? 0
+    const text = r.text ?? ''
+    if (ver !== sharedVersionRef.current || text !== sharedTextRef.current) {
+      sharedVersionRef.current = ver
+      sharedTextRef.current = text
+      sharedSavedSeqRef.current = sharedEditSeqRef.current
+      setSharedText(text)
+      setSharedUpdatedAt(r.updatedAt ?? 0)
+      setSharedBy(r.updatedBy ?? '')
+    }
+  }
+
+  // SSE 断线期间的兜底轮询（SSE 正常时仅每 5 秒做一次一致性校验）
+  async function pollSharedClipboard(): Promise<void> {
+    if (sharedEditSeqRef.current !== sharedSavedSeqRef.current || sharedSavingRef.current || sharedTimerRef.current != null) return
+    try {
+      const r = await get<{ ok: boolean; text?: string; version?: number; updatedAt?: number; updatedBy?: string }>('/api/shared/clipboard')
+      if (!r?.ok) return
+      applyRemoteShared(r)
+    } catch { /* ignore polling errors */ }
+  }
+
+  function onSharedTextChange(text: string) {
+    sharedTextRef.current = text
+    setSharedText(text)
+    sharedEditSeqRef.current += 1
+    if (sharedTimerRef.current != null) window.clearTimeout(sharedTimerRef.current)
+    // 短防抖：停止按键 120ms 后立即 PUT，服务端再经 SSE 毫秒级推给其它端
+    sharedTimerRef.current = window.setTimeout(() => {
+      sharedTimerRef.current = null
+      void flushSharedClipboard()
+    }, 120)
+  }
+
+  function clearSharedText() {
+    sharedTextRef.current = ''
+    setSharedText('')
+    sharedEditSeqRef.current += 1
+    if (sharedTimerRef.current != null) { window.clearTimeout(sharedTimerRef.current); sharedTimerRef.current = null }
+    void flushSharedClipboard()
+  }
+
+  function showSharedHint(msg: string) {
+    setSharedHint(msg)
+    if (sharedHintTimerRef.current != null) window.clearTimeout(sharedHintTimerRef.current)
+    sharedHintTimerRef.current = window.setTimeout(() => setSharedHint(''), 2500)
+  }
+
+  async function copySharedText() {
+    const text = sharedTextRef.current
+    if (!text) return
+    const ok = await copyText(text)
+    showSharedHint(ok ? `已复制 ${text.length} 个字符到剪贴板` : '复制失败，请手动全选复制')
+  }
+
+  useEffect(() => {
+    void pollSharedClipboard()
+    let es: EventSource | null = null
+    try {
+      let url = '/api/shared/clipboard/stream'
+      const tk = localStorage.getItem('avAuthToken')
+      if (tk) url += `?token=${encodeURIComponent(tk)}`
+      es = new EventSource(url)
+      es.onopen = () => setSharedConnected(true)
+      es.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data)
+          if (d && d.ok !== false) applyRemoteShared(d)
+        } catch { /* ignore malformed */ }
+      }
+      es.onerror = () => setSharedConnected(false) // EventSource 会自动重连
+    } catch { setSharedConnected(false) }
+    const t = window.setInterval(() => { void pollSharedClipboard() }, 5000)
+    const onFocus = () => { void pollSharedClipboard() }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      es?.close()
+      window.clearInterval(t)
+      window.removeEventListener('focus', onFocus)
+      if (sharedTimerRef.current != null) { window.clearTimeout(sharedTimerRef.current); void flushSharedClipboard() }
+      if (sharedHintTimerRef.current != null) window.clearTimeout(sharedHintTimerRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // ── 文件多选下载 ──
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -437,6 +586,38 @@ export function D115Page() {
         通过共享登录态只读查看 115 网盘文件信息（浏览 / 搜索 / 离线任务列表 / 下载直链）。
         本版本不提供「添加 115 离线下载任务」功能；登录态由 Chrome 扩展自动上传或手动粘贴保存。
       </p>
+
+      {/* 跨主机共享输入框：server / client 实时同步，用于跨主机复制磁力链接 */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>共享输入框（跨主机实时同步）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-[var(--text-muted)]">
+            服务端网页与客户端桌面 App 共用这一个输入框：任一端粘贴 / 修改 / 清空，另一端实时（SSE 推送）同步；用于跨主机复制磁力链接。「一键复制」把当前内容复制到本机剪贴板。
+          </p>
+          <textarea
+            className="min-h-28 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text)] shadow-[inset_0_1px_2px_rgb(0_0_0/0.25)] transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--ring)]"
+            placeholder="在这里粘贴磁力链接 / 文本，另一端会实时看到…"
+            value={sharedText}
+            onChange={(e) => onSharedTextChange(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={copySharedText} disabled={!sharedText}>
+              一键复制
+            </Button>
+            <Button variant="outline" onClick={clearSharedText} disabled={!sharedText}>
+              清空
+            </Button>
+            <span className="text-xs text-[var(--text-muted)]">
+              {sharedConnected ? '实时同步中（已连接）' : '实时连接中…'} · {sharedUpdatedAt
+                ? `最近更新 ${new Date(sharedUpdatedAt).toLocaleTimeString()}${sharedBy ? `（${sharedBy.startsWith('client:') ? '客户端' : '网页'}）` : ''}`
+                : '暂无内容'}
+            </span>
+            {sharedHint && <span className="text-xs text-[var(--success)]">{sharedHint}</span>}
+          </div>
+        </CardContent>
+      </Card>
 
       {/* 会话状态 */}
       <Card className="mt-6">

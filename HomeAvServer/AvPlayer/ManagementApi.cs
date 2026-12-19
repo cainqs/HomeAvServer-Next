@@ -723,6 +723,100 @@ public class ManagementApi
         .WithName("ClearD115OfflineBatches")
         .WithSummary("清空 115 离线下载待处理队列");
 
+        // ── 跨主机共享输入框（115 下载页磁力链接复制用）──
+        app.MapGet("/api/shared/clipboard", async () =>
+        {
+            try
+            {
+                var snap = await SharedClipboardStore.GetAsync();
+                return Results.Json(new { ok = true, text = snap.Text, version = snap.Version, updatedAt = snap.UpdatedAt, updatedBy = snap.UpdatedBy });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("GetSharedClipboard")
+        .WithSummary("读取跨主机共享输入框内容（115 下载页）");
+
+        app.MapPut("/api/shared/clipboard", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<SharedClipboardPutRequest>();
+                var snap = await SharedClipboardStore.SetAsync(body?.Text ?? "", body?.UpdatedBy ?? "");
+                return Results.Json(new { ok = true, text = snap.Text, version = snap.Version, updatedAt = snap.UpdatedAt, updatedBy = snap.UpdatedBy });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("SetSharedClipboard")
+        .WithSummary("写入跨主机共享输入框内容（整体覆盖，清空也会同步到其它端）");
+
+        // 追加模式：保留已有内容，原内容与追加内容之间空一行（任务详情页「追加115」用）
+        app.MapPost("/api/shared/clipboard/append", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<SharedClipboardPutRequest>();
+                var text = body?.Text ?? "";
+                if (string.IsNullOrWhiteSpace(text)) return Results.Json(new { ok = false, msg = "追加内容为空" });
+                var snap = await SharedClipboardStore.AppendAsync(text, body?.UpdatedBy ?? "");
+                return Results.Json(new { ok = true, text = snap.Text, version = snap.Version, updatedAt = snap.UpdatedAt, updatedBy = snap.UpdatedBy });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("AppendSharedClipboard")
+        .WithSummary("追加内容到跨主机共享输入框（保留原内容，中间空一行）");
+
+        // SSE 实时推送：客户端用 EventSource 订阅，任一端 PUT/append 后毫秒级收到新内容（每 15s 发心跳注释）
+        app.MapGet("/api/shared/clipboard/stream", async (HttpContext context) =>
+        {
+            var ct = context.RequestAborted;
+            context.Response.Headers.CacheControl = "no-cache";
+            context.Response.Headers.Connection = "keep-alive";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+            context.Response.ContentType = "text/event-stream; charset=utf-8";
+
+            static string Payload(SharedClipboardStore.Snapshot s) => "data: " + JsonConvert.SerializeObject(new
+            {
+                ok = true,
+                text = s.Text,
+                version = s.Version,
+                updatedAt = s.UpdatedAt,
+                updatedBy = s.UpdatedBy
+            }) + "\n\n";
+
+            using var sub = SharedClipboardStore.Subscribe(out var reader);
+            try
+            {
+                await context.Response.WriteAsync(Payload(await SharedClipboardStore.GetAsync()), ct);
+                await context.Response.Body.FlushAsync(ct);
+                while (!ct.IsCancellationRequested)
+                {
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeoutCts.CancelAfter(15000);
+                    try
+                    {
+                        var snap = await reader.ReadAsync(timeoutCts.Token);
+                        await context.Response.WriteAsync(Payload(snap), ct);
+                        await context.Response.Body.FlushAsync(ct);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        // 心跳，防止空闲连接被中间层断开
+                        await context.Response.WriteAsync(": ping\n\n", ct);
+                        await context.Response.Body.FlushAsync(ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { /* 客户端断开 */ }
+            catch (IOException) { /* 客户端断开 */ }
+            return Results.Empty;
+        })
+        .WithOpenApi()
+        .WithName("StreamSharedClipboard")
+        .WithSummary("SSE 实时推送跨主机共享输入框内容（EventSource 订阅）");
+
         // POST /api/d115/download-url { pickCode }   取文件下载直链，浏览器/下载器直接拉取
         app.MapPost("/api/d115/download-url", async (D115DownloadUrlRequest req) =>
         {
@@ -2440,6 +2534,8 @@ public class ManagementApi
                 try { RuntimeConfigStore.Load(configDir); } catch { }
                 try { DriveConfigStore.Load(); } catch { }
                 try { ApiConfigStore.Load(configDir); } catch { }
+                try { FetcherConfigStore.Load(configDir); } catch { }
+                try { MonitorConfigStore.Load(); } catch { } // 每次调用都读文件；这里仅确保恢复的 monitor-config.json 合法可读
                 if (CrawlerSetting.DbConnectionString != oldDb)
                 {
                     try { JavLibraryServices.Database?.Reconfigure(); } catch { }
@@ -4382,6 +4478,12 @@ public class D115OfflineResultRequest
     public bool Ok { get; set; }
     public string? Msg { get; set; }
     public int Added { get; set; }
+}
+
+public class SharedClipboardPutRequest
+{
+    public string? Text { get; set; }
+    public string? UpdatedBy { get; set; }
 }
 
 public class SubtitleReorderRequest
