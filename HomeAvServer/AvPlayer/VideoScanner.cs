@@ -361,6 +361,82 @@ public class VideoScanner
         }
     }
 
+    /// <summary>单个新文件（如字幕生成的 -C.mkv）直接加入扫描缓存，避免全量重扫。</summary>
+    public void AddOrUpdateFile(string filePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            var ext = Path.GetExtension(filePath);
+            if (string.IsNullOrEmpty(ext) || !Utility.VideoExtensionSet.Contains(ext.TrimStart('.'))) return;
+            var full = Path.GetFullPath(filePath);
+            var fi = new FileInfo(full);
+            if (!fi.Exists) return;
+            var dirs = AvPlayerSetting.VideoDirectories;
+            AvPlayerDirectory? match = null;
+            foreach (var d in dirs)
+            {
+                if (string.IsNullOrWhiteSpace(d.Path)) continue;
+                var root = Path.GetFullPath(d.Path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (match == null || root.Length > Path.GetFullPath(match.Path).Length) match = d;
+                }
+            }
+            if (match == null) return;
+            var folderIndex = dirs.IndexOf(match);
+            lock (_lock)
+            {
+                var existing = _videosCache.FirstOrDefault(v => string.Equals(v.Path, full, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    existing.Size = fi.Length;
+                    existing.Mtime = fi.LastWriteTimeUtc.ToString("o");
+                }
+                else
+                {
+                    _videosCache.Add(new VideoInfo
+                    {
+                        Id = _videosCache.Count,
+                        Path = full,
+                        Filename = fi.Name,
+                        Name = Path.GetFileNameWithoutExtension(fi.Name),
+                        Ext = ext,
+                        Size = fi.Length,
+                        Mtime = fi.LastWriteTimeUtc.ToString("o"),
+                        FolderIndex = folderIndex,
+                        FolderLabel = match.Label
+                    });
+                    if (folderIndex >= 0 && folderIndex < _foldersCache.Count)
+                        _foldersCache[folderIndex].Count++;
+                }
+            }
+            SaveToCache();
+        }
+        catch (Exception ex) { Log.Debug($"AvPlayer cache add error: {ex.Message}"); }
+    }
+
+    /// <summary>从扫描缓存直接移除已删除文件（返回是否移除）。</summary>
+    public bool RemoveFile(string filePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return false;
+            var full = Path.GetFullPath(filePath);
+            lock (_lock)
+            {
+                var removed = _videosCache.RemoveAll(v => string.Equals(v.Path, full, StringComparison.OrdinalIgnoreCase));
+                if (removed == 0) return false;
+                for (var i = 0; i < _videosCache.Count; i++) _videosCache[i].Id = i;
+                foreach (var f in _foldersCache)
+                    f.Count = _videosCache.Count(v => v.FolderIndex == f.Index);
+            }
+            SaveToCache();
+            return true;
+        }
+        catch (Exception ex) { Log.Debug($"AvPlayer cache remove error: {ex.Message}"); return false; }
+    }
+
     public bool LoadFromCache()
     {
         try

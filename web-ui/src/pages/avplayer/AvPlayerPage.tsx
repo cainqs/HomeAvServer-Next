@@ -6,6 +6,7 @@ import { avplayerOrigin } from '../../lib/avplayer'
 import { streamUrl } from '../../lib/stream'
 import { formatSize } from '../../lib/utils'
 import { useHotkeys } from '../../lib/useHotkeys'
+import { scrollPageToTop } from '../../lib/scrollTop'
 import { copyText } from '../../lib/clipboard'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
@@ -289,6 +290,14 @@ export function AvPlayerPage() {
     },
     playingId != null,
   )
+
+  const prevAvPageRef = useRef(currentPage)
+  useEffect(() => {
+    if (prevAvPageRef.current !== currentPage) {
+      prevAvPageRef.current = currentPage
+      scrollPageToTop()
+    }
+  }, [currentPage])
 
   useHotkeys(
     {

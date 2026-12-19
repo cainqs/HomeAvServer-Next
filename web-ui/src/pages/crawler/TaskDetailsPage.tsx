@@ -10,6 +10,7 @@ import { cn, formatSize } from '../../lib/utils'
 import { copyText } from '../../lib/clipboard'
 import { confirmDialog } from '../../lib/confirm'
 import { useHotkeys } from '../../lib/useHotkeys'
+import { scrollPageToTop } from '../../lib/scrollTop'
 
 interface MagnetInfo {
   id: number
@@ -103,6 +104,14 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   const currentPage = Math.min(page, pageCount)
   const pageShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
   useEffect(() => { setPage(1) }, [filter, hideVr, hideIn115, videos, taskId])
+  const prevDetailPageRef = useRef(currentPage)
+  useEffect(() => {
+    if (prevDetailPageRef.current !== currentPage) {
+      prevDetailPageRef.current = currentPage
+      scrollPageToTop()
+      topRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' })
+    }
+  }, [currentPage])
   useEffect(() => {
     topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [currentPage])

@@ -148,31 +148,23 @@ namespace Managers.Helper
 
                 decimal minBytes = sizeLimitGB * 1024 * 1024 * 1024;
 
+                // 用 EnumerateFiles 取路径字符串：DirectoryInfo.GetFiles 会在枚举时对每个文件 stat，
+                // SMB 上遇到超长/异常文件名会直接抛 IOException，导致整个目录（例如 K/keep）被跳过。
                 try
                 {
-                    var files = new DirectoryInfo(folder).GetFiles(searchPattern, allDirectory ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
-
-                    foreach (var file in files)
+                    foreach (var path in Directory.EnumerateFiles(folder, searchPattern, allDirectory ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-
-                        if (onlyVideo && !VideoExtensionSet.Contains(file.Extension.TrimStart('.')))
-                        {
-                            continue;
-                        }
-
+                        var ext = Path.GetExtension(path).TrimStart('.');
+                        if (onlyVideo && !VideoExtensionSet.Contains(ext)) continue;
                         try
                         {
-                            // 文件名过长（>255 字节，常见于日文长名 SMB 挂载）会导致 stat 抛 EINVAL（Invalid argument），
-                            // 这类文件无法获取大小，直接跳过，避免整次扫描失败。
-                            if (file.Length >= minBytes)
-                            {
-                                ret.Add(file);
-                            }
+                            var file = new FileInfo(path);
+                            if (file.Length >= minBytes) ret.Add(file);
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
-                            // 跳过无法 stat 的文件
+                            // 跳过无法 stat 的单个文件（超长文件名/损坏项），不影响同目录其他文件
                         }
                     }
                 }

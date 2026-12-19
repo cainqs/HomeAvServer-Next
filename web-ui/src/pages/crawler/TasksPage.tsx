@@ -7,6 +7,7 @@ import { Spinner } from '../../components/ui/spinner'
 import { Pill } from '../../components/ui/pill'
 import { confirmDialog } from '../../lib/confirm'
 import { useHotkeys } from '../../lib/useHotkeys'
+import { scrollPageToTop } from '../../lib/scrollTop'
 
 interface TaskListItem {
   id: number
@@ -172,6 +173,14 @@ export function TasksPage() {
       setBatchDeleting(false)
     }
   }
+
+  const prevTasksPageRef = useRef(page)
+  useEffect(() => {
+    if (prevTasksPageRef.current !== page) {
+      prevTasksPageRef.current = page
+      scrollPageToTop()
+    }
+  }, [page])
 
   useHotkeys({
     PageUp: () => { if (!logTask && !loading && page > 1) void load(page - 1) },

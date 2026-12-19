@@ -260,7 +260,7 @@ public static class ClientFileApi
                 if (File.Exists(body.File))
                 {
                     File.Delete(body.File);
-                    InvalidateLocalCaches();
+                    RemoveLocalCacheItems(new[] { body.File });
                     NotifyServerRescan(TokenOf(ctx));
                     return Results.Json(new { success = true });
                 }
@@ -388,19 +388,20 @@ public static class ClientFileApi
             var fcBlocked = await GuardFileControlAsync(ctx);
             if (fcBlocked != null) return fcBlocked;
             int deleted = 0;
+            var deletedPaths = new List<string>();
             var failed = new List<string>();
             foreach (var f in files)
             {
                 try
                 {
                     var fi = new FileInfo(f);
-                    if (fi.Exists) { fi.Delete(); deleted++; }
+                    if (fi.Exists) { fi.Delete(); deleted++; deletedPaths.Add(f); }
                 }
                 catch (Exception ex) { failed.Add($"{f}: {ex.Message}"); }
             }
             if (deleted > 0)
             {
-                InvalidateLocalCaches();
+                RemoveLocalCacheItems(deletedPaths);
                 NotifyServerRescan(TokenOf(ctx));
             }
             return Results.Json(new { deleted, failed });
@@ -839,7 +840,8 @@ public static class ClientFileApi
             }
             if (deletedCount > 0)
             {
-                InvalidateLocalCaches();
+                var deletedPaths = body.Files.Where(p => !string.IsNullOrWhiteSpace(p) && !failed.Any(x => x.StartsWith(p + ":"))).ToList();
+                RemoveLocalCacheItems(deletedPaths);
                 NotifyServerRescan(TokenOf(ctx));
             }
             return Results.Json(new
@@ -961,7 +963,8 @@ public static class ClientFileApi
                 try
                 {
                     await SubtitleRunner.RunAsync(op, videoPath, cts.Token, engine);
-                    InvalidateLocalCaches();
+                    var outFile = Path.Combine(Path.GetDirectoryName(videoPath) ?? "", Path.GetFileNameWithoutExtension(videoPath) + "-C.mkv");
+                    AddLocalPlayTabItem(videoPath, outFile);
                     NotifyServerRescan(token);
                 }
                 finally
@@ -1233,6 +1236,42 @@ public static class ClientFileApi
         return string.IsNullOrWhiteSpace(t) ? null : t;
     }
 
+    private static void RemoveLocalCacheItems(IEnumerable<string> paths)
+    {
+        var list = (paths ?? Enumerable.Empty<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (list.Count == 0) return;
+        var set = new HashSet<string>(list, StringComparer.OrdinalIgnoreCase);
+        lock (_playTabCacheLock)
+        {
+            if (_playTabItems != null) _playTabItems.RemoveAll(i => set.Contains(i.FilePath));
+        }
+        foreach (var p in list) _index.RemoveFile(p);
+    }
+
+    private static void AddLocalPlayTabItem(string sourcePath, string outPath)
+    {
+        _index.AddOrUpdateFile(outPath);
+        lock (_playTabCacheLock)
+        {
+            if (_playTabItems == null) return; // 尚无缓存，等下次加载扫描
+            if (_playTabItems.Any(i => string.Equals(i.FilePath, outPath, StringComparison.OrdinalIgnoreCase))) return;
+            var src = _playTabItems.FirstOrDefault(i => string.Equals(i.FilePath, sourcePath, StringComparison.OrdinalIgnoreCase));
+            var name = Path.GetFileNameWithoutExtension(outPath) ?? "";
+            var code = System.Text.RegularExpressions.Regex.Match(name, @"[A-Za-z]{2,10}\d{0,5}-\d{2,6}[A-Za-z]?", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Value.ToUpperInvariant();
+            _playTabItems.Add(new Managers.Models.PlayTabFileItem
+            {
+                FilePath = outPath,
+                Code = string.IsNullOrEmpty(code) ? (src?.Code ?? "") : code,
+                Title = src?.Title ?? name,
+                Actors = src?.Actors,
+                Director = src?.Director,
+                Publisher = src?.Publisher,
+                CoverImage = src?.CoverImage,
+                Genres = src?.Genres
+            });
+        }
+    }
+
     private static void InvalidateLocalCaches()
     {
         lock (_playTabCacheLock)
@@ -1378,6 +1417,7 @@ public static class ClientFileApi
     {
         var body = await ctx.Request.ReadFromJsonAsync<PlayTabLoadBody>();
         var forceRefresh = body?.ForceRefresh ?? false;
+        var cacheOnly = body?.CacheOnly ?? false;
         var token = TokenOf(ctx);
         var offline = GetOfflineDrives();
 
@@ -1402,6 +1442,20 @@ public static class ClientFileApi
                         drivesOffline = offline
                     });
                 }
+            }
+            if (cacheOnly)
+            {
+                return Results.Json(new
+                {
+                    files = new List<object>(),
+                    actors = new List<string>(),
+                    directors = new List<string>(),
+                    publishers = new List<string>(),
+                    fromCache = true,
+                    cacheMiss = true,
+                    mountRoot = (string?)null,
+                    drivesOffline = offline
+                });
             }
         }
 
@@ -1576,6 +1630,7 @@ public static class ClientFileApi
     private sealed class PlayTabLoadBody
     {
         public bool ForceRefresh { get; set; }
+        public bool CacheOnly { get; set; }
     }
 
     private sealed class PlayRecentMoveBody

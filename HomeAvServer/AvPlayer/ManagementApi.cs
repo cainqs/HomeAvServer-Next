@@ -1169,6 +1169,8 @@ public class ManagementApi
                 }
             }
 
+            var deletedPaths = body.Files.Where(p => !string.IsNullOrWhiteSpace(p) && !failed.Any(x => x.StartsWith(p + ":"))).ToList();
+            if (deletedCount > 0) FileCacheInvalidator.NotifyFilesRemoved(deletedPaths);
             return Results.Json(new
             {
                 deletedCount,
@@ -1276,6 +1278,7 @@ public class ManagementApi
             }
 
             int deleted = 0;
+            var deletedPaths = new List<string>();
             var failed = new List<string>();
             foreach (var f in files)
             {
@@ -1286,6 +1289,7 @@ public class ManagementApi
                     {
                         fi.Delete();
                         deleted++;
+                        deletedPaths.Add(f);
                     }
                 }
                 catch (Exception ex)
@@ -1294,7 +1298,7 @@ public class ManagementApi
                 }
             }
 
-            if (deleted > 0) FileCacheInvalidator.NotifyServer("最近播放删除");
+            if (deletedPaths.Count > 0) FileCacheInvalidator.NotifyFilesRemoved(deletedPaths);
             return Results.Json(new { deleted, failed });
         });
 
@@ -1650,7 +1654,7 @@ public class ManagementApi
                 if (File.Exists(body.File))
                 {
                     File.Delete(body.File);
-                    FileCacheInvalidator.NotifyServer("播放文件删除");
+                    FileCacheInvalidator.NotifyFilesRemoved(new[] { body.File });
                     return Results.Json(new { success = true });
                 }
                 return Results.Json(new { success = false, error = "文件不存在" });
@@ -2613,15 +2617,7 @@ public class ManagementApi
             var bad = body.Folders.Where(f => !string.IsNullOrWhiteSpace(f) && (f.Contains('/') || f.Contains('\\'))).ToList();
             if (bad.Count > 0) return ErrorResults.BadRequest($"文件夹名不能包含路径分隔符：{string.Join("、", bad)}");
             var saved = DriveConfigStore.SaveConventionalFolders(body.Folders);
-            var scanner = AvPlayerService.CurrentScanner;
-            if (scanner != null)
-            {
-                _ = Task.Run(async () =>
-                {
-                    try { await scanner.ScanAsync(); }
-                    catch (Exception ex) { Log.Debug($"conventional-folders changed rescan error: {ex.Message}"); }
-                });
-            }
+            FileCacheInvalidator.NotifyServer("约定文件夹变更");
             return Results.Json(new { ok = true, conventionalFolders = saved, message = "已保存，后台重扫中" });
         });
 
@@ -3082,6 +3078,7 @@ public class ManagementApi
     {
         var body = await context.Request.ReadFromJsonAsync<PlayTabLoadRequest>();
         var forceRefresh = body?.ForceRefresh ?? false;
+        var cacheOnly = body?.CacheOnly ?? false;
 
         // 缓存命中：直接同步返回（不进入异步 op，保留原来即时反馈体验）。
         // 命中后仍按「文件是否存在」过滤：盘被重新挂载/路径失效时，不把死文件列表返回给用户；
@@ -3110,6 +3107,20 @@ public class ManagementApi
                 }
             }
             catch { /* 缓存读失败 → 走异步重算 */ }
+            if (cacheOnly)
+            {
+                return Results.Json(new
+                {
+                    files = new List<object>(),
+                    actors = new List<string>(),
+                    directors = new List<string>(),
+                    publishers = new List<string>(),
+                    fromCache = true,
+                    cacheMiss = true,
+                    mountRoot = ManagementSetting.MountRoot,
+                    drivesOffline = GetOfflineDrives()
+                });
+            }
         }
 
         var (_, response) = OperationRunner.StartBackground("playtab-load",
@@ -3439,24 +3450,8 @@ public class ManagementApi
         // 持久化 + 同步派生字段（Save 内部会统一设置约定俗成 folders，并从路径推导缺失盘符）
         DriveConfigStore.Save(drives);
 
-        // 触发后台重扫，立即返回。前端无需等扫描完成。
-        var scanner = AvPlayerService.CurrentScanner;
-        if (scanner != null)
-        {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await scanner.ScanAsync();
-                    var v = scanner.GetVideos();
-                    Log.Debug($"drives-config changed rescan: {v.Count} videos, {scanner.GetFolders().Count} folders");
-                }
-                catch (Exception ex)
-                {
-                    Log.Debug($"drives-config changed rescan error: {ex.Message}");
-                }
-            });
-        }
+        // 触发后台重扫（同时清 Redis 卡片库缓存并刷新本地文件索引），立即返回。
+        FileCacheInvalidator.NotifyServer("驱动器配置变更");
 
         return Results.Json(new { message = "已保存，后台重扫中", count = drives.Count });
     }
@@ -3669,7 +3664,11 @@ public class ManagementApi
                 }
                 finally
                 {
-                    if (status == "done") FileCacheInvalidator.NotifyServer("字幕生成");
+                    if (status == "done")
+                    {
+                        var outFile = Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path) + "-C.mkv");
+                        FileCacheInvalidator.NotifySubtitleCreated(path, outFile);
+                    }
                     CompleteTask(id, cts, status, err ?? "");
                 }
             });
@@ -4235,6 +4234,8 @@ public class FavoriteRequest
 public class PlayTabLoadRequest
 {
     public bool ForceRefresh { get; set; }
+    /// <summary>true = 只读取已有缓存；缓存不存在时直接返回空列表（cacheMiss），不启动后台扫描。</summary>
+    public bool CacheOnly { get; set; }
 }
 
 /// <summary>PlayTab 多选播放：生成 .m3u 清单的文件列表（服务器本地路径）+ 客户端 OS。

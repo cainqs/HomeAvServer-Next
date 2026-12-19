@@ -7,6 +7,7 @@ import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
 import { confirmDialog } from '../lib/confirm'
 import { useHotkeys } from '../lib/useHotkeys'
+import { scrollPageToTop } from '../lib/scrollTop'
 
 interface KeepFile {
   fullName: string
@@ -129,9 +130,14 @@ export function ChooseKeepPage() {
     }
   }
 
+  function goPage(next: number) {
+    setPage(next)
+    scrollPageToTop()
+  }
+
   useHotkeys({
-    PageUp: () => setPage((p) => Math.max(0, p - 1)),
-    PageDown: () => setPage((p) => Math.min(totalPages - 1, p + 1)),
+    PageUp: () => { if (page > 0) goPage(page - 1) },
+    PageDown: () => { if (page < totalPages - 1) goPage(page + 1) },
   })
 
   return (
@@ -167,7 +173,7 @@ export function ChooseKeepPage() {
         <div className="mt-4 flex items-center justify-between">
           <span className="text-sm text-[var(--text-muted)]">共 {files.length} 个文件</span>
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={page === 0}>
+            <Button size="sm" variant="outline" onClick={() => goPage(Math.max(0, page - 1))} disabled={page === 0}>
               上一页
             </Button>
             <span className="text-sm text-[var(--text-muted)]">
@@ -176,7 +182,7 @@ export function ChooseKeepPage() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              onClick={() => goPage(Math.min(totalPages - 1, page + 1))}
               disabled={page >= totalPages - 1}
             >
               下一页
