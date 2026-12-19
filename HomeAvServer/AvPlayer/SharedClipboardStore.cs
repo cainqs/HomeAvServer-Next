@@ -69,6 +69,39 @@ public static class SharedClipboardStore
         }
     }
 
+    /// <summary>
+    /// 追加内容（不替换已有内容）：原内容去尾部空行后 + 一个空行（\n\n）+ 追加内容；原内容为空时直接写入追加内容。
+    /// 同样递增 version 并通过 SSE 推送给所有订阅者。
+    /// </summary>
+    public static async Task<Snapshot> AppendAsync(string text, string updatedBy)
+    {
+        var append = text ?? "";
+        await Gate.WaitAsync();
+        try
+        {
+            var current = await GetAsync();
+            if (append.Length == 0) return current;
+            var baseText = (current.Text ?? "").TrimEnd('\r', '\n');
+            var newText = baseText.Length == 0
+                ? append.TrimStart('\r', '\n')
+                : baseText + "\n\n" + append.TrimStart('\r', '\n');
+            var snap = new Snapshot
+            {
+                Text = newText,
+                Version = current.Version + 1,
+                UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                UpdatedBy = updatedBy ?? ""
+            };
+            await new RedisClient().SetASync(Key, JsonConvert.SerializeObject(snap));
+            foreach (var kv in Subscribers) kv.Value.Writer.TryWrite(snap);
+            return snap;
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
     /// <summary>订阅实时变更；返回的 IDisposable 释放时取消订阅。缓冲满时丢弃最旧值。</summary>
     public static IDisposable Subscribe(out ChannelReader<Snapshot> reader)
     {

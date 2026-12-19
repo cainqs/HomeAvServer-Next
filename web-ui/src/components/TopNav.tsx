@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
-import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor, X } from 'lucide-react'
 import { cn } from '../lib/utils'
 import { useCoverMosaic } from '../lib/mosaic'
+import { activateTaskTab, closeTaskTab, taskTabLabel, taskTabTone, useTaskTabs } from '../lib/taskTabs'
 import { get } from '../api/client'
 import { switchMonitorInput } from '../lib/monitorSwitch'
 import { useHotkeys } from '../lib/useHotkeys'
@@ -26,6 +27,9 @@ const FALLBACK_MONITOR_SOURCES: MonitorSource[] = [
 /** 全局顶部导航：管理 / AvPlayer / 爬虫 三系统入口。 */
 export function TopNav() {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const { tabs: taskTabs, activeId: activeTaskTabId } = useTaskTabs()
+  const onTaskWindow = pathname === '/crawler/tasks-window' || pathname.startsWith('/crawler/tasks-window/')
   const [mosaic, setMosaic] = useCoverMosaic()
   const [switching, setSwitching] = useState<string | null>(null)
   const [monitorTip, setMonitorTip] = useState('')
@@ -90,6 +94,16 @@ export function TopNav() {
     }
   }
 
+  function openTaskTab(id: number) {
+    activateTaskTab(id)
+    if (!onTaskWindow) navigate('/crawler/tasks-window')
+  }
+
+  function closeTaskTabAndMaybeLeave(id: number) {
+    const next = closeTaskTab(id)
+    if (onTaskWindow && next == null) navigate('/crawler/tasks')
+  }
+
   function isActive(section: string): boolean {
     if (section === 'avplayer') return pathname.startsWith('/avplayer')
     if (section === 'crawler') return pathname.startsWith('/crawler')
@@ -146,6 +160,41 @@ export function TopNav() {
           </span>
         </button>
       </nav>
+      {/* 爬虫任务详情标签页：位于「脱敏」之后；点击在主界面切换任务详情，切换标签/页面不丢筛选状态 */}
+      {taskTabs.length > 0 && (
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist" aria-label="爬虫任务详情标签页">
+          {taskTabs.map((tab) => {
+            const active = onTaskWindow && tab.id === activeTaskTabId
+            const label = taskTabLabel(tab)
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={active}
+                onClick={() => openTaskTab(tab.id)}
+                title={tab.name || `任务 #${tab.id}`}
+                className={cn(
+                  'group flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors',
+                  active
+                    ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] font-medium text-[var(--text)]'
+                    : 'border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
+                )}
+              >
+                <span className={cn('rounded px-1 py-0.5 text-[10px] font-semibold', taskTabTone(label))}>{label}</span>
+                <span>#{tab.id}</span>
+                <button
+                  type="button"
+                  className="ml-0.5 rounded p-0.5 opacity-60 hover:bg-[var(--border)] hover:opacity-100"
+                  title="关闭标签页"
+                  onClick={(e) => { e.stopPropagation(); closeTaskTabAndMaybeLeave(tab.id) }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
       <div className="ml-auto flex items-center gap-1">
         {monitorTip && (
           <span className="mr-1 hidden max-w-[220px] truncate text-[11px] text-[var(--text-muted)] lg:inline" title={monitorTip}>

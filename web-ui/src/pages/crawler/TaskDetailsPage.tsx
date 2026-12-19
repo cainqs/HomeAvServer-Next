@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Check, Copy, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Plus, Trash2 } from 'lucide-react'
 import { get, post } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { Spinner } from '../../components/ui/spinner'
@@ -11,6 +11,7 @@ import { copyText } from '../../lib/clipboard'
 import { confirmDialog } from '../../lib/confirm'
 import { useHotkeys } from '../../lib/useHotkeys'
 import { scrollPageToTop } from '../../lib/scrollTop'
+import { showGlobalToast } from '../../lib/toast'
 
 interface MagnetInfo {
   id: number
@@ -54,6 +55,8 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   const [selected, setSelected] = useState<Record<number, number>>({})
   // 跨 AV 批量复制成功的反馈
   const [bulkCopiedAt, setBulkCopiedAt] = useState(0)
+  // 「追加115」成功反馈
+  const [bulkAppendedAt, setBulkAppendedAt] = useState(0)
   // 「去115」：页面加载后读取 Redis 中的 115 索引（后端后台定时扫描，不实时查 115）；
   // 开关只做过滤、即时生效，不再每次切换都联网重查
   const [hideIn115, setHideIn115] = useState(false)
@@ -195,8 +198,8 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
     setSelected({})
   }
 
-  async function onCopySelected() {
-    // 遍历所有 selected（不限于当前筛选后的 shown），保证选中的磁力一条不漏
+  // 遍历所有 selected（不限于当前筛选后的 shown），保证选中的磁力一条不漏
+  function collectSelectedUrls(): string[] {
     const urls: string[] = []
     for (const [videoIdStr, magnetId] of Object.entries(selected)) {
       const v = videos.find((x) => x.videoId === Number(videoIdStr))
@@ -204,11 +207,34 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
       const m = v.magnets.find((x) => x.id === magnetId)
       if (m?.magnetUrl) urls.push(m.magnetUrl)
     }
+    return urls
+  }
+
+  async function onCopySelected() {
+    const urls = collectSelectedUrls()
     if (urls.length === 0) return
     // 每个磁力链接之间空一行
     await copyText(urls.join('\n\n'))
     setBulkCopiedAt(Date.now())
     window.setTimeout(() => setBulkCopiedAt(0), 1500)
+  }
+
+  // 把当前选中的磁力（与「复制选中」相同内容）追加到 115 下载页的共享输入框：追加不替换，与原内容之间空一行
+  async function onAppend115() {
+    const urls = collectSelectedUrls()
+    if (urls.length === 0) return
+    try {
+      const r = await post<{ ok: boolean; msg?: string }>('/api/shared/clipboard/append', {
+        text: urls.join('\n\n'),
+        updatedBy: `task:${taskId}`,
+      })
+      if (!r?.ok) throw new Error(r?.msg || '追加失败')
+      setBulkAppendedAt(Date.now())
+      window.setTimeout(() => setBulkAppendedAt(0), 1500)
+      showGlobalToast(`已追加 ${urls.length} 条磁力到 115 共享输入框`)
+    } catch (e) {
+      showGlobalToast(`追加 115 失败：${(e as Error).message}`, false)
+    }
   }
 
   const selectedCount = Object.keys(selected).length
@@ -338,7 +364,15 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
             {bulkCopiedAt > 0 ? <Check size={14} /> : <Copy size={14} />}
             {bulkCopiedAt > 0 ? `已复制 ${selectedCount}` : `复制选中（${selectedCount}）`}
           </button>
-
+          <button
+            type="button"
+            onClick={onAppend115}
+            className="flex items-center gap-1.5 rounded-full border border-[var(--accent)]/60 bg-[var(--bg-card)] px-4 py-2 text-sm font-medium text-[var(--accent)] shadow-lg transition-opacity hover:bg-[var(--accent-soft)]"
+            title="把选中的磁力链接追加到 115 下载页的共享输入框（保留原内容，追加时多空一行）"
+          >
+            {bulkAppendedAt > 0 ? <Check size={14} /> : <Plus size={14} />}
+            {bulkAppendedAt > 0 ? `已追加 ${selectedCount}` : '追加115'}
+          </button>
         </div>
       )}
       {!loading && (

@@ -751,7 +751,24 @@ public class ManagementApi
         .WithName("SetSharedClipboard")
         .WithSummary("写入跨主机共享输入框内容（整体覆盖，清空也会同步到其它端）");
 
-        // SSE 实时推送：客户端用 EventSource 订阅，任一端 PUT 后毫秒级收到新内容（每 15s 发心跳注释）
+        // 追加模式：保留已有内容，原内容与追加内容之间空一行（任务详情页「追加115」用）
+        app.MapPost("/api/shared/clipboard/append", async (HttpContext context) =>
+        {
+            try
+            {
+                var body = await context.Request.ReadFromJsonAsync<SharedClipboardPutRequest>();
+                var text = body?.Text ?? "";
+                if (string.IsNullOrWhiteSpace(text)) return Results.Json(new { ok = false, msg = "追加内容为空" });
+                var snap = await SharedClipboardStore.AppendAsync(text, body?.UpdatedBy ?? "");
+                return Results.Json(new { ok = true, text = snap.Text, version = snap.Version, updatedAt = snap.UpdatedAt, updatedBy = snap.UpdatedBy });
+            }
+            catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
+        })
+        .WithOpenApi()
+        .WithName("AppendSharedClipboard")
+        .WithSummary("追加内容到跨主机共享输入框（保留原内容，中间空一行）");
+
+        // SSE 实时推送：客户端用 EventSource 订阅，任一端 PUT/append 后毫秒级收到新内容（每 15s 发心跳注释）
         app.MapGet("/api/shared/clipboard/stream", async (HttpContext context) =>
         {
             var ct = context.RequestAborted;
