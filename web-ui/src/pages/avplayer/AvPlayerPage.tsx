@@ -326,7 +326,7 @@ export function AvPlayerPage() {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey) doSearch()
           }}
           placeholder="输入番号前缀（如 VDD），多行/逗号批量查找…"
-          className="min-w-[260px] flex-1"
+          className="min-w-0 flex-1 basis-full sm:basis-auto sm:min-w-[260px]"
         />
         <Button onClick={doSearch} disabled={loading || !searchQuery.trim()}>
           <Search size={15} /> 搜索
@@ -365,7 +365,7 @@ export function AvPlayerPage() {
       </div>
 
       {/* 文件夹标签 */}
-      <div className="flex gap-1.5 overflow-x-auto border-b border-[var(--border)] px-4 py-2">
+      <div className="flex gap-1.5 overflow-x-auto scroll-x border-b border-[var(--border)] px-4 py-2">
         <Tab
           active={currentFolder === null && !searching}
           onClick={() => loadVideos(null, 1)}
@@ -411,7 +411,7 @@ export function AvPlayerPage() {
 
         {/* 分页 */}
         {!searching && currentFolder !== 'random' && totalPages > 1 && (
-          <div className="mt-5 flex items-center justify-center gap-1.5">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-1.5">
             <PageButton label="«" disabled={currentPage <= 1} onClick={() => loadVideos(currentFolder, 1)} />
             <PageButton label="‹" disabled={currentPage <= 1} onClick={() => loadVideos(currentFolder, currentPage - 1)} />
             {pageWindow(currentPage, totalPages).map((p, i) =>
@@ -434,12 +434,12 @@ export function AvPlayerPage() {
 
       {/* 播放器浮层 */}
       {playing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={() => setPlayingId(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4" onClick={() => setPlayingId(null)}>
           <div
-            className="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)]"
+            className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)] sm:max-h-full"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2 sm:px-4">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium">{playing.name}</p>
                 {playing.folderLabel && (
@@ -467,7 +467,7 @@ export function AvPlayerPage() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm text-white shadow-lg">
+        <div className="fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg bg-[var(--accent)] px-4 py-2 text-center text-sm text-white shadow-lg">
           {toast}
         </div>
       )}
@@ -481,7 +481,7 @@ function Tab({ active, onClick, children }: { active: boolean; onClick: () => vo
       type="button"
       onClick={onClick}
       className={cn(
-        'shrink-0 rounded-full px-3.5 py-1.5 text-xs transition-colors',
+        'shrink-0 rounded-full px-3.5 py-2 text-xs transition-colors md:py-1.5',
         active
           ? 'bg-[var(--accent)] text-white'
           : 'bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text)]',

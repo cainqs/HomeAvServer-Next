@@ -17,7 +17,7 @@ export function confirmDialog(
 
     const box = document.createElement('div')
     box.style.cssText =
-      'width:100%;max-width:420px;border-radius:12px;border:1px solid var(--border,#333);background:var(--bg-card,#1e222a);color:var(--text,#e5e7eb);box-shadow:0 12px 40px rgba(0,0,0,.45);padding:18px 20px;font-size:14px;line-height:1.6;'
+      'width:100%;max-width:420px;max-height:calc(100dvh - 32px);overflow-y:auto;border-radius:12px;border:1px solid var(--border,#333);background:var(--bg-card,#1e222a);color:var(--text,#e5e7eb);box-shadow:0 12px 40px rgba(0,0,0,.45);padding:18px 20px;font-size:14px;line-height:1.6;'
 
     const h = document.createElement('div')
     h.textContent = title
@@ -28,18 +28,18 @@ export function confirmDialog(
     p.style.cssText = 'color:var(--text-muted,#9ca3af);white-space:pre-wrap;word-break:break-word;'
 
     const row = document.createElement('div')
-    row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:18px;'
+    row.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px;'
 
     const cancel = document.createElement('button')
     cancel.type = 'button'
     cancel.textContent = cancelText
     cancel.style.cssText =
-      'padding:6px 14px;border-radius:8px;border:1px solid var(--border,#444);background:transparent;color:var(--text,#e5e7eb);cursor:pointer;font-size:13px;'
+      'min-height:40px;padding:8px 16px;border-radius:8px;border:1px solid var(--border,#444);background:transparent;color:var(--text,#e5e7eb);cursor:pointer;font-size:13px;'
 
     const ok = document.createElement('button')
     ok.type = 'button'
     ok.textContent = confirmText
-    ok.style.cssText = `padding:6px 14px;border-radius:8px;border:1px solid transparent;background:${
+    ok.style.cssText = `min-height:40px;padding:8px 16px;border-radius:8px;border:1px solid transparent;background:${
       danger ? 'var(--danger,#ef4444)' : 'var(--accent,#3b82f6)'
     };color:#fff;cursor:pointer;font-size:13px;font-weight:600;`
 

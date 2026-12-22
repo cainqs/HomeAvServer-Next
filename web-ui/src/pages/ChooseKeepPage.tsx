@@ -148,7 +148,7 @@ export function ChooseKeepPage() {
       <p className="mt-1 text-sm text-[var(--text-muted)]">浏览文件夹，勾选卡片；默认删除所选，勾选「保留所选（删除其余）」时删除未选中的</p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
+        <CardContent className="flex flex-wrap gap-3 pt-5">
           <FolderPicker value={path} onChange={setPath} />
           <Button onClick={onLoad} disabled={loading || !path}>
             {loading ? '加载中...' : '加载'}
@@ -172,7 +172,7 @@ export function ChooseKeepPage() {
       {msg && <p className="mt-3 text-sm text-[var(--text)]">{msg}</p>}
 
       {files.length > 0 && (
-        <div className="mt-4 flex items-center justify-between">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm text-[var(--text-muted)]">共 {files.length} 个文件</span>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => goPage(Math.max(0, page - 1))} disabled={page === 0}>

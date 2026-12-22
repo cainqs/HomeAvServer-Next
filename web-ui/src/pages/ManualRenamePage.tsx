@@ -149,7 +149,7 @@ export function ManualRenamePage() {
       <p className="mt-1 text-sm text-[var(--text-muted)]">逐个文件匹配番号并重命名</p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
+        <CardContent className="flex flex-wrap gap-3 pt-5">
           <FolderPicker value={path} onChange={setPath} />
           <Button onClick={onList} disabled={listing || !path}>
             {listing ? '加载中...' : '加载文件'}
@@ -196,7 +196,7 @@ export function ManualRenamePage() {
         {/* Match panel */}
         <Card>
           <CardHeader>
-            <CardTitle>{selected ? `匹配：${selected.name}` : '选择一个文件'}</CardTitle>
+            <CardTitle className="break-all">{selected ? `匹配：${selected.name}` : '选择一个文件'}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             {matching && (
@@ -231,7 +231,7 @@ export function ManualRenamePage() {
                   </div>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button onClick={onExecute} disabled={saving || !finalName.trim()}>
                     {saving ? '移动中...' : '重命名并移动'}
                   </Button>

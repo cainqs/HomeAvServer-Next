@@ -834,7 +834,7 @@ export function PlayPage() {
                     e.currentTarget.value = ''
                     if (v) applySelection(v)
                   }}
-                  className="mt-1 h-6 px-1 text-[10px]"
+                  className="mt-1 h-9 px-2 text-[11px] md:h-6 md:px-1 md:text-[10px]"
                   title="按演员/导演/发行商/番号筛选当前页面"
                 >
                   <option value="" disabled>
@@ -875,10 +875,10 @@ export function PlayPage() {
                 <p className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">{f.actors.join(' / ')}</p>
               )}
             </div>
-            <div className="absolute inset-x-0 bottom-0 hidden justify-center gap-1 bg-black/70 p-1.5 group-hover:flex">
+            <div className="hover-actions absolute inset-x-0 bottom-0 justify-center gap-1 border-t border-[var(--border)] bg-[var(--bg-hover)] p-1.5 md:border-0 md:bg-black/70">
               <button
                 type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
+                className="rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                 onClick={(e) => {
                   e.stopPropagation()
                   void playSingleLocal(f.filePath)
@@ -888,7 +888,7 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
+                className="rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                 onClick={(e) => {
                   e.stopPropagation()
                   onRefreshCover(f.filePath)
@@ -898,7 +898,7 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                className="flex items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
+                className="flex items-center gap-1 rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                 onClick={(e) => {
                   e.stopPropagation()
                   void generateSubtitle(f.filePath)
@@ -909,7 +909,7 @@ export function PlayPage() {
               {fileControl && (
                 <button
                   type="button"
-                  className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--danger)] transition-colors hover:bg-[var(--danger-solid)] hover:text-white active:brightness-90"
+                  className="rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--danger)] transition-colors hover:bg-[var(--danger-solid)] hover:text-white active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                   onClick={(e) => {
                     e.stopPropagation()
                     onDelete(f.filePath)

@@ -68,7 +68,7 @@ export function RemoveFolderPage() {
       </p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
+        <CardContent className="flex flex-wrap gap-3 pt-5">
           <FolderPicker value={path} onChange={setPath} />
           <Button onClick={onScan} disabled={scanning || !path}>
             {scanning ? '扫描中...' : '扫描'}
@@ -96,8 +96,8 @@ export function RemoveFolderPage() {
             <CardTitle>扫描结果：{scanOp.total} 个文件</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="max-h-96 overflow-auto rounded-lg border border-[var(--border)]">
-              <table className="w-full text-sm">
+            <div className="scroll-x max-h-96 overflow-auto rounded-lg border border-[var(--border)]">
+              <table className="w-full min-w-[560px] text-sm">
                 <thead className="sticky top-0 bg-[var(--bg-hover)] text-left text-xs text-[var(--text-muted)]">
                   <tr>
                     <th className="px-3 py-2">文件</th>

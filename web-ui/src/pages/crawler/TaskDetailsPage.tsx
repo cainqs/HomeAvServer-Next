@@ -246,8 +246,8 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
 
   return (
     <div className="p-6" ref={topRef}>
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!embedded && (
             <Button variant="ghost" size="sm" onClick={() => navigate('/crawler/tasks')}>
               <ArrowLeft size={15} /> 返回
@@ -354,7 +354,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
 
       {/* 悬浮按钮组：仅在有选中磁力时显示 */}
       {selectedCount > 0 && (
-        <div className="fixed right-6 top-20 z-40 flex items-center gap-2">
+        <div className="fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-40 flex flex-wrap items-center justify-end gap-2 sm:inset-x-auto sm:bottom-auto sm:right-6 sm:top-20">
           <button
             type="button"
             onClick={onCopySelected}

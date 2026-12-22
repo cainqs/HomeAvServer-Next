@@ -890,7 +890,7 @@ export function ConfigPage() {
             <p className="text-xs text-[var(--text-muted)]">还没有驱动器，点击右上角「添加驱动器」。</p>
           )}
           {driveRows.map((d, i) => (
-            <div key={i} className="flex items-center gap-2">
+            <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
               <HardDrive size={15} className="shrink-0 text-[var(--accent)]" />
               <Input
                 className="w-20 shrink-0 text-center font-semibold"
@@ -900,6 +900,7 @@ export function ConfigPage() {
                 onChange={(e) => patchDrive(i, { letter: e.target.value })}
               />
               <FolderPicker
+                className="order-last sm:order-none"
                 value={d.mountPath}
                 onChange={(v) => patchDrive(i, { mountPath: v })}
                 placeholder={d.mountPath.startsWith('/') ? '挂载路径，如 /Volumes/G 或 ~/mnt/G' : '挂载路径，如 G:\ 或 /Volumes/G'}
@@ -907,6 +908,7 @@ export function ConfigPage() {
               <Button
                 variant="ghost"
                 size="sm"
+                className="ml-auto sm:ml-0"
                 title="移除该驱动器"
                 onClick={() => removeDrive(i)}
               >
@@ -1284,7 +1286,7 @@ export function ConfigPage() {
             </Field>
           </div>
           <div>
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-[var(--text-muted)]">设备 Key 列表（名称 → device_key）</span>
               <Button variant="outline" size="sm" onClick={() => setBarkKeyRows((rows) => [...rows, { name: '', value: '' }])}>
                 添加设备
@@ -1292,23 +1294,25 @@ export function ConfigPage() {
             </div>
             <div className="space-y-2">
               {barkKeyRows.map((row, i) => (
-                <div key={i} className="flex items-center gap-2">
+                <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                   <Input
-                    className="max-w-[200px]"
+                    className="w-full sm:max-w-[200px]"
                     placeholder="名称（如 device1）"
                     value={row.name}
                     onChange={(e) =>
                       setBarkKeyRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, name: e.target.value } : r)))
                     }
                   />
-                  <PasswordInput
-                    placeholder="device_key"
-                    value={row.value}
-                    onChange={(e) =>
-                      setBarkKeyRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, value: e.target.value } : r)))
-                    }
-                  />
-                  <Button variant="ghost" size="sm" onClick={() => setBarkKeyRows((rows) => rows.filter((_, idx) => idx !== i))}>
+                  <div className="min-w-0 flex-1">
+                    <PasswordInput
+                      placeholder="device_key"
+                      value={row.value}
+                      onChange={(e) =>
+                        setBarkKeyRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, value: e.target.value } : r)))
+                      }
+                    />
+                  </div>
+                  <Button variant="ghost" size="sm" className="ml-auto sm:ml-0" onClick={() => setBarkKeyRows((rows) => rows.filter((_, idx) => idx !== i))}>
                     移除
                   </Button>
                 </div>

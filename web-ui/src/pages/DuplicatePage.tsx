@@ -295,7 +295,7 @@ export function DuplicatePage() {
       <div className="mt-4 space-y-3">
         {groups.map((g) => (
           <Card key={g.code}>
-            <div className="flex w-full items-center gap-2 px-5 py-2.5">
+            <div className="flex w-full items-center gap-2 px-3 py-2.5 sm:px-5">
               <button
                 type="button"
                 className="flex flex-1 items-center gap-2 text-left text-sm hover:text-[var(--text)]"
@@ -314,7 +314,7 @@ export function DuplicatePage() {
                 {g.files.map((f) => (
                   <label
                     key={f.fullName}
-                    className={`flex cursor-pointer items-center gap-3 px-5 py-2 text-sm hover:bg-[var(--bg-hover)] ${
+                    className={`flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm hover:bg-[var(--bg-hover)] sm:flex-nowrap sm:px-5 sm:py-2 ${
                       f.isDelete ? 'opacity-60' : ''
                     }`}
                   >
@@ -325,12 +325,12 @@ export function DuplicatePage() {
                       className="accent-[var(--accent)]"
                     />
                     <span
-                      className={`flex min-w-0 flex-1 items-baseline gap-1.5 truncate ${
+                      className={`flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 ${
                         f.isDelete ? 'line-through' : ''
                       }`}
                       title={f.changeName && f.newFullName ? `将重命名为 ${f.newFullName}` : f.fullName}
                     >
-                      <span className="truncate">{f.name}</span>
+                      <span className="min-w-0 max-w-full truncate">{f.name}</span>
                       {f.changeName && f.newFullName && (
                         <>
                           <span className="shrink-0 text-[var(--text-muted)]">→</span>
@@ -357,18 +357,18 @@ export function DuplicatePage() {
 
       {thumbs && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6"
           onClick={() => setThumbs(null)}
         >
           <div
-            className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)]"
+            className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)] sm:max-h-full"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-2">
               <span className="text-sm font-semibold text-[var(--accent)]">{thumbs.code}</span>
               <button
                 type="button"
-                className="text-[var(--text-muted)] hover:text-[var(--text)]"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] md:h-auto md:w-auto md:rounded-none md:hover:bg-transparent"
                 onClick={() => setThumbs(null)}
               >
                 <X size={18} />

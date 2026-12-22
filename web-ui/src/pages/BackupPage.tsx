@@ -230,7 +230,7 @@ export function BackupPage() {
       )}
 
       <Card className="mt-6">
-        <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>立即备份</CardTitle>
           <Button onClick={openBackupDialog} disabled={backingUp || !status?.dbConnected}>
             <DatabaseBackup size={15} /> {backingUp ? '备份中…' : '立即备份'}
@@ -252,9 +252,9 @@ export function BackupPage() {
       </Card>
 
       {showBackupDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setShowBackupDialog(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4" onClick={() => setShowBackupDialog(false)}>
           <div className="w-full max-w-xl" onClick={(e) => e.stopPropagation()}>
-            <Card>
+            <Card className="max-h-[calc(100dvh-1.5rem)] overflow-y-auto">
               <CardHeader><CardTitle>选择备份文件夹</CardTitle></CardHeader>
               <CardContent className="space-y-4">
                 <p className="text-xs text-[var(--text-muted)]">点击输入框选择备份 zip 保存到哪个文件夹（本机服务端路径）。</p>
@@ -284,7 +284,7 @@ export function BackupPage() {
                 setRestoreMsg('')
                 setRestoreOpId(null)
               }}
-              className="text-sm text-[var(--text)]"
+              className="max-w-full text-sm text-[var(--text)]"
             />
             <Button onClick={restoreSelected} disabled={uploading || !file || !!restoreOpId}>
               <ArchiveRestore size={15} /> {uploading ? '上传中…' : '从所选文件恢复'}
@@ -336,7 +336,7 @@ export function BackupPage() {
                 type="file"
                 accept=".zip,application/zip"
                 onChange={(e) => { setConfigFile(e.target.files?.[0] ?? null); setConfigError(''); setConfigMsg('') }}
-                className="text-sm text-[var(--text)]"
+                className="max-w-full text-sm text-[var(--text)]"
               />
               <Button variant="danger" onClick={restoreConfig} disabled={configRestoring || !configFile}>
                 <Upload size={15} /> {configRestoring ? '恢复中…' : '恢复配置'}

@@ -192,12 +192,12 @@ export function TasksPage() {
 
   return (
     <div className="p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">爬取任务</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">共 {totalCount} 个任务</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {selected.size > 0 && (
             <Button variant="secondary" onClick={removeSelected} disabled={batchDeleting}>
               <Trash2 size={15} className="text-[var(--danger)]" />
@@ -244,7 +244,7 @@ export function TasksPage() {
                 }}
               >
               <Card
-                className="flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:border-[var(--accent)]"
+                className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 transition-colors hover:border-[var(--accent)] sm:flex-nowrap sm:px-4"
               >
                 <input
                   type="checkbox"
@@ -253,9 +253,9 @@ export function TasksPage() {
                   onClick={(e) => e.stopPropagation()}
                   onChange={() => toggleSelect(t.id)}
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate font-medium">{t.name}</span>
+                <div className="min-w-0 flex-1 basis-[calc(100%-2rem)] sm:basis-auto">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 truncate font-medium">{t.name}</span>
                     {statusPill(t.status)}
                     <Pill>{t.source}</Pill>
                   </div>
@@ -263,7 +263,8 @@ export function TasksPage() {
                     开始 {fmtTime(t.startedAt)} · 结束 {fmtTime(t.endedAt)}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-4 text-xs text-[var(--text-muted)]">
+                <div className="ml-auto flex shrink-0 items-center gap-1 sm:ml-0 sm:gap-3">
+                <div className="mr-2 flex items-center gap-3 text-xs text-[var(--text-muted)] sm:mr-0 sm:gap-4">
                   <span>{t.videoCount} 视频</span>
                   <span>{t.magnetCount} 磁力</span>
                 </div>
@@ -303,6 +304,7 @@ export function TasksPage() {
                 >
                   <Trash2 size={15} className="text-[var(--danger)]" />
                 </Button>
+                </div>
               </Card>
               </a>
             ))}
@@ -328,11 +330,11 @@ export function TasksPage() {
       {/* 任务日志弹窗：点 X 或点遮罩（弹窗外部分）关闭 */}
       {logTask && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6"
           onClick={closeLogs}
         >
           <div
-            className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)]"
+            className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card)] sm:max-h-full"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2">
@@ -355,7 +357,7 @@ export function TasksPage() {
                 <X size={18} />
               </button>
             </div>
-            <div className="max-h-[70vh] overflow-y-auto bg-black/30 p-4">
+            <div className="max-h-[65dvh] overflow-y-auto bg-black/30 p-3 sm:max-h-[70vh] sm:p-4">
               {logsLoading && logs.length === 0 && (
                 <p className="text-xs text-[var(--text-muted)]">加载中…</p>
               )}

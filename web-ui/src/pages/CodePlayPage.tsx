@@ -110,7 +110,7 @@ export function CodePlayPage() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Input
-              className="flex-1 min-w-60"
+              className="min-w-0 flex-1 sm:min-w-60"
               value={mountPrefix}
               onChange={(e) => {
                 const v = e.target.value
@@ -151,7 +151,7 @@ export function CodePlayPage() {
               onChange={(e) => setInput(e.target.value)}
             />
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button onClick={onFind} disabled={searching || !input.trim()}>
               <SearchCode size={15} />
               {searching ? '查找中...' : '查找'}
@@ -184,8 +184,8 @@ export function CodePlayPage() {
       )}
 
       {matches.length > 0 && (
-        <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
-          <table className="w-full text-sm">
+        <div className="scroll-x mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
+          <table className="w-full min-w-[640px] text-sm">
             <thead className="bg-[var(--bg-hover)] text-left text-xs text-[var(--text-muted)]">
               <tr>
                 <th className="px-3 py-2">番号</th>

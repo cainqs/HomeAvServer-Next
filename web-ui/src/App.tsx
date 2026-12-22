@@ -34,7 +34,7 @@ export default function App() {
     if (onTaskWindow) setTaskWindowMounted(true)
   }, [onTaskWindow])
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+    <div className="app-shell flex flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
       <TopNav />
       <div className="flex min-h-0 flex-1">
         {/* 普通页面路由；打开爬虫任务标签页后与任务详情区互斥显示（详情区保持挂载以保留筛选/滚动状态） */}

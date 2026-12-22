@@ -75,6 +75,13 @@ Settings are static classes under `Managers.Settings/` (`AppSetting`, `FolderSet
 
 The AvPlayer/Management HTTP endpoints are defined in `HomeAvServer/AvPlayer/` (`AvPlayerApi.cs`, `ManagementApi.cs`) and shared by WinForms (local mode) and HomeAvServerHeadless. There is no NSwag-generated client — the web UI (`web-ui/`) is a React app that talks to these endpoints directly. Rebuild it with `bash web-ui/build.sh`, which publishes the bundle to `HomeAvServer/wwwroot/portal`.
 
+### Web UI responsive constraints (`web-ui/`)
+
+- The portal is mobile-portrait friendly (target 360–430px wide) **without changing desktop (≥1024/1280px) layout**: breakpoints use Tailwind `md`/`lg` (mobile styles are `<768px` or `md:` overrides). Keep the desktop single-row `TopNav` (≥md) and desktop 228px `ManageLayout` sidebar; on `<md` `TopNav` wraps (monitor shortcuts + mosaic remain reachable) and `ManageLayout` shows a page-title bar that opens a navigation drawer.
+- App shell uses `.app-shell` (`100vh` fallback + `100dvh`) and inner scroll containers (`main`, `AvPlayerPage`, `CrawlerLayout`, task detail tabs). Include `env(safe-area-inset-*)` padding on the top bar, drawer, fixed action buttons, and toasts; `index.html` keeps `viewport-fit=cover`.
+- Do not add new hover-only actions: wrap card action overlays in `.hover-actions` (visible on touch/narrow screens, hover/focus-only on desktop). Wide tables go in `overflow-x-auto` / `.scroll-x` containers with a `min-w-[...]`, toolbars use `flex-wrap`, and `FolderPicker` uses `basis-full sm:basis-0` so it takes a full row on mobile.
+- `bash web-ui/build.sh` runs `tsc -b && vite build` and publishes to `HomeAvServer/wwwroot/portal`; verify at 390×844 (mobile) and 1440×900 (desktop) for no horizontal overflow.
+
 ### UI structure
 
 `Main.cs` is a tabbed form. Tab names follow the pattern `*Tab` (e.g., `ManualRenameTab`, `RemoveDuplicateTab`, `GlobalDuplicationTab`, `PlayRecentTab`). Keyboard shortcuts (Space to play in PotPlayer, Delete to remove files, Backspace to mark unplayed) are handled in `Main_KeyDown`. Custom controls `AvItem` and `Thumbnail` display media items with thumbnails.

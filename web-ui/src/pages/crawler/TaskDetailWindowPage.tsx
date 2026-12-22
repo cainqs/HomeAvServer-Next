@@ -45,7 +45,7 @@ export function TaskDetailWindowPage() {
         {tabs.map((tab) => {
           const active = tab.id === activeId
           return (
-            <div key={tab.id} className={cn('h-full overflow-y-auto', !active && 'hidden')}>
+            <div key={tab.id} className={cn('h-full overflow-y-auto overscroll-y-contain pb-[env(safe-area-inset-bottom)]', !active && 'hidden')}>
               <TaskDetailsPage
                 taskId={String(tab.id)}
                 embedded

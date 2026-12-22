@@ -39,6 +39,7 @@ HomeAvServer 为「**NAS + 常开小主机**」的家庭组合而设计，让合
 - **DB 备份 / 恢复**：导出/导入 PostgreSQL 全量 zip；支持立即备份到指定文件夹、备份恢复页导入备份
 - **缓存**：Redis（CSRedis + StackExchange.Redis）
 - **多端**：Windows 桌面客户端（WinForms）+ 跨平台无头服务（macOS / Windows / Linux）+ 桌面 WebView 壳（HomeAvDesktop）
+- **手机竖屏 H5 适配**：门户 Web UI 针对手机竖屏（约 360–430px 宽）做了响应式改造——顶部导航自动换行/横向滑动（显示器快捷切换与「脱敏」开关在手机端仍可用）、管理台侧栏在窄屏改为「当前页面标题 + 抽屉菜单」、多列网格折成单列、宽表格放入容器内横向滚动、弹窗限制高度并内部滚动、卡片悬浮操作在触屏/窄屏常驻、使用 `100dvh` 与 iOS 安全区（`env(safe-area-inset-*)`）；断点统一用 Tailwind `md`（≥768px），桌面横屏（≥1024/1280px）与桌面 WebView 壳外观保持不变
 
 ## 两种运行形态
 

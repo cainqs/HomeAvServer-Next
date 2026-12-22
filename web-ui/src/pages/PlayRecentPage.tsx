@@ -207,7 +207,7 @@ export function PlayRecentPage() {
       </p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
+        <CardContent className="flex flex-wrap gap-3 pt-5">
           <FolderPicker value={path} onChange={setPath} />
           <Button onClick={onLoad} disabled={loading || !path}>
             {loading ? '加载中...' : '加载'}
@@ -235,8 +235,8 @@ export function PlayRecentPage() {
       )}
 
       {files.length > 0 && (
-        <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
-          <table className="w-full table-fixed text-sm">
+        <div className="scroll-x mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
+          <table className="w-full min-w-[760px] table-fixed text-sm">
             <colgroup>
               <col className="w-[45%]" />
               <col className="w-[9%]" />

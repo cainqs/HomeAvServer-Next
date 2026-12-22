@@ -318,7 +318,7 @@ export function DashboardPage() {
 
   return (
     <div className="p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">仪表盘</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">各组件连接情况与在线用户</p>
@@ -364,7 +364,7 @@ export function DashboardPage() {
           {/* 组件健康状态 */}
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Database size={16} /> Redis
                 </CardTitle>
@@ -390,7 +390,7 @@ export function DashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Server size={16} /> PostgreSQL
                 </CardTitle>
@@ -407,7 +407,7 @@ export function DashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Bell size={16} /> Bark 推送
                 </CardTitle>
@@ -479,7 +479,7 @@ export function DashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <ShieldCheck size={16} /> 抓取方式
                 </CardTitle>
@@ -544,7 +544,7 @@ export function DashboardPage() {
 
           {/* 115 登录会话（共享缓存：WinForms 面板与这里都会读写） */}
           <Card className="mt-4">
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
                 <Cloud size={16} /> 115 会话
               </CardTitle>
@@ -599,7 +599,7 @@ export function DashboardPage() {
 
           {/* Everything 搜索 */}
           <Card className="mt-4">
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
                 <Search size={16} /> 文件搜索
               </CardTitle>
@@ -658,7 +658,7 @@ export function DashboardPage() {
           {/* 在线用户 + 子服务 */}
           <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Users size={16} /> 在线用户
                 </CardTitle>
@@ -693,13 +693,13 @@ export function DashboardPage() {
               </CardHeader>
               <CardContent className="space-y-2">
                 {status.services.map((s) => (
-                  <div key={s.name} className="flex items-center justify-between gap-3 text-sm">
-                    <span className="text-[var(--text-muted)]">{s.name}</span>
+                  <div key={s.name} className="flex items-start justify-between gap-3 text-sm">
+                    <span className="shrink-0 text-[var(--text-muted)]">{s.name}</span>
                     <a
                       href={s.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-mono text-[var(--accent)] hover:underline"
+                      className="min-w-0 break-all text-right font-mono text-[var(--accent)] hover:underline"
                     >
                       {s.url}
                     </a>
