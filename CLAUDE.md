@@ -81,6 +81,7 @@ The AvPlayer/Management HTTP endpoints are defined in `HomeAvServer/AvPlayer/` (
 - App shell uses `.app-shell` (`100vh` fallback + `100dvh`) and inner scroll containers (`main`, `AvPlayerPage`, `CrawlerLayout`, task detail tabs). Include `env(safe-area-inset-*)` padding on the top bar, drawer, fixed action buttons, and toasts; `index.html` keeps `viewport-fit=cover`.
 - Do not add new hover-only actions: wrap card action overlays in `.hover-actions` (visible on touch/narrow screens, hover/focus-only on desktop). Wide tables go in `overflow-x-auto` / `.scroll-x` containers with a `min-w-[...]`, toolbars use `flex-wrap`, and `FolderPicker` uses `basis-full sm:basis-0` so it takes a full row on mobile.
 - `bash web-ui/build.sh` runs `tsc -b && vite build` and publishes to `HomeAvServer/wwwroot/portal`; verify at 390×844 (mobile) and 1440×900 (desktop) for no horizontal overflow.
+- Mobile browsers cannot launch desktop players (`iina://` / `potplayer://`), so `playSingleLocal`/`playLocalList`/`playLocal` short-circuit via `isMobileBrowser()` to `playOnlinePaths()` (`web-ui/src/lib/onlinePlayer.ts`): it resolves each path with `/av/api/videos/resolve?path=` and opens `<OnlinePlayerOverlay />` (mounted in `App.tsx`), which plays `/av/stream/{id}` in a native `<video>` with queue prev/next. Pages use the shared `playPaths()` helper from `playPlaylist.ts` for consistent messages; desktop behavior stays the local player / `.m3u` playlist path.
 
 ### UI structure
 

@@ -1,6 +1,18 @@
 import { post } from '../../api/client'
-import { detectOs, playLocal, setMountRoot, toWindowsPath, windowsToLocalPath } from './playLocal'
+import {
+  detectOs,
+  isMobileBrowser,
+  localPlayFailMessage,
+  localPlayListSuccessMessage,
+  localPlaySuccessMessage,
+  playLocal,
+  setMountRoot,
+  toWindowsPath,
+  windowsToLocalPath,
+} from './playLocal'
 import { getDesktopNative } from '../../lib/desktop'
+import { playOnlinePaths } from '../../lib/onlinePlayer'
+import { copyText } from '../../lib/clipboard'
 
 export interface PlaylistTarget {
   /** 交给 playLocal 的 deep-link 目标：mac = 本地 .m3u 文件路径，win = HTTP .m3u URL。 */
@@ -59,6 +71,7 @@ export async function buildPlaylist(filePaths: string[]): Promise<PlaylistTarget
  */
 export async function playLocalList(filePaths: string[]): Promise<boolean> {
   if (!filePaths || filePaths.length === 0) return false
+  if (isMobileBrowser()) return playOnlinePaths(filePaths)
   const os = detectOs()
   const native = getDesktopNative()
   if (os === 'win' && native && typeof native.playLocalPaths === 'function' && filePaths.every((p) => !/^https?:\/\//i.test(p))) {
@@ -82,6 +95,7 @@ export async function playLocalList(filePaths: string[]): Promise<boolean> {
  */
 export async function playSingleLocal(filePath: string): Promise<boolean> {
   if (!filePath) return false
+  if (isMobileBrowser()) return playOnlinePaths([filePath])
   const os = detectOs()
   if (os === 'win') {
     const native = getDesktopNative()
@@ -99,6 +113,35 @@ export async function playSingleLocal(filePath: string): Promise<boolean> {
     return playLocal(filePath)
   }
   return playLocal(filePath)
+}
+
+/**
+ * 播放一组路径的统一入口（页面共用）：
+ *  - 手机/平板：解析为 AvPlayer 流并打开浏览器内在线播放浮层。
+ *  - 桌面：多文件优先生成播放列表（失败时回退「第 1 个 + 其余路径复制到剪贴板」），单文件直接拉起本地播放器。
+ * 返回是否成功播放与给用户看的提示文案。
+ */
+export async function playPaths(filePaths: string[]): Promise<{ ok: boolean; message: string }> {
+  const list = (filePaths ?? []).filter(Boolean)
+  if (list.length === 0) return { ok: false, message: '' }
+  if (isMobileBrowser()) {
+    const ok = await playOnlinePaths(list)
+    return { ok, message: ok ? (list.length > 1 ? localPlayListSuccessMessage(list.length) : localPlaySuccessMessage()) : localPlayFailMessage() }
+  }
+  if (list.length > 1) {
+    const ok = await playLocalList(list)
+    if (ok) return { ok: true, message: localPlayListSuccessMessage(list.length) }
+  }
+  const ok = await playSingleLocal(list[0])
+  if (list.length > 1) {
+    const rest = toClipboardPaths(list.slice(1)).join('\n')
+    copyText(rest)
+    return {
+      ok,
+      message: `已在本地打开第 1 个，剩余 ${list.length - 1} 个路径已复制到剪贴板${ok ? '' : `（${localPlayFailMessage()}）`}`,
+    }
+  }
+  return { ok, message: ok ? localPlaySuccessMessage() : localPlayFailMessage() }
 }
 
 /**

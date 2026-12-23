@@ -6,9 +6,8 @@ import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Spinner } from '../components/ui/spinner'
 import { addFavoriteCodes } from '../lib/favorites'
-import { getMountPrefix, localPlayFailMessage, setMountPrefix, setMountRoot } from '../components/player/playLocal'
-import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
-import { copyText } from '../lib/clipboard'
+import { getMountPrefix, isMobileBrowser, setMountPrefix, setMountRoot } from '../components/player/playLocal'
+import { playPaths, playSingleLocal } from '../components/player/playPlaylist'
 import { generateSubtitle } from '../lib/subtitle'
 import { isChineseSubtitleName } from '../lib/chineseSubtitle'
 import { ChinesePill } from '../components/ChinesePill'
@@ -79,28 +78,19 @@ export function CodePlayPage() {
   async function onPlayAllLocal() {
     if (matches.length === 0) return
     const list = matches.map((m) => m.file)
-    // 多选：走后端生成 .m3u，IINA/PotPlayer 精确按选中清单播放（不再把整个同目录塞进播放列表）。
-    if (list.length > 1) {
-      const ok = await playLocalList(list)
-      if (ok) {
-        setMsg(`已按选中顺序打开本地播放器（${list.length} 个）`)
-        return
-      }
-    }
-    const ok = await playSingleLocal(list[0])
-    if (list.length > 1) {
-      const rest = toClipboardPaths(list.slice(1)).join('\n')
-      copyText(rest)
-      setMsg(`已在本地打开第 1 个，剩余 ${list.length - 1} 个路径已复制到剪贴板${ok ? '' : `（${localPlayFailMessage()}）`}`)
-    } else {
-      setMsg(ok ? '已在本地打开播放器' : localPlayFailMessage())
-    }
+    // 手机端走浏览器内在线播放（AvPlayer 流）；桌面端走本地播放器 / 播放列表，逻辑见 playPaths。
+    const { message } = await playPaths(list)
+    if (message) setMsg(message)
   }
 
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">番号播放</h1>
-      <p className="mt-1 text-sm text-[var(--text-muted)]">输入番号（可多个，换行/逗号分隔），查找本地文件并在当前电脑打开</p>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">
+        {isMobileBrowser()
+          ? '输入番号（可多个，换行/逗号分隔），查找本地文件并在当前浏览器内在线播放'
+          : '输入番号（可多个，换行/逗号分隔），查找本地文件并在当前电脑打开'}
+      </p>
 
       <Card className="mt-6">
         <CardContent className="space-y-3 pt-5">
@@ -161,7 +151,7 @@ export function CodePlayPage() {
               onClick={onPlayAllLocal}
               disabled={matches.length === 0}
             >
-              <Play size={15} /> 本地播放全部
+              <Play size={15} /> {isMobileBrowser() ? '在线播放全部' : '本地播放全部'}
             </Button>
             <Button
               variant="outline"
@@ -210,7 +200,7 @@ export function CodePlayPage() {
                   <td className="px-3 py-2 text-right">
                     <div className="flex justify-end gap-1">
                       <Button size="sm" onClick={() => void playSingleLocal(m.file)}>
-                        <ExternalLink size={14} /> 本地播放
+                        <ExternalLink size={14} /> {isMobileBrowser() ? '在线播放' : '本地播放'}
                       </Button>
                       <Button size="sm" variant="outline" onClick={() => void generateSubtitle(m.file)} title="提交到字幕生成任务">
                         <Subtitles size={14} /> 生成字幕
