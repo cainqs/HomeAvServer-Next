@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Sockets;
 
@@ -98,6 +99,10 @@ public class AvPlayerService : IDisposable
         // ── Build ASP.NET Core app ──
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://{AvPlayerSetting.Host}:{AvPlayerSetting.Port}");
+        // 降低日志体积：框架请求日志降为 Warning，Kestrel 断开警告降为 Error。
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Error);
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Limits.MaxRequestBodySize = null;

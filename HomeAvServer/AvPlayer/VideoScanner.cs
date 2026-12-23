@@ -38,6 +38,17 @@ public class VideoScanner
         "HomeAvServer");
     private static readonly string CacheFile = Path.Combine(CacheDir, "avplayer-cache.json");
 
+    /// <summary>回收站目录（任意层级的 .trash）不参与 AvPlayer 索引。</summary>
+    private static bool IsTrashPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        foreach (var seg in path.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.Equals(seg, ".trash", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     public List<VideoInfo> GetVideos(int? folderIndex = null, long minSize = 0)
     {
         lock (_lock)
@@ -198,6 +209,16 @@ public class VideoScanner
             // Sort by path for stable IDs
             results.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.Ordinal));
 
+            // 去重：缓存损坏/历史重复条目不应进入索引（同一路径只保留一条）
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var deduped = new List<VideoInfo>(results.Count);
+            foreach (var v in results)
+            {
+                if (IsTrashPath(v.Path)) continue;
+                if (seenPaths.Add(v.Path)) deduped.Add(v);
+            }
+            results = deduped;
+
             allVideos.AddRange(results);
             folders.Add(new FolderInfo
             {
@@ -264,8 +285,12 @@ public class VideoScanner
 
             if (reused)
             {
+                // 历史缓存可能含重复条目或 .trash 条目：复用前按路径去重并跳过回收站
+                var reusedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var v in cachedFiles!)
                 {
+                    if (IsTrashPath(v.Path)) continue;
+                    if (!reusedPaths.Add(v.Path)) continue;
                     v.FolderIndex = folderIndex;
                     v.FolderLabel = folderLabel;
                     results.Add(v);
@@ -306,6 +331,10 @@ public class VideoScanner
             foreach (var subDir in Directory.EnumerateDirectories(dirPath))
             {
                 var normalizedSubDir = Path.GetFullPath(subDir);
+                if (IsTrashPath(normalizedSubDir))
+                {
+                    continue;
+                }
                 if (skipPaths.Contains(normalizedSubDir))
                 {
                     continue;
@@ -370,6 +399,7 @@ public class VideoScanner
             var ext = Path.GetExtension(filePath);
             if (string.IsNullOrEmpty(ext) || !Utility.VideoExtensionSet.Contains(ext.TrimStart('.'))) return;
             var full = Path.GetFullPath(filePath);
+            if (IsTrashPath(full)) return;
             var fi = new FileInfo(full);
             if (!fi.Exists) return;
             var dirs = AvPlayerSetting.VideoDirectories;
@@ -459,6 +489,27 @@ public class VideoScanner
             var scannedAtStr = scannedAtEl.GetString();
 
             if (videos == null || folders == null) return false;
+
+            // 清理历史坏缓存：去掉 .trash 条目与重复路径，并按列表顺序重排 ID（GetVideoById 按索引取）。
+            var rawCount = videos.Count;
+            var cleanVideos = new List<VideoInfo>(rawCount);
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in videos)
+            {
+                if (string.IsNullOrEmpty(v.Path) || IsTrashPath(v.Path)) continue;
+                if (!seenPaths.Add(v.Path)) continue;
+                v.Id = cleanVideos.Count;
+                cleanVideos.Add(v);
+            }
+            foreach (var f in folders)
+            {
+                f.Count = cleanVideos.Count(v => v.FolderIndex == f.Index);
+            }
+            if (cleanVideos.Count != rawCount)
+            {
+                Log.Debug($"AvPlayer cache cleaned: {rawCount} -> {cleanVideos.Count} videos (removed trash/duplicates)");
+            }
+            videos = cleanVideos;
 
             var dirMtimes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (root.TryGetProperty("dirMtimes", out var dirMtimesEl))

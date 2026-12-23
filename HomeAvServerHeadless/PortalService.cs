@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace HomeAvServerHeadless;
 
@@ -44,6 +45,10 @@ public class PortalService : IDisposable
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://{PortalSetting.Host}:{PortalSetting.Port}");
+        // 降低日志体积：框架请求日志降为 Warning，Kestrel 断开警告降为 Error。
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Error);
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Limits.MaxRequestBodySize = null;

@@ -91,6 +91,15 @@ public class DashboardController : ControllerBase
     }
 
     /// <summary>
+    /// 当前应用（引擎进程）的系统资源占用，供仪表盘实时展示与趋势图使用。
+    /// </summary>
+    [HttpGet("resources")]
+    public IActionResult Resources()
+    {
+        return Ok(AppResourceMonitor.Sample());
+    }
+
+    /// <summary>
     /// 通过 Everything 搜索文件（Dashboard 上的 Everything 卡片）
     /// </summary>
     [HttpGet("everything-search")]

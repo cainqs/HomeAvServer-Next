@@ -75,6 +75,10 @@ Settings are static classes under `Managers.Settings/` (`AppSetting`, `FolderSet
 
 The AvPlayer/Management HTTP endpoints are defined in `HomeAvServer/AvPlayer/` (`AvPlayerApi.cs`, `ManagementApi.cs`) and shared by WinForms (local mode) and HomeAvServerHeadless. There is no NSwag-generated client — the web UI (`web-ui/`) is a React app that talks to these endpoints directly. Rebuild it with `bash web-ui/build.sh`, which publishes the bundle to `HomeAvServer/wwwroot/portal`.
 
+- Dashboard resource endpoint: `GET /api/dashboard/resources` (in `JavLibraryCrawler/Controllers/DashboardController.cs`) returns `AppResourceMonitor.Sample()` — process CPU% (delta `TotalProcessorTime` over wall time × core count), working set / managed heap, threads, PID, uptime, and the last 60 samples for sparklines. The Dashboard polls it every 3s; it is intentionally lightweight (no Redis/DB probes).
+- `VideoScanner` invariants: `.trash` directories are never indexed (scan, cache load, `AddOrUpdateFile`); every scan/cache load dedupes by path (case-insensitive) and reassigns `Id == list index`, because `GetVideoById`/`/av/stream/{id}` index `_videosCache` directly. Never let duplicate paths or aliased `VideoInfo` references into `_videosCache`.
+- Logging: `ManagementService`, `PortalService`, `AvPlayerService`, and `ClientFilesHost` install filters `Microsoft.AspNetCore → Warning`, `Microsoft.AspNetCore.Server.Kestrel → Error`, `System.Net.Http.HttpClient → Warning` so per-request Info logs no longer flood `engine.log` (previously ~7–8 lines per request, hundreds of MB/day). Keep these filters when touching host builders.
+
 ### Web UI responsive constraints (`web-ui/`)
 
 - The portal is mobile-portrait friendly (target 360–430px wide) **without changing desktop (≥1024/1280px) layout**: breakpoints use Tailwind `md`/`lg` (mobile styles are `<768px` or `md:` overrides). Keep the desktop single-row `TopNav` (≥md) and desktop 228px `ManageLayout` sidebar; on `<md` `TopNav` wraps (monitor shortcuts + mosaic remain reachable) and `ManageLayout` shows a page-title bar that opens a navigation drawer.

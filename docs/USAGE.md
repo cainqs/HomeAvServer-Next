@@ -73,7 +73,7 @@ HomeAvServer 适合「NAS + 常开小主机」的家庭组合：低功耗小主�
     client-files.json           客户端本机索引配置（builtin / everything）
   client-files-runtime.json     client 模式本机文件服务运行时信息（退出删除）
   data/postgres, data/redis     本机托管的数据库/缓存数据
-  logs/                         各进程日志（含 client-files.log）
+  logs/                         各进程日志（含 engine.log、client-files.log）；引擎框架请求级 Info 日志已默认关闭（降为 Warning，Kestrel 断连降为 Error），仅保留启动与爬虫/数据库/错误日志
   uploads/ backups/             上传与备份
 ```
 
@@ -214,7 +214,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 侧边栏顺序（清理文件夹、批量重命名、手动重命名、去重、选择保留仅在文件控制功能开启时显示）：
 
-1. **仪表盘**：Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；远程电源卡片（Windows 主机在线/离线、最近检测时间、WOL 开机 / SSH 关机 / 重启 / 立即检测）；主机离线时顶部显示离线横幅与唤醒入口；连接数；115 会话；文件搜索（主机离线时禁用并提示）等。
+1. **仪表盘**：顶部「当前应用占用」实时卡片每 3 秒轮询 `/api/dashboard/resources`，展示引擎进程 CPU 使用率（占本机所有核心合计）、内存工作集及占系统内存比例、托管堆、线程数、PID、运行时长，以及最近 60 次采样的 CPU / 内存趋势图；Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；远程电源卡片（Windows 主机在线/离线、最近检测时间、WOL 开机 / SSH 关机 / 重启 / 立即检测）；主机离线时顶部显示离线横幅与唤醒入口；连接数；115 会话；文件搜索（主机离线时禁用并提示）等。
 2. **清理文件夹**：统计/移动 `RemoveFolder` 中的视频（≥ 阈值，默认 0.5GB）。
 3. **批量重命名**：按规则/数据库匹配批量重命名影片文件。
 4. **手动重命名**：按番号/标题搜索并手动确认重命名。
@@ -235,7 +235,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 18. **配置中心**（`/config`）
 19. **备份恢复**（`/backup`）：立即备份（可选文件夹）与从备份 zip 文件恢复。
 
-顶部导航还包含 **AvPlayer**（`/avplayer`）与 **抓取任务**（`/crawler/tasks`，任务列表 → 详情页查看磁力、复制选中、追加115、删除任务）；点击任务会在顶部标题栏「脱敏」之后打开/切换任务详情标签页，在主内容区显示详情（不再弹独立窗口）；切换标签或切到其它页面再切回时，各标签的筛选（全部/本地已有/本地没有）、去VR、去115、翻页、已选磁力与滚动位置均保持不变。详情页选中磁力后的悬浮按钮组有「复制选中」和「**追加115**」：追加会把同一批磁力链接追加到 115 网盘页的共享输入框（不替换原有内容，追加内容与原内容之间空一行，另一端经 SSE 实时看到）。
+顶部导航还包含 **AvPlayer**（`/avplayer`）与 **抓取任务**（`/crawler/tasks`，任务列表 → 详情页查看磁力、复制选中、追加115、删除任务）；AvPlayer 扫描索引不包含任意层级 `.trash` 回收站目录，加载缓存时会自动剔除回收站与重复路径并重排文件 ID（如遇历史异常可点 AvPlayer 页「刷新」重新扫描）。点击任务会在顶部标题栏「脱敏」之后打开/切换任务详情标签页，在主内容区显示详情（不再弹独立窗口）；切换标签或切到其它页面再切回时，各标签的筛选（全部/本地已有/本地没有）、去VR、去115、翻页、已选磁力与滚动位置均保持不变。详情页选中磁力后的悬浮按钮组有「复制选中」和「**追加115**」：追加会把同一批磁力链接追加到 115 网盘页的共享输入框（不替换原有内容，追加内容与原内容之间空一行，另一端经 SSE 实时看到）。
 
 ## 6. 备份与恢复
 
@@ -252,6 +252,8 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - 登录态来源：Chrome 扩展 `extensions/115-session-uploader` 读取 115 Cookie 定时上传到 `/api/d115/session`，或手动粘贴保存。
 - 安装：打开门户「115网盘」页，下载 zip 或点击「准备本地文件夹」，Chrome 打开 `chrome://extensions/` 开启开发者模式，选择「加载已解压的扩展程序」；扩展选项里的默认服务器地址会跟随下载/准备时的服务地址与端口。
 - 登录态过期时页面会提示「登录超时」；重新在 Chrome 登录 115 并触发扩展上传即可。
+- 扩展每 30 分钟上传一次 Cookie（离线任务队列每分钟轮询 `/api/d115/offline-add/claim`）；Redis 中的 115 会话有约 2 小时 TTL。若引擎长时间停止、或 Mac/Chrome 休眠错过多次上传，会话会过期，恢复服务后点一下扩展图标手动上传（或等下一个 30 分钟周期）即可。
+- 扩展的服务器地址建议直接填写 `http://<局域网IP>:<端口>` 或 `http://<Tailscale IP>:<端口>`；若填写域名，OpenClash 的 fake-ip / DNS 劫持可能把域名解析成 `198.18.x.x` 导致无法连接（可在 OpenClash 的 fake-ip-filter / 直连规则中放行 `*.ts.net`、`*.115.com` 等，或给扩展填裸 IP 绕过 DNS）。
 
 ## 8. 抓取策略说明与常见问题
 

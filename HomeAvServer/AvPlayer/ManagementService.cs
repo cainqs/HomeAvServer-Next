@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using System.IO.Compression;
 
@@ -33,6 +34,12 @@ public class ManagementService : IDisposable
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://{ManagementSetting.Host}:{ManagementSetting.Port}");
+        // 降低日志体积：ASP.NET Core 默认 Information 会把每个 HTTP 请求写成 7–8 行，
+        // 高频轮询场景下 engine.log 单日可达数百 MB。框架请求日志降为 Warning，Kestrel 断开警告降为 Error；
+        // 应用层（爬虫/DB/启动）日志保持默认级别。
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Error);
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
 
         // 注册 javlibrary 全部服务（API + 网页 + 后台定时任务）
         builder.Services.AddJavLibrary();
