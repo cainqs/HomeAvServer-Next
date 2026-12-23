@@ -1,0 +1,1 @@
+import{u as o}from"./useQuery-B5cQlVMK.js";import{g as u}from"./index-D5FXT2E0.js";function f(e,a=!0){return o({queryKey:["operation",e],queryFn:()=>u(`/api/operation/${e}`),enabled:!!e&&a,refetchInterval:n=>{var t;const r=(t=n.state.data)==null?void 0:t.status;return r==="done"||r==="error"?!1:1e3}})}export{f as u};

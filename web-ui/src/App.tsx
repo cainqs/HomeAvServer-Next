@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { TopNav } from './components/TopNav'
 import { GlobalToast } from './components/GlobalToast'
@@ -7,12 +7,19 @@ import { ManageLayout } from './pages/ManageLayout'
 import { pages } from './pages'
 import { useFileControlEnabled } from './lib/fileControl'
 import { cn } from './lib/utils'
-import { AvPlayerPage } from './pages/avplayer/AvPlayerPage'
-import { CrawlerLayout } from './pages/crawler/CrawlerLayout'
-import { CrawlerHome } from './pages/crawler/CrawlerHome'
-import { TasksPage } from './pages/crawler/TasksPage'
-import { TaskDetailsPage } from './pages/crawler/TaskDetailsPage'
-import { TaskDetailWindowPage } from './pages/crawler/TaskDetailWindowPage'
+
+const AvPlayerPage = lazy(() => import('./pages/avplayer/AvPlayerPage').then((m) => ({ default: m.AvPlayerPage })))
+const CrawlerLayout = lazy(() => import('./pages/crawler/CrawlerLayout').then((m) => ({ default: m.CrawlerLayout })))
+const CrawlerHome = lazy(() => import('./pages/crawler/CrawlerHome').then((m) => ({ default: m.CrawlerHome })))
+const TasksPage = lazy(() => import('./pages/crawler/TasksPage').then((m) => ({ default: m.TasksPage })))
+const TaskDetailsPage = lazy(() => import('./pages/crawler/TaskDetailsPage').then((m) => ({ default: m.TaskDetailsPage })))
+const TaskDetailWindowPage = lazy(() => import('./pages/crawler/TaskDetailWindowPage').then((m) => ({ default: m.TaskDetailWindowPage })))
+
+function PageLoading() {
+  return (
+    <div className="flex min-h-[40dvh] flex-1 items-center justify-center p-8 text-sm text-[var(--text-muted)]">加载中…</div>
+  )
+}
 
 function FileControlDisabledPage() {
   return (
@@ -40,30 +47,34 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         {/* 普通页面路由；打开爬虫任务标签页后与任务详情区互斥显示（详情区保持挂载以保留筛选/滚动状态） */}
         <div className={cn('flex min-h-0 min-w-0 flex-1', onTaskWindow && 'hidden')}>
-          <Routes>
-            <Route path="/" element={<Navigate to={pages[0].path} replace />} />
-            <Route element={<ManageLayout />}>
-              {pages.map((p) => (
-                <Route
-                  key={p.path}
-                  path={p.path}
-                  element={p.requiresFileControl && !fileControl ? <FileControlDisabledPage /> : p.element}
-                />
-              ))}
-              {/* 旧全局去重链接重定向到合并后的去重页 */}
-              <Route path="/global-duplicate" element={<Navigate to="/duplicate" replace />} />
-            </Route>
-            <Route path="/avplayer" element={<AvPlayerPage />} />
-            <Route path="/crawler" element={<CrawlerLayout />}>
-              <Route index element={<CrawlerHome />} />
-              <Route path="tasks" element={<TasksPage />} />
-              <Route path="tasks/:taskId" element={<TaskDetailsPage />} />
-            </Route>
-          </Routes>
+          <Suspense fallback={<PageLoading />}>
+            <Routes>
+              <Route path="/" element={<Navigate to={pages[0].path} replace />} />
+              <Route element={<ManageLayout />}>
+                {pages.map((p) => (
+                  <Route
+                    key={p.path}
+                    path={p.path}
+                    element={p.requiresFileControl && !fileControl ? <FileControlDisabledPage /> : p.element}
+                  />
+                ))}
+                {/* 旧全局去重链接重定向到合并后的去重页 */}
+                <Route path="/global-duplicate" element={<Navigate to="/duplicate" replace />} />
+              </Route>
+              <Route path="/avplayer" element={<AvPlayerPage />} />
+              <Route path="/crawler" element={<CrawlerLayout />}>
+                <Route index element={<CrawlerHome />} />
+                <Route path="tasks" element={<TasksPage />} />
+                <Route path="tasks/:taskId" element={<TaskDetailsPage />} />
+              </Route>
+            </Routes>
+          </Suspense>
         </div>
         {(onTaskWindow || taskWindowMounted) && (
           <div className={cn('flex min-h-0 min-w-0 flex-1', !onTaskWindow && 'hidden')}>
-            <TaskDetailWindowPage />
+            <Suspense fallback={<PageLoading />}>
+              <TaskDetailWindowPage />
+            </Suspense>
           </div>
         )}
       </div>
