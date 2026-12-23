@@ -178,6 +178,7 @@ namespace HomeAvServer
                 var services = new ServiceCollection();
                 services.AddLogging();
                 services.AddJavLibrary();
+                services.AddSingleton<JavLibraryCrawler.Services.IHostPowerGate, PowerHostGate>();
 
                 _remoteServiceProvider = services.BuildServiceProvider();
                 JavLibraryServices.Initialize(_remoteServiceProvider);

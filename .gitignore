@@ -392,3 +392,6 @@ desktop.json
 appsettings.local.json
 web-ui/dist/
 *.tsbuildinfo
+
+# Local scratch directory (not committed)
+.context/

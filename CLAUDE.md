@@ -64,6 +64,7 @@ The UI (`Main.cs`) calls static methods on manager classes in `Managers/`. Manag
 | `FileManager` | File scanning, duplicate detection/pre-check, rename, combine/merge |
 | `DriveConfigStore` | Loads/persists `drives-config.json`; derives `ManagementSetting.ManagedDrives`, `AvPlayerSetting.VideoDirectories`, `GetScanFolders()` |
 | `RedisManager` | Redis hash/string caching via CSRedis |
+| `PowerControlService` | 远程电源/Windows 主机在线状态唯一实现：TCP 探测 + 短 TTL 缓存/并发去重、WOL 魔术包、SSH 关机/重启、「开机后等待上线」；`PowerHostGate` 以 `IHostPowerGate` 暴露给 JavLibraryCrawler（`AvFileSyncService` / `DashboardController`）；配置来自 `runtime-config.json` 的 `Power` 段（`PowerSetting`） |
 | `AvPlayerService` / `ManagementService` | Self-hosted APIs (3100/3200); endpoints live in `HomeAvServer/AvPlayer/*.cs` |
 
 ### Settings pattern
@@ -91,3 +92,4 @@ The AvPlayer/Management HTTP endpoints are defined in `HomeAvServer/AvPlayer/` (
 - Manager methods are `static` and `async` — no DI container
 - Chinese character constants exist in `Utility.cs` for detecting Simplified vs Traditional Chinese file names
 - `Utility.VideoExtensions` is a semicolon-delimited string of recognized video formats
+- WOL / 远程电源只有 `Managers.Helper.PowerControlService` 一套实现；不要再新增 WOL 发送代码。旧配置项 `Crawler:WolBroadcast` / `Management:WakeOnLanPort`（及 `runtime-config.json` 的 `wol` 段）仅在 `Power` 段留空时兼容回退

@@ -2,11 +2,47 @@ import { useEffect, useRef, useState } from 'react'
 import { get, post, put } from '../api/client'
 import { getDesktopNative } from '../lib/desktop'
 import { copyText } from '../lib/clipboard'
+import { Power } from 'lucide-react'
 import { Button } from '../components/ui/button'
-import { Card, CardContent } from '../components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
-import { Spinner } from '../components/ui/spinner'
-import { CardHeader, CardTitle } from '../components/ui/card'
+import { confirmDialog } from '../lib/confirm'
+import { hostOfflineText, isHostOffline, usePowerStatus, wakePowerHost } from '../lib/power'
+import { cn } from '../lib/utils'
+
+interface CloudLocalEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+}
+
+interface CloudLocalTask {
+  key: string
+  name: string
+  isDir: boolean
+  size: number
+  sizeText: string
+  timeText: string
+  code: string
+  localExists: boolean
+  localEntries: CloudLocalEntry[]
+}
+
+interface CloudLocalRes {
+  ok: boolean
+  msg?: string
+  warning?: string
+  hostOffline?: boolean
+  hostName?: string
+  wakeConfigured?: boolean
+  scannedAt?: number
+  localDirs?: string[]
+  totalItems?: number
+  localMatched?: number
+  localEntryCount?: number
+  items?: CloudLocalTask[]
+}
 
 interface SessionInfo {
   ok: boolean
@@ -22,55 +58,6 @@ interface StatusInfo {
   msg?: string
 }
 
-// /api/d115/files 返回的是 115 原始 JSON（Results.Text），条目字段见下
-interface D115RawRow {
-  n?: string
-  m?: number // 1=目录 0=文件
-  s?: number
-  c?: string // 目录自身 id
-  cid?: string
-  pick_code?: string
-  pc?: string // 115 原始 JSON 实际用的下载凭证字段
-  te?: number
-  tp?: number
-}
-
-// 115 原始 JSON 里下载凭证字段有两种写法：pick_code / pc，都兜底取
-function rawPick(r: D115RawRow): string {
-  return r.pick_code ?? r.pc ?? ''
-}
-
-interface SearchHit {
-  name: string
-  type: 'dir' | 'file'
-  size: number
-  sizeText: string
-  path: string
-  pickCode: string
-}
-
-interface OfflineTask {
-  name: string
-  type: 'dir' | 'file'
-  size: number
-  sizeText: string
-  status?: number | null
-  ecs?: number | null
-  progress: number
-  pickCode: string
-  timeText: string
-  raw: string
-}
-
-interface DownloadUrlRes {
-  ok: boolean
-  url?: string
-  fileName?: string
-  size?: number | null
-  msg?: string
-  errno?: number | null
-}
-
 function fmtTs(secs: number | null | undefined): string {
   if (!secs) return ''
   try {
@@ -80,44 +67,19 @@ function fmtTs(secs: number | null | undefined): string {
   }
 }
 
-function fmtBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return ''
-  const gb = 1024 ** 3
-  if (bytes >= gb) return (bytes / gb).toFixed(2) + ' GB'
-  const mb = 1024 ** 2
-  if (bytes >= mb) return (bytes / mb).toFixed(1) + ' MB'
-  const kb = 1024
-  if (bytes >= kb) return (bytes / kb).toFixed(0) + ' KB'
-  return bytes + ' B'
-}
-
+/**
+ * 115 网盘页：
+ *  1) 会话状态（实时可用置顶）
+ *  2) Chrome 扩展安装（自动上传登录态，扩展本身仍在后台认领批量离线任务）
+ *  3) 跨主机共享输入框（server / client SSE 实时同步，复制磁力链接用；任务详情页「追加115」写入这里）
+ * 网盘浏览/搜索/离线任务列表/批量添加离线下载的页面入口已移除，对应后端端点保留。
+ */
 export function D115Page() {
   // ── 会话状态 ──
   const [session, setSession] = useState<SessionInfo | null>(null)
   const [status, setStatus] = useState<StatusInfo | null>(null)
   const [statusLoading, setStatusLoading] = useState(false)
 
-  // ── 网盘浏览 ──
-  const [browseStack, setBrowseStack] = useState<{ cid: string; name: string }[]>([{ cid: '0', name: '根目录' }])
-  const [browseRows, setBrowseRows] = useState<D115RawRow[]>([])
-  const [browseError, setBrowseError] = useState('')
-  const [browseLoading, setBrowseLoading] = useState(false)
-
-  // ── 搜索 ──
-  const [kw, setKw] = useState('')
-  const [searchHits, setSearchHits] = useState<SearchHit[]>([])
-  const [searching, setSearching] = useState(false)
-
-  // ── 离线任务列表 ──
-  const [tasks, setTasks] = useState<OfflineTask[]>([])
-  const [tasksRaw, setTasksRaw] = useState('')
-  const [tasksLoading, setTasksLoading] = useState(false)
-  const [tasksError, setTasksError] = useState('')
-
-  // ── 通用 ──
-  const [busyPick, setBusyPick] = useState('')
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   // ── Chrome 扩展安装引导 ──
   const [extInfo, setExtInfo] = useState<{ available: boolean; path: string; chromePath: string; serverUrl?: string; steps: string[]; extensionPageUrl: string; cdpPort: number; defaultProfileDir: string } | null>(null)
   const [extBusy, setExtBusy] = useState('')
@@ -125,11 +87,24 @@ export function D115Page() {
   const [extError, setExtError] = useState('')
   const [preparedPath, setPreparedPath] = useState('')
 
-  // ── 115 离线下载批量队列（扩展执行）──
-  const [offlineUrls, setOfflineUrls] = useState('')
-  const [offlineSubmitting, setOfflineSubmitting] = useState(false)
-  const [offlineMsg, setOfflineMsg] = useState('')
-  const [offlineQueue, setOfflineQueue] = useState<{ pending: number; processing: number; lastResult: { batchId: string; ok: boolean; msg: string; added: number; urlCount?: number } | null }>({ pending: 0, processing: 0, lastResult: null })
+  // ── 云下载本地状态（115 云下载任务 × 本地 Download/115 顶层条目）──
+  const [cloudData, setCloudData] = useState<CloudLocalRes | null>(null)
+  const [cloudOffline, setCloudOffline] = useState<CloudLocalRes | null>(null)
+  const [cloudLoading, setCloudLoading] = useState(false)
+  const [cloudError, setCloudError] = useState('')
+  const [cloudNotice, setCloudNotice] = useState('')
+  const [cloudQuery, setCloudQuery] = useState('')
+  const [cloudOnlyLocal, setCloudOnlyLocal] = useState(false)
+  const [cloudPage, setCloudPage] = useState(1)
+  const [cloudSelected, setCloudSelected] = useState<Set<string>>(new Set())
+  const [cloudDeleting, setCloudDeleting] = useState(false)
+  const [cloudWaking, setCloudWaking] = useState(false)
+  // 统一电源状态：主机从离线变为在线时自动刷新云下载本地状态
+  const { power, refreshPower } = usePowerStatus()
+  const hostOffline = isHostOffline(power)
+  const cloudHostOnline = !!power && !hostOffline && (power.monitoring ?? (power.enabled && !!power.checkHost))
+  const cloudOfflineRef = useRef(false)
+  cloudOfflineRef.current = !!cloudOffline
 
   // ── 跨主机共享输入框（server / client 实时同步，用于复制磁力链接）──
   const [sharedText, setSharedText] = useState('')
@@ -279,49 +254,6 @@ export function D115Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // ── 文件多选下载 ──
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [batchBusy, setBatchBusy] = useState(false)
-  // 切换浏览目录/搜索后清空选择
-  useEffect(() => {
-    setSelected(new Set())
-  }, [browseRows])
-
-  async function loadOfflineQueue() {
-    try {
-      const r = await get<{ ok: boolean; pending?: number; processing?: number; lastResult?: { batchId: string; ok: boolean; msg: string; added: number; urlCount?: number } | null }>('/api/d115/offline-add/status')
-      if (r?.ok) setOfflineQueue({ pending: r.pending ?? 0, processing: r.processing ?? 0, lastResult: r.lastResult ?? null })
-    } catch { /* ignore */ }
-  }
-
-  async function submitOfflineBatch() {
-    const urls = offlineUrls.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
-    if (urls.length === 0) { setOfflineMsg('请先输入至少一个磁力链接或 HTTP 链接'); return }
-    setOfflineSubmitting(true)
-    setOfflineMsg('')
-    try {
-      const r = await post<{ ok: boolean; batchId?: string; count?: number; pending?: number; msg?: string }>('/api/d115/offline-add/enqueue', { urls })
-      if (!r.ok) throw new Error(r.msg || '入队失败')
-      setOfflineMsg(`已入队批次 ${r.batchId}（${r.count} 个链接），等待 115 扩展处理…`)
-      setOfflineUrls('')
-      await loadOfflineQueue()
-    } catch (e) {
-      setOfflineMsg((e as Error).message)
-    } finally {
-      setOfflineSubmitting(false)
-    }
-  }
-
-  async function clearOfflineQueue() {
-    try {
-      await post('/api/d115/offline-add/clear', {})
-      setOfflineMsg('已清空待处理队列')
-      await loadOfflineQueue()
-    } catch (e) {
-      setOfflineMsg((e as Error).message)
-    }
-  }
-
   async function loadSession() {
     try {
       setSession(await get<SessionInfo>('/api/d115/session'))
@@ -338,25 +270,6 @@ export function D115Page() {
       setStatus({ ok: false, msg: (e as Error).message })
     } finally {
       setStatusLoading(false)
-    }
-  }
-
-  async function loadFiles(cid: string) {
-    setBrowseLoading(true)
-    setBrowseError('')
-    try {
-      const raw = await get<{ state?: unknown; data?: D115RawRow[] }>(`/api/d115/files?cid=${encodeURIComponent(cid)}&limit=100`)
-      if (raw && raw.data) {
-        setBrowseRows(raw.data)
-      } else {
-        setBrowseRows([])
-        setBrowseError('接口未返回 data（可能 115 会话失效，见「会话状态」）')
-      }
-    } catch (e) {
-      setBrowseError((e as Error).message)
-      setBrowseRows([])
-    } finally {
-      setBrowseLoading(false)
     }
   }
 
@@ -385,7 +298,7 @@ export function D115Page() {
       const res = await post<{ ok: boolean; path?: string; error?: string }>('/api/d115/extension/prepare')
       if (res.ok && res.path) {
         setPreparedPath(res.path)
-        setExtNotice(`已解压扩展文件夹：${res.path}（复制该路径，在 Chrome「加载已解压的扩展程序」中选择它）`)
+        setExtNotice(`已解压扩展文件夹：${res.path}（在 Chrome「加载已解压的扩展程序」中选择它）`)
       } else setExtError(res.error || '准备扩展文件夹失败')
     } catch (e) {
       setExtError((e as Error).message)
@@ -402,7 +315,7 @@ export function D115Page() {
       const native = getDesktopNative()
       if (native?.platform === 'windows') {
         const res = await native.openChromeExtensions()
-        if (res.ok) setExtNotice(`已在客户端浏览器打开扩展程序页（chrome://extensions/）`)
+        if (res.ok) setExtNotice('已在客户端浏览器打开扩展程序页（chrome://extensions/）')
         else setExtError(res.error || '打开失败')
         return
       }
@@ -416,220 +329,159 @@ export function D115Page() {
     }
   }
 
+  async function loadCloudLocal(refresh = false) {
+    setCloudLoading(true)
+    setCloudError('')
+    try {
+      const r = await get<CloudLocalRes>(`/api/d115/cloud-local${refresh ? '?refresh=1' : ''}`)
+      // Windows 媒体主机离线：后端快速返回明确状态，展示离线提示与唤醒入口（不再等待本地目录枚举）
+      if (r?.hostOffline) {
+        setCloudOffline(r)
+        setCloudData(null)
+        setCloudSelected(new Set())
+        return
+      }
+      setCloudOffline(null)
+      if (!r?.ok) throw new Error(r?.msg || '加载云下载状态失败')
+      setCloudData(r)
+      setCloudSelected((prev) => {
+        const valid = new Set((r.items || []).filter((x) => x.localExists).map((x) => x.key))
+        const next = new Set<string>()
+        prev.forEach((k) => { if (valid.has(k)) next.add(k) })
+        return next
+      })
+    } catch (e) {
+      setCloudError((e as Error).message)
+    } finally {
+      setCloudLoading(false)
+    }
+  }
+
+  async function wakeCloudHost() {
+    setCloudWaking(true)
+    setCloudError('')
+    setCloudNotice('')
+    try {
+      const r = await wakePowerHost()
+      setCloudNotice(r?.message || '已发送开机魔术包，主机上线后会自动刷新')
+      void refreshPower(true)
+    } catch (e) {
+      setCloudError(`唤醒失败：${(e as Error).message}`)
+    } finally {
+      setCloudWaking(false)
+    }
+  }
+
+  function toggleCloudSelect(t: CloudLocalTask) {
+    if (!t.localExists) return
+    setCloudSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(t.key)) next.delete(t.key)
+      else next.add(t.key)
+      return next
+    })
+  }
+
+  async function deleteCloudLocal() {
+    const tasks = cloudItems.filter((t) => cloudSelected.has(t.key) && t.localExists)
+    if (tasks.length === 0) return
+    const entryMap = new Map<string, CloudLocalEntry>()
+    for (const t of tasks) for (const e of t.localEntries) entryMap.set(e.path, e)
+    const entries = [...entryMap.values()]
+    const preview = entries.slice(0, 8).map((e) => `${e.isDir ? '📁 文件夹' : '📄 文件'}  ${e.name}`).join('\n') + (entries.length > 8 ? `\n……共 ${entries.length} 项` : '')
+    const ok1 = await confirmDialog(
+      `已选 ${tasks.length} 个云下载条目，将在本地删除 ${entries.length} 个文件/文件夹：\n\n${preview}`,
+      { title: '删除本地云下载文件（第 1 次确认）', confirmText: '继续', cancelText: '取消', danger: true },
+    )
+    if (!ok1) return
+    const ok2 = await confirmDialog(
+      `此操作不可恢复（不进回收站），文件对应的 .115chrome 附属文件也会一并删除。\n\n本地目录：${(cloudData?.localDirs ?? []).join('、') || '—'}\n共 ${entries.length} 项\n\n确定永久删除？`,
+      { title: '最后确认（第 2 次确认）', confirmText: '永久删除', cancelText: '取消', danger: true },
+    )
+    if (!ok2) return
+    setCloudDeleting(true)
+    setCloudError('')
+    setCloudNotice('')
+    try {
+      const r = await post<{ ok: boolean; msg?: string; deleted?: string[]; failed?: { path: string; error: string }[] }>('/api/d115/cloud-local/delete', {
+        keys: tasks.map((t) => t.key),
+      })
+      const deleted = r.deleted?.length ?? 0
+      const failed = r.failed ?? []
+      if (deleted > 0) {
+        setCloudNotice(`已删除本地 ${deleted} 项${failed.length ? `，${failed.length} 项失败：${failed.slice(0, 3).map((f) => `${f.path}（${f.error}）`).join('；')}` : ''}`)
+      } else {
+        setCloudError(r.msg || '删除失败')
+      }
+      setCloudSelected(new Set())
+      await loadCloudLocal(false)
+    } catch (e) {
+      setCloudError(`删除失败：${(e as Error).message}`)
+    } finally {
+      setCloudDeleting(false)
+    }
+  }
+
   useEffect(() => {
-    loadSession()
-    checkStatus()
-    loadFiles('0')
-    loadTasks()
-    loadExtInfo()
+    void loadSession()
+    void checkStatus()
+    void loadExtInfo()
+    void loadCloudLocal(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  function enterDir(row: D115RawRow) {
-    const cid = row.c || row.cid || ''
-    if (!cid) return
-    const next = [...browseStack, { cid, name: row.n ?? '' }]
-    setBrowseStack(next)
-    loadFiles(cid)
-  }
+  useEffect(() => {
+    setCloudPage(1)
+  }, [cloudQuery, cloudOnlyLocal, cloudData])
 
-  function goBack() {
-    if (browseStack.length <= 1) return
-    const next = browseStack.slice(0, -1)
-    setBrowseStack(next)
-    loadFiles(next[next.length - 1].cid)
-  }
+  // 主机上线后自动重新拉取云下载本地状态（仅在「离线 → 在线」边沿触发一次）
+  useEffect(() => {
+    if (cloudHostOnline && cloudOfflineRef.current) void loadCloudLocal(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudHostOnline])
 
-  async function doSearch() {
-    if (!kw.trim()) return
-    setSearching(true)
-    setError('')
-    try {
-      const res = await get<{ ok: boolean; results?: SearchHit[]; msg?: string }>(
-        `/api/d115/search?kw=${encodeURIComponent(kw.trim())}&limit=500`,
-      )
-      if (res.ok && res.results) setSearchHits(res.results)
-      else setError(res.msg || '搜索失败')
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setSearching(false)
-    }
-  }
-
-  async function downloadPick(pickCode: string, name: string) {
-    if (!pickCode) return
-    setBusyPick(pickCode)
-    setError('')
-    setNotice('')
-    try {
-      const res = await post<DownloadUrlRes>('/api/d115/download-url', { pickCode })
-      if (res.ok && res.url) {
-        // 直链由浏览器直接拉取：文件下载落在「打开这个网页」的那台机器
-        window.open(res.url, '_blank')
-        setNotice(`已在新标签页开始下载：${res.fileName || name}`)
-      } else {
-        setError(`取直链失败（${name}）：${res.msg || '无返回 url'}${res.errno ? ` (errno=${res.errno})` : ''}`)
-      }
-    } catch (e) {
-      setError(`取直链异常（${name}）：${(e as Error).message}`)
-    } finally {
-      setBusyPick('')
-    }
-  }
-
-  async function copyUrl(pickCode: string, name: string) {
-    if (!pickCode) return
-    try {
-      const res = await post<DownloadUrlRes>('/api/d115/download-url', { pickCode })
-      if (res.ok && res.url) {
-        await navigator.clipboard.writeText(res.url)
-        setNotice(`已复制直链：${name}`)
-      } else {
-        setError(`取直链失败（${name}）：${res.msg || '无返回 url'}`)
-      }
-    } catch (e) {
-      setError(`取直链异常（${name}）：${(e as Error).message}`)
-    }
-  }
-
-  // 行唯一键：文件用 pick（唯一），目录用 id:名字
-  function rowKey(r: D115RawRow): string {
-    return rawPick(r) || `${r.c || r.cid || ''}:${r.n || ''}`
-  }
-
-  function toggleRow(k: string) {
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(k)) next.delete(k)
-      else next.add(k)
-      return next
-    })
-  }
-
-  function toggleSelectAll() {
-    setSelected((prev) => {
-      const fileKeys = browseRows.filter((r) => r.m !== 1 && (r.s ?? 0) > 0).map(rowKey)
-      const allOn = fileKeys.every((k) => prev.has(k))
-      const next = new Set(prev)
-      for (const k of fileKeys) {
-        if (allOn) next.delete(k)
-        else next.add(k)
-      }
-      return next
-    })
-  }
-
-  // 批量下载选中的文件：逐个取直链并开新标签（落到「打开本页的这台机器」）
-  async function downloadSelected() {
-    const rows = browseRows
-      .filter((r) => r.m !== 1 && (r.s ?? 0) > 0 && selected.has(rowKey(r)))
-      .map((r) => ({ pick: rawPick(r), name: r.n ?? '' }))
-      .filter((r) => r.pick)
-    if (rows.length === 0) return
-    setBatchBusy(true)
-    setError('')
-    setNotice('')
-    let ok = 0
-    for (const r of rows) {
-      try {
-        const res = await post<DownloadUrlRes>('/api/d115/download-url', { pickCode: r.pick })
-        if (res.ok && res.url) {
-          window.open(res.url, '_blank')
-          ok++
-        }
-      } catch {
-        /* 单文件失败不中断批量 */
-      }
-      // 逐个开窗，留间隔避免弹出多个被浏览器拦截
-      await new Promise((res) => setTimeout(res, 150))
-    }
-    setNotice(`已发起 ${ok}/${rows.length} 个文件下载${ok < rows.length ? '（部分失败，见「取直链」提示）' : ''}`)
-    setSelected(new Set())
-    setBatchBusy(false)
-  }
-
-  async function loadTasks() {
-    setTasksLoading(true)
-    setTasksError('')
-    try {
-      const res = await get<{ ok: boolean; tasks?: OfflineTask[]; raw?: string; msg?: string }>(
-        '/api/d115/offline-tasks?cid=0&limit=100',
-      )
-      if (res.ok && res.tasks) setTasks(res.tasks)
-      else {
-        setTasks([])
-        setTasksError(res.msg || '离线任务接口返回异常')
-      }
-      setTasksRaw((res as { raw?: string }).raw || '')
-    } catch (e) {
-      setTasksError((e as Error).message)
-    } finally {
-      setTasksLoading(false)
-    }
-  }
-
-  const currentName = browseStack[browseStack.length - 1].name
   const sessionValid = !!(session && session.cookie)
   const statusValid = !!(status && status.ok)
 
-  useEffect(() => {
-    void loadOfflineQueue()
-    const t = setInterval(() => { void loadOfflineQueue() }, 4000)
-    return () => clearInterval(t)
-  }, [])
+  const cloudItems = cloudData?.items ?? []
+  const cloudHostBlocked = !!cloudOffline || hostOffline
+  const cloudFiltered = cloudItems.filter((t) => {
+    if (cloudOnlyLocal && !t.localExists) return false
+    const q = cloudQuery.trim().toLowerCase()
+    if (!q) return true
+    if (t.name.toLowerCase().includes(q)) return true
+    if (t.code && t.code.toLowerCase().includes(q)) return true
+    return t.localEntries.some((e) => e.name.toLowerCase().includes(q))
+  })
+  const CLOUD_PAGE_SIZE = 50
+  const cloudPageCount = Math.max(1, Math.ceil(cloudFiltered.length / CLOUD_PAGE_SIZE))
+  const cloudCurPage = Math.min(cloudPage, cloudPageCount)
+  const cloudPageItems = cloudFiltered.slice((cloudCurPage - 1) * CLOUD_PAGE_SIZE, cloudCurPage * CLOUD_PAGE_SIZE)
+  const cloudFilteredSelectable = cloudFiltered.filter((t) => t.localExists)
+  const cloudAllFilteredSelected = cloudFilteredSelectable.length > 0 && cloudFilteredSelectable.every((t) => cloudSelected.has(t.key))
+  function toggleCloudSelectAll() {
+    setCloudSelected((prev) => {
+      const next = new Set(prev)
+      if (cloudAllFilteredSelected) {
+        cloudFilteredSelectable.forEach((t) => next.delete(t.key))
+      } else {
+        cloudFilteredSelectable.forEach((t) => next.add(t.key))
+      }
+      return next
+    })
+  }
 
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">115 网盘</h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
-        通过共享登录态只读查看 115 网盘文件信息（浏览 / 搜索 / 离线任务列表 / 下载直链）。
-        本版本不提供「添加 115 离线下载任务」功能；登录态由 Chrome 扩展自动上传或手动粘贴保存。
+        查看 115 网盘登录态是否可用，安装 Chrome 扩展自动上传登录 Cookie；共享输入框用于在服务端与客户端之间实时复制磁力链接。
       </p>
 
-      {/* 跨主机共享输入框：server / client 实时同步，用于跨主机复制磁力链接 */}
-      <Card className="mt-6">
-        <CardHeader>
-          <CardTitle>共享输入框（跨主机实时同步）</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="text-xs text-[var(--text-muted)]">
-            服务端网页与客户端桌面 App 共用这一个输入框：任一端粘贴 / 修改 / 清空，另一端实时（SSE 推送）同步；用于跨主机复制磁力链接。「一键复制」把当前内容复制到本机剪贴板。
-          </p>
-          <textarea
-            className="min-h-28 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text)] shadow-[inset_0_1px_2px_rgb(0_0_0/0.25)] transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--ring)]"
-            placeholder="在这里粘贴磁力链接 / 文本，另一端会实时看到…"
-            value={sharedText}
-            onChange={(e) => onSharedTextChange(e.target.value)}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={copySharedText} disabled={!sharedText}>
-              一键复制
-            </Button>
-            <Button variant="outline" onClick={clearSharedText} disabled={!sharedText}>
-              清空
-            </Button>
-            <span className="text-xs text-[var(--text-muted)]">
-              {sharedConnected ? '实时同步中（已连接）' : '实时连接中…'} · {sharedUpdatedAt
-                ? `最近更新 ${new Date(sharedUpdatedAt).toLocaleTimeString()}${sharedBy ? `（${sharedBy.startsWith('client:') ? '客户端' : '网页'}）` : ''}`
-                : '暂无内容'}
-            </span>
-            {sharedHint && <span className="text-xs text-[var(--success)]">{sharedHint}</span>}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 会话状态 */}
+      {/* ① 会话状态：实时可用置顶 */}
       <Card className="mt-6">
         <CardContent className="pt-5">
           <div className="flex flex-wrap items-center gap-4 text-sm">
-            <span>
-              Redis 缓存会话：
-              <b className={sessionValid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
-                {sessionValid ? '有' : '空'}
-              </b>
-              {session?.updatedAt ? `（上次写入 ${fmtTs(session.updatedAt)}）` : ''}
-            </span>
             <span>
               实时可用：
               <b className={statusValid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
@@ -640,14 +492,21 @@ export function D115Page() {
             <Button variant="outline" size="sm" onClick={checkStatus} disabled={statusLoading}>
               重检会话
             </Button>
+            <span className="text-[var(--text-muted)]">
+              Redis 缓存会话：
+              <b className={sessionValid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
+                {sessionValid ? '有' : '空'}
+              </b>
+              {session?.updatedAt ? `（上次写入 ${fmtTs(session.updatedAt)}）` : ''}
+            </span>
             <span className="text-xs text-[var(--text-muted)]">
-              提示：会话来自共享 Redis（由上方 Chrome 扩展自动上传，或在仪表盘 115 会话卡片手动粘贴保存）。
+              提示：会话来自共享 Redis（由下方 Chrome 扩展自动上传，或在仪表盘 115 会话卡片手动粘贴保存）。
             </span>
           </div>
         </CardContent>
       </Card>
 
-      {/* Chrome 扩展安装引导 */}
+      {/* ② Chrome 扩展安装引导 */}
       <Card className="mt-6">
         <CardHeader>
           <CardTitle>Chrome 扩展安装（自动上传 115 登录态）</CardTitle>
@@ -692,319 +551,181 @@ export function D115Page() {
         </CardContent>
       </Card>
 
-      {error && <p className="mt-3 text-sm text-[var(--danger)]">{error}</p>}
-      {notice && <p className="mt-3 text-sm text-[var(--success)]">{notice}</p>}
-
-      {/* 批量添加离线下载（由扩展在 115 页面执行） */}
+      {/* ③ 跨主机共享输入框：server / client 实时同步，用于跨主机复制磁力链接 */}
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle>批量添加离线下载（扩展执行）</CardTitle>
+          <CardTitle>共享输入框（跨主机实时同步）</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-[var(--text-muted)]">
-            每行一个磁力链接或 HTTP 链接；整个批次作为一条队列消息入队，由已安装的 115 Chrome 扩展在已登录的 115 云下载页中批量提交。
+            服务端网页与客户端桌面 App 共用这一个输入框：任一端粘贴 / 修改 / 清空，另一端实时（SSE 推送）同步；用于跨主机复制磁力链接。「一键复制」把当前内容复制到本机剪贴板。
           </p>
           <textarea
             className="min-h-28 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text)] shadow-[inset_0_1px_2px_rgb(0_0_0/0.25)] transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--ring)]"
-            placeholder={'magnet:?xt=urn:btih:...\nmagnet:?xt=urn:btih:...\nhttps://...'}
-            value={offlineUrls}
-            onChange={(e) => setOfflineUrls(e.target.value)}
+            placeholder="在这里粘贴磁力链接 / 文本，另一端会实时看到…"
+            value={sharedText}
+            onChange={(e) => onSharedTextChange(e.target.value)}
           />
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={submitOfflineBatch} disabled={offlineSubmitting || !offlineUrls.trim()}>
-              {offlineSubmitting ? '入队中…' : '批量添加到 115 离线下载'}
+            <Button onClick={copySharedText} disabled={!sharedText}>
+              一键复制
             </Button>
-            <Button variant="outline" onClick={clearOfflineQueue} disabled={offlineQueue.pending === 0 && offlineQueue.processing === 0}>
-              清空待处理队列
+            <Button variant="outline" onClick={clearSharedText} disabled={!sharedText}>
+              清空
             </Button>
             <span className="text-xs text-[var(--text-muted)]">
-              待处理 {offlineQueue.pending} 批 · 处理中 {offlineQueue.processing} 批
+              {sharedConnected ? '实时同步中（已连接）' : '实时连接中…'} · {sharedUpdatedAt
+                ? `最近更新 ${new Date(sharedUpdatedAt).toLocaleTimeString()}${sharedBy ? `（${sharedBy.startsWith('client:') ? '客户端' : '网页'}）` : ''}`
+                : '暂无内容'}
             </span>
+            {sharedHint && <span className="text-xs text-[var(--success)]">{sharedHint}</span>}
           </div>
-          {offlineMsg && <p className="text-xs text-[var(--text-muted)]">{offlineMsg}</p>}
-          {offlineQueue.lastResult && (
-            <p className={`text-xs ${offlineQueue.lastResult.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
-              最近结果：批次 {offlineQueue.lastResult.batchId}（{offlineQueue.lastResult.urlCount ?? 0} 个链接）· {offlineQueue.lastResult.ok ? '成功' : '失败'}{offlineQueue.lastResult.added > 0 ? ` · 新增 ${offlineQueue.lastResult.added} 个` : ''} · {offlineQueue.lastResult.msg}
-            </p>
-          )}
         </CardContent>
       </Card>
 
-      {/* 离线任务列表（只读） */}
+      {/* ④ 云下载本地状态：判断 115 云下载任务哪些已下载到本地（顶层文件或文件夹），可勾选删除本地已存在项 */}
       <Card className="mt-6">
-        <CardContent className="pt-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">115 离线任务（只读）</h2>
-              <Button variant="outline" size="sm" onClick={loadTasks} disabled={tasksLoading}>
-                {tasksLoading ? '刷新中…' : '刷新'}
-              </Button>
-            </div>
-            {tasksLoading && !tasks.length && (
-              <div className="mt-4 flex items-center gap-2 text-sm text-[var(--text-muted)]">
-                <Spinner className="h-4 w-4" /> 加载中…
+        <CardHeader>
+          <CardTitle>云下载本地状态（115 云下载 × 本地已下载）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-[var(--text-muted)]">
+            列出 115 客户端「云下载」文件夹中展示的顶层条目（文件或文件夹），对照本地 115 下载目录（Download/115）顶层的文件 / 文件夹，在每个条目名称后面标注「本地已有 / 本地无」；勾选本地已有的条目可删除本地文件/文件夹（避免下次重复下载；删除需两次确认）。状态由服务端统一计算，server 与 client 看到的一致。
+          </p>
+          {cloudHostBlocked && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[color-mix(in_srgb,var(--warn)_35%,transparent)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-4 py-3">
+              <p className="min-w-0 text-xs text-[var(--warn)]">
+                <b>{cloudOffline?.hostName || power?.name || 'Windows 主机'} 离线</b>
+                {cloudOffline?.msg
+                  ? `：${cloudOffline.msg}`
+                  : `：${hostOfflineText(power)}，无法读取本地云下载目录，暂时不能判断本地是否已有；主机上线后会自动刷新。`}
+              </p>
+              <div className="flex shrink-0 items-center gap-2">
+                {(cloudOffline?.wakeConfigured ?? power?.wakeConfigured) && (
+                  <Button size="sm" onClick={() => void wakeCloudHost()} disabled={cloudWaking}>
+                    <Power size={14} /> {cloudWaking ? '发送中…' : '唤醒（WOL）'}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => void refreshPower(true)}>
+                  重新检测
+                </Button>
               </div>
+            </div>
+          )}
+          {cloudError && <p className="text-sm text-[var(--danger)]">{cloudError}</p>}
+          {cloudNotice && <p className="text-sm text-[var(--success)]">{cloudNotice}</p>}
+          {!cloudHostBlocked && (<>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+            <span>
+              本地云下载目录：
+              {cloudData?.localDirs?.length ? <code className="break-all">{cloudData.localDirs.join('、')}</code> : <span className="text-[var(--danger)]">未找到（各驱动器 Download/115）</span>}
+            </span>
+            <span>115 云下载文件夹条目 <b className="text-[var(--text)]">{cloudData?.totalItems ?? '—'}</b></span>
+            <span>本地已有 <b className="text-[var(--success)]">{cloudData?.localMatched ?? '—'}</b></span>
+            <span>本地顶层条目 <b className="text-[var(--text)]">{cloudData?.localEntryCount ?? '—'}</b></span>
+            <Button variant="outline" size="sm" onClick={() => void loadCloudLocal(true)} disabled={cloudLoading}>
+              {cloudLoading ? '刷新中…' : '刷新（重取 115 云下载文件夹）'}
+            </Button>
+          </div>
+          {cloudData?.warning && <p className="text-xs text-[var(--warn)]">{cloudData.warning}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              className="h-8 w-56"
+              placeholder="搜索条目名 / 番号 / 本地文件名"
+              value={cloudQuery}
+              onChange={(e) => setCloudQuery(e.target.value)}
+            />
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <input type="checkbox" className="h-3.5 w-3.5 accent-[var(--accent)]" checked={cloudOnlyLocal} onChange={(e) => setCloudOnlyLocal(e.target.checked)} />
+              只看本地已有
+            </label>
+            <label className={cn('flex cursor-pointer select-none items-center gap-1.5 text-xs', cloudFilteredSelectable.length === 0 ? 'cursor-default text-[var(--text-muted)] opacity-50' : 'text-[var(--text-muted)]')}>
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+                checked={cloudAllFilteredSelected}
+                disabled={cloudFilteredSelectable.length === 0}
+                onChange={toggleCloudSelectAll}
+              />
+              全选本地已有（当前筛选 {cloudFilteredSelectable.length} 个）
+            </label>
+            <span className="text-xs text-[var(--text-muted)]">已选 {cloudSelected.size} 项</span>
+            {cloudSelected.size > 0 && (
+              <Button variant="outline" size="sm" onClick={() => setCloudSelected(new Set())}>清空选择</Button>
             )}
-            {tasksError && <p className="mt-3 text-sm text-[var(--danger)]">{tasksError}</p>}
-            {!tasksError && tasks.length > 0 && (
-              <div className="scroll-thin mt-3 max-h-96 overflow-auto rounded-lg border border-[var(--border)]">
-                <table className="w-full text-left text-sm">
-                  <thead className="sticky top-0 bg-[var(--bg-card)]">
-                    <tr className="text-[var(--text-muted)]">
-                      <th className="px-3 py-2">名称</th>
-                      <th className="px-3 py-2">大小</th>
-                      <th className="px-3 py-2">状态 / 进度</th>
-                      <th className="px-3 py-2">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tasks.map((t, i) => (
-                      <tr key={i} className="border-t border-[var(--border)]">
-                        <td className="max-w-[16rem] truncate px-3 py-2" title={t.name}>
-                          {t.name}
+            <Button variant="danger" size="sm" onClick={() => void deleteCloudLocal()} disabled={cloudSelected.size === 0 || cloudDeleting}>
+              {cloudDeleting ? '删除中…' : `删除本地文件/文件夹（${cloudSelected.size}）`}
+            </Button>
+          </div>
+          {cloudLoading && !cloudData ? (
+            <p className="text-xs text-[var(--text-muted)]">加载中（首次会读取 115 云下载文件夹列表）…</p>
+          ) : cloudPageItems.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--text-muted)]">没有符合条件的条目</p>
+          ) : (
+            <div className="scroll-thin max-h-[560px] overflow-auto rounded-lg border border-[var(--border)]">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-[var(--bg-card)] text-[var(--text-muted)]">
+                  <tr className="border-b border-[var(--border)]">
+                    <th className="w-8 px-2 py-2"></th>
+                    <th className="px-2 py-2">115 云下载文件夹条目（本地存在状态）</th>
+                    <th className="px-2 py-2">大小</th>
+                    <th className="px-2 py-2">添加时间</th>
+                    <th className="px-2 py-2">本地匹配条目（顶层文件/文件夹）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cloudPageItems.map((t) => {
+                    const checked = cloudSelected.has(t.key)
+                    return (
+                      <tr key={t.key} className="border-b border-[var(--border)]/60 hover:bg-[var(--bg-hover)]">
+                        <td className="px-2 py-1.5 align-top">
+                          <input
+                            type="checkbox"
+                            className="h-3.5 w-3.5 accent-[var(--accent)] disabled:opacity-30"
+                            disabled={!t.localExists}
+                            checked={checked}
+                            onChange={() => toggleCloudSelect(t)}
+                          />
                         </td>
-                        <td className="px-3 py-2 text-[var(--text-muted)]">{t.sizeText || '—'}</td>
-                        <td className="px-3 py-2 text-[var(--text-muted)]">
-                          {t.progress > 0 ? `${t.progress}%` : '—'}
-                          {t.status != null || t.ecs != null ? ` · status=${t.status ?? ''} ecs=${t.ecs ?? ''}` : ''}
-                        </td>
-                        <td className="px-3 py-2">
-                          {t.type === 'file' && t.pickCode ? (
-                            <div className="flex gap-1">
-                              <Button size="sm" onClick={() => downloadPick(t.pickCode, t.name)} disabled={busyPick === t.pickCode}>
-                                {busyPick === t.pickCode ? '获取中…' : '下载'}
-                              </Button>
-                              <Button variant="outline" size="sm" onClick={() => copyUrl(t.pickCode, t.name)}>
-                                复制直链
-                              </Button>
-                            </div>
+                        <td className="max-w-[24rem] px-2 py-1.5 align-top">
+                          <span className="mr-1" title={t.isDir ? '文件夹' : '文件'}>{t.isDir ? '📁' : '📄'}</span>
+                          <span className="break-all text-[var(--text)]" title={t.name}>{t.name}</span>{' '}
+                          {t.localExists ? (
+                            <span className="ml-1 inline-flex items-center rounded-full border border-[color-mix(in_srgb,var(--success)_25%,transparent)] bg-[color-mix(in_srgb,var(--success)_15%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--success)]">本地已有</span>
                           ) : (
-                            <span className="text-xs text-[var(--text-muted)]">t.pickCode 为空则不可直接下载</span>
+                            <span className="ml-1 inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">本地无</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-2 py-1.5 align-top text-[var(--text-muted)]">{t.sizeText || '—'}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5 align-top text-[var(--text-muted)]">{t.timeText || '—'}</td>
+                        <td className="max-w-[22rem] px-2 py-1.5 align-top">
+                          {t.localExists ? (
+                            t.localEntries.map((e) => (
+                              <div key={e.path} className="truncate text-[var(--text-muted)]" title={e.path}>
+                                {e.isDir ? '📁' : '📄'} {e.name}
+                              </div>
+                            ))
+                          ) : (
+                            <span className="text-[var(--text-muted)]">—</span>
                           )}
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {tasksRaw && (
-              <p className="mt-2 text-xs break-all text-[var(--text-muted)]">原始：{tasksRaw.slice(0, 300)}</p>
-            )}
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {cloudPageCount > 1 && (
+            <div className="flex items-center justify-center gap-2">
+              <Button variant="outline" size="sm" disabled={cloudCurPage <= 1} onClick={() => setCloudPage(cloudCurPage - 1)}>上一页</Button>
+              <span className="px-2 text-xs text-[var(--text-muted)]">{cloudCurPage} / {cloudPageCount}（筛选后 {cloudFiltered.length} 条）</span>
+              <Button variant="outline" size="sm" disabled={cloudCurPage >= cloudPageCount} onClick={() => setCloudPage(cloudCurPage + 1)}>下一页</Button>
+            </div>
+          )}
+          </>)}
         </CardContent>
       </Card>
-
-      {/* 网盘浏览 + 搜索 */}
-      <Card className="mt-6">
-        <CardContent className="pt-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold">网盘文件（浏览 / 下载）</h2>
-            <Button variant="outline" size="sm" onClick={goBack} disabled={browseStack.length <= 1}>
-              ← 上级
-            </Button>
-            <label className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-[var(--text-muted)]" title="勾选本页所有文件（目录不可直接下载）">
-              <input
-                type="checkbox"
-                className="accent-[var(--accent)]"
-                checked={browseRows.some((r) => r.m !== 1 && selected.has(rowKey(r)))}
-                onChange={toggleSelectAll}
-              />
-              全选本页
-            </label>
-            {selected.size > 0 && (
-              <>
-                <Button size="sm" onClick={downloadSelected} disabled={batchBusy}>
-                  {batchBusy ? '下载中…' : `下载选中 ${selected.size} 个`}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
-                  清除
-                </Button>
-              </>
-            )}
-          </div>
-          <div className="mt-2 flex gap-1 text-xs text-[var(--text-muted)]">
-            <span
-              className="cursor-pointer hover:underline"
-              onClick={() => {
-                setBrowseStack([{ cid: '0', name: '根目录' }])
-                loadFiles('0')
-              }}
-            >
-              根目录
-            </span>
-            {browseStack.slice(1).map((s, i) => (
-              <span key={i}>
-                {' / '}
-                <span className="cursor-pointer hover:underline" onClick={() => {
-                  const idx = i + 1
-                  const next = browseStack.slice(0, idx + 1)
-                  setBrowseStack(next)
-                  loadFiles(next[next.length - 1].cid)
-                }}>
-                  {s.name || '…'}
-                </span>
-              </span>
-            ))}
-          </div>
-
-          <div className="mt-3 flex gap-2">
-            <Input placeholder="在 115 全盘搜索（如番号、关键词）" value={kw} onChange={(e) => setKw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) doSearch() }} />
-            <Button onClick={doSearch} disabled={searching || !kw.trim()}>
-              {searching ? '搜索中…' : '搜索'}
-            </Button>
-          </div>
-
-          {browseLoading && (
-            <div className="mt-3 flex items-center gap-2 text-sm text-[var(--text-muted)]">
-              <Spinner className="h-4 w-4" /> 加载中…
-            </div>
-          )}
-          {browseError && <p className="mt-3 text-sm text-[var(--danger)]">{browseError}</p>}
-
-          {searchHits.length > 0 && (
-            <div className="mt-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-medium">搜索结果：{searchHits.length}</h3>
-                <Button variant="outline" size="sm" onClick={() => setSearchHits([])}>
-                  清除
-                </Button>
-              </div>
-              <FilesTable
-                rows={searchHits.map((h) => ({ name: h.name, sizeText: h.sizeText, isDir: h.type === 'dir', broken: h.type === 'file' && h.size <= 0, pick: h.pickCode, path: h.path }))}
-                busyPick={busyPick}
-                onDownload={downloadPick}
-                onCopy={copyUrl}
-                onEnter={(_path) => undefined}
-              />
-            </div>
-          )}
-
-          {!browseLoading && (
-            <div className="mt-4">
-              <h3 className="text-sm font-medium text-[var(--text-muted)]">当前目录：{currentName}</h3>
-              {browseRows.length === 0 && !browseError && (
-                <p className="mt-2 text-sm text-[var(--text-muted)]">该目录没有更多条目。</p>
-              )}
-              <FilesTable
-                rows={browseRows.map((r) => ({
-                  name: r.n ?? '',
-                  sizeText: r.m === 0 ? fmtBytes(r.s ?? 0) : '',
-                  isDir: r.m === 1,
-                  broken: r.m === 0 && (r.s ?? 0) <= 0,
-                  pick: rawPick(r),
-                  path: '',
-                  cid: r.c || r.cid || '',
-                }))}
-                busyPick={busyPick}
-                onDownload={downloadPick}
-                onCopy={copyUrl}
-                selectedKeys={selected}
-                onToggleRow={toggleRow}
-                onEnter={(path) => {
-                  const row = browseRows.find((r) => r.n === path || (r.c || r.cid) === path)
-                  if (row) enterDir(row)
-                }}
-              />
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
-
-interface FilesTableRow {
-  name: string
-  sizeText: string
-  isDir: boolean
-  broken?: boolean // 0 字节/上传不完整：115 判无可下载内容
-  pick: string
-  path: string
-  cid?: string
-}
-
-function FilesTable({
-  rows,
-  busyPick,
-  onDownload,
-  onCopy,
-  onEnter,
-  selectedKeys,
-  onToggleRow,
-}: {
-  rows: FilesTableRow[]
-  busyPick: string
-  onDownload: (pick: string, name: string) => void
-  onCopy: (pick: string, name: string) => void
-  onEnter: (path: string) => void
-  selectedKeys?: Set<string>
-  onToggleRow?: (key: string) => void
-}) {
-  if (rows.length === 0) return null
-  const selectable = !!onToggleRow
-  return (
-    <div className="scroll-thin mt-2 max-h-96 overflow-auto rounded-lg border border-[var(--border)]">
-      <table className="w-full text-left text-sm">
-        <thead className="sticky top-0 bg-[var(--bg-card)]">
-          <tr className="text-[var(--text-muted)]">
-            {selectable && <th className="w-8 px-2 py-2 text-center">选</th>}
-            <th className="px-3 py-2">名称</th>
-            <th className="px-3 py-2">大小</th>
-            <th className="px-3 py-2">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => {
-            const key = r.pick || r.name
-            return (
-              <tr key={i} className="border-t border-[var(--border)]">
-                {selectable && (
-                  <td className="px-2 py-2 text-center">
-                    <input
-                      type="checkbox"
-                      className="accent-[var(--accent)]"
-                      disabled={r.isDir || r.broken}
-                      checked={!!selectedKeys && selectedKeys.has(key)}
-                      onChange={() => onToggleRow && onToggleRow(key)}
-                      title={r.isDir ? '目录请进入后勾选文件下载' : '选择以批量下载'}
-                    />
-                  </td>
-                )}
-                <td className="max-w-[24rem] truncate px-3 py-2" title={r.broken ? `${r.name}（115 判定上传不完整，无可下载内容）` : r.path || r.name}>
-                  {r.isDir ? '📁 ' : ''}
-                  <span
-                    className={r.isDir ? 'cursor-pointer text-[var(--accent)] hover:underline' : ''}
-                    onClick={() => r.isDir && onEnter(r.path || r.cid || '')}
-                  >
-                    {r.name}
-                  </span>
-                  {r.broken ? <span className="ml-1.5 rounded bg-red-500/10 px-1 py-px text-[10px] font-medium text-red-500">上传不完整</span> : null}
-                </td>
-                <td className="px-3 py-2 text-[var(--text-muted)]">
-                  {r.broken ? <span className="text-[var(--danger)]">残缺 (0 B)</span> : r.sizeText || '—'}
-                </td>
-                <td className="px-3 py-2">
-                  {r.broken ? (
-                    <span className="text-xs text-[var(--text-muted)]" title="115 判定该文件上传不完整，无法生成下载链接">
-                      不可下载
-                    </span>
-                  ) : !r.isDir && r.pick ? (
-                    <div className="flex gap-1">
-                      <Button size="sm" onClick={() => onDownload(r.pick, r.name)} disabled={busyPick === r.pick}>
-                        {busyPick === r.pick ? '获取中…' : '下载'}
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => onCopy(r.pick, r.name)}>
-                        复制直链
-                      </Button>
-                    </div>
-                  ) : (
-                    <span className="text-xs text-[var(--text-muted)]">—</span>
-                  )}
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
     </div>
   )
 }

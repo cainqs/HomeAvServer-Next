@@ -41,6 +41,21 @@ interface ConfigSnapshot {
   ports: { avPlayer: number; management: number; portal: number; jellyfin: number; d115: number }
   ignore: { prefixes: string[] }
   wol: { broadcast: string; port: number }
+  power: {
+    enabled: boolean
+    name: string
+    macAddress: string
+    broadcast: string
+    wolPort: number
+    checkHost: string
+    checkPort: number
+    shutdownSshTarget: string
+    shutdownSshPort: number
+    shutdownCommand: string
+    rebootCommand: string
+    sshKeyPath: string
+    autoWakeOnSync: boolean
+  }
   fileControl?: { enabled: boolean }
   smallModel?: { enabled: boolean; url: string; model: string }
   inputSync?: {
@@ -224,6 +239,21 @@ export function ConfigPage() {
         mouseModel: snap.inputSync?.mouseModel || 'mx_master_3',
         keyboardModel: snap.inputSync?.keyboardModel || 'mx_keys',
         mappings: snap.inputSync?.mappings ?? {},
+      }
+      snap.power = {
+        enabled: snap.power?.enabled === true,
+        name: snap.power?.name || 'Windows 主机',
+        macAddress: snap.power?.macAddress ?? '',
+        broadcast: snap.power?.broadcast ?? '',
+        wolPort: snap.power?.wolPort ?? 0,
+        checkHost: snap.power?.checkHost ?? '',
+        checkPort: snap.power?.checkPort ?? 445,
+        shutdownSshTarget: snap.power?.shutdownSshTarget ?? '',
+        shutdownSshPort: snap.power?.shutdownSshPort ?? 22,
+        shutdownCommand: snap.power?.shutdownCommand || 'shutdown /s /f /t 5',
+        rebootCommand: snap.power?.rebootCommand || 'shutdown /r /t 5',
+        sshKeyPath: snap.power?.sshKeyPath ?? '',
+        autoWakeOnSync: snap.power?.autoWakeOnSync === true,
       }
       setCfg(snap)
       const keys = snap.bark?.keys ?? {}
@@ -1082,6 +1112,77 @@ export function ConfigPage() {
       </Card>
 
 
+      )}
+
+      {/* 远程电源（Windows 主机）：统一由 PowerControlService 消费（在线状态/WOL/SSH 关机） */}
+      {!isClientMode && (
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>远程电源（Windows 主机）</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-[var(--text-muted)]">
+            开启后可统一检测 Windows 媒体主机在线状态（TCP 探测检测地址/端口），并在仪表盘与依赖 Windows 主机的页面展示在线/离线、提供唤醒入口。
+            开机由本机向局域网广播 Wake-on-LAN 魔术包；关机/重启由本机通过 SSH 在目标机执行 shutdown 命令。经 Tailscale 远程访问门户时同样可用。
+          </p>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <Field label="启用远程电源">
+              <Select
+                value={cfg.power.enabled ? 'true' : 'false'}
+                onChange={(e) => patch('power', { enabled: e.target.value === 'true' })}
+              >
+                <option value="true">启用</option>
+                <option value="false">停用</option>
+              </Select>
+            </Field>
+            <Field label="显示名称">
+              <Input value={cfg.power.name} onChange={(e) => patch('power', { name: e.target.value })} />
+            </Field>
+            <Field label="MAC 地址" hint="一般填当前在用网卡的物理地址，如 00:03:EE:00:1E:D0">
+              <Input value={cfg.power.macAddress} placeholder="00:03:EE:00:1E:D0" onChange={(e) => patch('power', { macAddress: e.target.value })} />
+            </Field>
+            <Field label="WOL 广播地址" hint="留空则沿用旧 WOL 唤醒配置（runtime-config wol.broadcast / appsettings Crawler:WolBroadcast）；一般为 192.168.x.255">
+              <Input value={cfg.power.broadcast} placeholder="192.168.50.255" onChange={(e) => patch('power', { broadcast: e.target.value })} />
+            </Field>
+            <Field label="WOL 端口" hint="0 = 沿用旧 WOL 端口（Management:WakeOnLanPort）；开机会同时发送到该端口与标准 9/7 端口">
+              <Input type="number" value={cfg.power.wolPort} onChange={(e) => patch('power', { wolPort: Number(e.target.value) })} />
+            </Field>
+            <Field label="在线检测地址" hint="本机 TCP 能连上该地址的端口即视为在线；留空则不启用在线检测（依赖功能不做离线拦截）">
+              <Input value={cfg.power.checkHost} placeholder="192.168.50.215" onChange={(e) => patch('power', { checkHost: e.target.value })} />
+            </Field>
+            <Field label="在线检测端口" hint="Windows 一般用 445（SMB）或 22（SSH）">
+              <Input type="number" value={cfg.power.checkPort} onChange={(e) => patch('power', { checkPort: Number(e.target.value) })} />
+            </Field>
+            <Field label="关机 SSH 目标" hint="~/.ssh/config 里的别名（如 win）或 user@host">
+              <Input value={cfg.power.shutdownSshTarget} placeholder="win" onChange={(e) => patch('power', { shutdownSshTarget: e.target.value })} />
+            </Field>
+            <Field label="SSH 端口">
+              <Input type="number" value={cfg.power.shutdownSshPort} onChange={(e) => patch('power', { shutdownSshPort: Number(e.target.value) })} />
+            </Field>
+            <Field label="关机命令" hint="在目标机上通过 SSH 执行；Windows 默认 shutdown /s /f /t 5">
+              <Input value={cfg.power.shutdownCommand} onChange={(e) => patch('power', { shutdownCommand: e.target.value })} />
+            </Field>
+            <Field label="重启命令">
+              <Input value={cfg.power.rebootCommand} onChange={(e) => patch('power', { rebootCommand: e.target.value })} />
+            </Field>
+            <Field label="SSH 私钥路径" hint="留空 = 使用 ssh 默认密钥 / ssh-agent / ~/.ssh/config">
+              <Input value={cfg.power.sshKeyPath} placeholder="~/.ssh/id_ed25519" onChange={(e) => patch('power', { sshKeyPath: e.target.value })} />
+            </Field>
+            <Field
+              label="定时同步自动唤醒"
+              hint="默认关闭（按需开机省电）。开启后：每 2 小时定时 AV 文件索引同步发现主机离线时，自动发送 WOL 并等待上线（最多约 3 分钟）；启动扫描与手动触发不会自动唤醒"
+            >
+              <Select
+                value={cfg.power.autoWakeOnSync ? 'true' : 'false'}
+                onChange={(e) => patch('power', { autoWakeOnSync: e.target.value === 'true' })}
+              >
+                <option value="false">关闭（默认）</option>
+                <option value="true">开启</option>
+              </Select>
+            </Field>
+          </div>
+        </CardContent>
+      </Card>
       )}
 
       {/* 抓取 */}

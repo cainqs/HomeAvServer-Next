@@ -109,7 +109,8 @@ public static class CrawlerSetting
     public static string ProxyToken = "";
     public static string ProxyGroupName = "";
 
-    // Wake-on-LAN
+    // Wake-on-LAN（兼容旧配置保留）：仅作为 runtime-config.json Power 段 Broadcast 为空时的回退，
+    // 统一由 Managers.Helper.PowerControlService 读取/发送，不再有独立 WOL 实现。
     public static string WolBroadcast = "";
 
     // ===== 多来源爬取 =====

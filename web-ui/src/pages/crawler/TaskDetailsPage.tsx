@@ -219,7 +219,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
     window.setTimeout(() => setBulkCopiedAt(0), 1500)
   }
 
-  // 把当前选中的磁力（与「复制选中」相同内容）追加到 115 下载页的共享输入框：追加不替换，与原内容之间空一行
+  // 把当前选中的磁力（与「复制选中」相同内容）追加到 115 网盘页的共享输入框：追加不替换，与原内容之间空一行
   async function onAppend115() {
     const urls = collectSelectedUrls()
     if (urls.length === 0) return
@@ -368,7 +368,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
             type="button"
             onClick={onAppend115}
             className="flex items-center gap-1.5 rounded-full border border-[var(--accent)]/60 bg-[var(--bg-card)] px-4 py-2 text-sm font-medium text-[var(--accent)] shadow-lg transition-opacity hover:bg-[var(--accent-soft)]"
-            title="把选中的磁力链接追加到 115 下载页的共享输入框（保留原内容，追加时多空一行）"
+            title="把选中的磁力链接追加到 115 网盘页的共享输入框（保留原内容，追加时多空一行）"
           >
             {bulkAppendedAt > 0 ? <Check size={14} /> : <Plus size={14} />}
             {bulkAppendedAt > 0 ? `已追加 ${selectedCount}` : '追加115'}

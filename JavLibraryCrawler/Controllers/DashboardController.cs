@@ -16,6 +16,7 @@ public class DashboardController : ControllerBase
     private readonly MagnetSearchService _magnet;
     private readonly EverythingService _everything;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IHostPowerGate? _powerGate;
 
     public DashboardController(
         RedisCacheService redis,
@@ -23,7 +24,8 @@ public class DashboardController : ControllerBase
         BarkPushService bark,
         MagnetSearchService magnet,
         EverythingService everything,
-        IHttpClientFactory httpClientFactory)
+        IHttpClientFactory httpClientFactory,
+        IEnumerable<IHostPowerGate>? powerGates = null)
     {
         _redis = redis;
         _db = db;
@@ -31,18 +33,33 @@ public class DashboardController : ControllerBase
         _magnet = magnet;
         _everything = everything;
         _httpClientFactory = httpClientFactory;
+        _powerGate = powerGates?.FirstOrDefault();
     }
 
     [HttpGet("status")]
     public async Task<IActionResult> Status()
     {
+        // Windows 媒体主机离线（已启用远程电源在线检测）时，Everything/本地文件服务不可达，
+        // 直接给出离线原因，避免等待 Everything HTTP 超时。
+        var hostOffline = _powerGate != null && _powerGate.IsMonitoringEnabled
+            ? await _powerGate.GetOfflineInfoAsync()
+            : null;
+
         // 并行探测，避免某个组件挂掉拖慢整个 dashboard。
         var redisTask = _redis.GetHealthAsync();
         var dbTask = _db.GetHealthAsync();
         var barkTask = _bark.GetHealthAsync();
         var builtinTask = _magnet.GetBuiltinHealthAsync();
         var flareTask = GetFlareSolverrHealthAsync();
-        var everythingTask = _everything.GetHealthAsync();
+        Task<object> everythingTask = hostOffline != null
+            ? Task.FromResult<object>(new
+            {
+                reachable = false,
+                url = EverythingService.UseBuiltin ? "内置文件系统搜索" : CrawlerSetting.EverythingBaseUrl,
+                hostOffline = true,
+                error = hostOffline.Reason
+            })
+            : _everything.GetHealthAsync();
 
         await Task.WhenAll(redisTask, dbTask, barkTask, builtinTask, flareTask, everythingTask);
 
@@ -82,6 +99,14 @@ public class DashboardController : ControllerBase
         if (string.IsNullOrWhiteSpace(query))
         {
             return BadRequest(new { error = "query is required" });
+        }
+
+        // Windows 主机离线：本地文件搜索依赖 Everything/SMB 挂载，立即返回明确提示而不是等待枚举超时
+        if (_powerGate != null && _powerGate.IsMonitoringEnabled)
+        {
+            var offline = await _powerGate.GetOfflineInfoAsync();
+            if (offline != null)
+                return StatusCode(503, new { error = $"{offline.Reason}，无法搜索本地文件；请先唤醒主机" });
         }
 
         var hits = await _everything.Search(query.Trim(), Math.Clamp(limit, 1, 500));

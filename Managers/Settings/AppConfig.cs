@@ -198,6 +198,7 @@ public static class AppConfig
         var fileControl = _configuration["Management:FileControlEnabled"];
         if (!string.IsNullOrEmpty(fileControl) && bool.TryParse(fileControl, out var fce)) ManagementSetting.FileControlEnabled = fce;
 
+        // 旧 WOL 配置兼容读取（Power 段 WolPort=0 时回退）；统一 WOL 实现见 PowerControlService
         var wolPort = _configuration["Management:WakeOnLanPort"];
         if (!string.IsNullOrEmpty(wolPort) && int.TryParse(wolPort, out var wp)) ManagementSetting.WakeOnLanPort = wp;
 
@@ -323,6 +324,7 @@ public static class AppConfig
         var proxyGroup = _configuration["Crawler:ProxyGroupName"];
         if (!string.IsNullOrEmpty(proxyGroup)) CrawlerSetting.ProxyGroupName = proxyGroup;
 
+        // 旧 WOL 配置兼容读取（Power 段 Broadcast 为空时回退）；统一 WOL 实现见 PowerControlService
         var wol = _configuration["Crawler:WolBroadcast"];
         if (!string.IsNullOrEmpty(wol)) CrawlerSetting.WolBroadcast = wol;
 

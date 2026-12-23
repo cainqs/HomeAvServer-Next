@@ -24,7 +24,10 @@ public sealed class RuntimeConfigSnapshot
     public AuthSection Auth { get; set; }
     public PortsSection Ports { get; set; }
     public IgnoreSection Ignore { get; set; }
+    /// <summary>旧 WOL 配置（兼容保留）：仅作为 Power 段 Broadcast / WolPort 为空 / 0 时的回退。</summary>
     public WolSection Wol { get; set; }
+    /// <summary>远程电源 / Windows 主机在线状态配置；缺失段时默认关闭。</summary>
+    public PowerSection Power { get; set; } = new();
     /// <summary>文件控制功能开关（清理/重命名/保留/去重等修改文件操作）。缺失时默认关闭。</summary>
     public FileControlSection FileControl { get; set; } = new();
     /// <summary>服务端本地小模型（重命名兜底）；缺失段时不启用。</summary>
@@ -107,10 +110,33 @@ public sealed class RuntimeConfigSnapshot
         public List<string> Prefixes { get; set; } = new();
     }
 
+    /// <summary>旧 WOL 段（兼容保留）；新配置请使用 <see cref="PowerSection"/>。</summary>
     public sealed class WolSection
     {
         public string Broadcast { get; set; } = "";
         public int Port { get; set; } = 30000;
+    }
+
+    /// <summary>远程电源控制（WOL 开机 + 在线状态检测 + SSH 关机/重启）；配置由 PowerControlService 唯一消费。</summary>
+    public sealed class PowerSection
+    {
+        public bool Enabled { get; set; } = false;
+        public string Name { get; set; } = "Windows 主机";
+        public string MacAddress { get; set; } = "";
+        /// <summary>WOL 广播地址；留空回退到旧 Wol.Broadcast。</summary>
+        public string Broadcast { get; set; } = "";
+        /// <summary>WOL 端口；0 = 回退到旧 Wol.Port。</summary>
+        public int WolPort { get; set; } = 0;
+        public string CheckHost { get; set; } = "";
+        public int CheckPort { get; set; } = 445;
+        /// <summary>SSH 目标（~/.ssh/config 别名或 user@host）。</summary>
+        public string ShutdownSshTarget { get; set; } = "";
+        public int ShutdownSshPort { get; set; } = 22;
+        public string ShutdownCommand { get; set; } = "shutdown /s /f /t 5";
+        public string RebootCommand { get; set; } = "shutdown /r /t 5";
+        public string SshKeyPath { get; set; } = "";
+        /// <summary>定时 AV 文件索引同步发现主机离线时是否自动 WOL 并等待上线（默认关闭）。</summary>
+        public bool AutoWakeOnSync { get; set; } = false;
     }
 
     public sealed class FileControlSection
@@ -262,6 +288,22 @@ public static class RuntimeConfigStore
             },
             Ignore = new() { Prefixes = new List<string>(SearchSetting.IgnoreFileName ?? new()) },
             Wol = new() { Broadcast = CrawlerSetting.WolBroadcast ?? "", Port = ManagementSetting.WakeOnLanPort },
+            Power = new()
+            {
+                Enabled = PowerSetting.Enabled,
+                Name = string.IsNullOrWhiteSpace(PowerSetting.Name) ? "Windows 主机" : PowerSetting.Name,
+                MacAddress = PowerSetting.MacAddress ?? "",
+                Broadcast = PowerSetting.Broadcast ?? "",
+                WolPort = PowerSetting.WolPort,
+                CheckHost = PowerSetting.CheckHost ?? "",
+                CheckPort = PowerSetting.CheckPort,
+                ShutdownSshTarget = PowerSetting.ShutdownSshTarget ?? "",
+                ShutdownSshPort = PowerSetting.ShutdownSshPort,
+                ShutdownCommand = PowerSetting.ShutdownCommand ?? "",
+                RebootCommand = PowerSetting.RebootCommand ?? "",
+                SshKeyPath = PowerSetting.SshKeyPath ?? "",
+                AutoWakeOnSync = PowerSetting.AutoWakeOnSync
+            },
             FileControl = new() { Enabled = ManagementSetting.FileControlEnabled },
             SmallModel = new() { Enabled = SmallModelSetting.Enabled, Url = SmallModelSetting.Url ?? "", Model = SmallModelSetting.Model ?? "avsub:qwen2.5-14b" },
             InputSync = new()
@@ -417,12 +459,32 @@ public static class RuntimeConfigStore
             SearchSetting.IgnoreFileName = c.Ignore.Prefixes
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).ToList();
 
-        // WOL
+        // WOL（兼容旧配置：仅作 Power 段 Broadcast/WolPort 的回退，不再有独立的 WOL 实现）
         if (c.Wol != null)
         {
             CrawlerSetting.WolBroadcast = c.Wol.Broadcast ?? "";
             if (c.Wol.Port > 0) ManagementSetting.WakeOnLanPort = c.Wol.Port;
         }
+
+        // 远程电源（统一由 PowerControlService 消费；缺失段时保持默认关闭）
+        if (c.Power != null)
+        {
+            PowerSetting.Enabled = c.Power.Enabled;
+            PowerSetting.Name = string.IsNullOrWhiteSpace(c.Power.Name) ? "Windows 主机" : c.Power.Name.Trim();
+            PowerSetting.MacAddress = (c.Power.MacAddress ?? "").Trim();
+            PowerSetting.Broadcast = (c.Power.Broadcast ?? "").Trim();
+            PowerSetting.WolPort = c.Power.WolPort > 0 ? c.Power.WolPort : 0;
+            PowerSetting.CheckHost = (c.Power.CheckHost ?? "").Trim();
+            PowerSetting.CheckPort = c.Power.CheckPort > 0 ? c.Power.CheckPort : 445;
+            PowerSetting.ShutdownSshTarget = (c.Power.ShutdownSshTarget ?? "").Trim();
+            PowerSetting.ShutdownSshPort = c.Power.ShutdownSshPort > 0 ? c.Power.ShutdownSshPort : 22;
+            PowerSetting.ShutdownCommand = string.IsNullOrWhiteSpace(c.Power.ShutdownCommand) ? "shutdown /s /f /t 5" : c.Power.ShutdownCommand.Trim();
+            PowerSetting.RebootCommand = string.IsNullOrWhiteSpace(c.Power.RebootCommand) ? "shutdown /r /t 5" : c.Power.RebootCommand.Trim();
+            PowerSetting.SshKeyPath = (c.Power.SshKeyPath ?? "").Trim();
+            PowerSetting.AutoWakeOnSync = c.Power.AutoWakeOnSync;
+        }
+        // 配置可能改变探测地址/端口，清掉在线状态缓存让下一次查询重新探测
+        Managers.Helper.PowerControlService.InvalidateStatusCache();
 
         // 文件控制功能开关（缺失段时保持默认关闭）
         if (c.FileControl != null)

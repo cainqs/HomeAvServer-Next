@@ -2,12 +2,9 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Managers.Settings;
 
 namespace Managers.Helper
 {
@@ -46,8 +43,7 @@ namespace Managers.Helper
         private const double GBCount = MBCount * 1024;
         private const double TBCount = GBCount * 1024;
 
-        const string macCheckRegexString = @"^([0-9a-fA-F]{2})(([/s:-][0-9a-fA-F]{2}){5})$";
-        private static readonly Regex MacCheckRegex = new(macCheckRegexString);
+        // 旧的 Utility.WakeUp / FormatMac / WOL 发送逻辑已移除：WOL 唯一实现为 PowerControlService。
 
         /// <summary>
         /// 查找视频文件同目录下的同名封面（.jpg / .jpeg / .png，大小写不敏感）。
@@ -123,19 +119,6 @@ namespace Managers.Helper
         public static bool HasInvalidChar(string str)
         {
             return str.Contains("'") || str.Contains("?") || str.Contains(":") || str.Contains("*") || str.Contains("|") || str.Contains("\\") || str.Contains("/") || str.Contains("<") || str.Contains(">") || str.Contains(" （ブルーレイディスク）") || str.Contains("（ブルーレイディスク）") || str.Contains("′") || str.Contains("・") || str.Contains("♪") || str.Contains("´") || str.Contains("｀") || str.Contains("◯") || str.Contains("?") || str.Contains("≪") || str.Contains("≫") || str.Contains("｢") || str.Contains("｣") || str.Contains("〜") || str.Contains("･") || str.Contains("∀") || str.Contains("○") || str.Contains("～") || str.Contains("♯") || str.Contains("､") || str.Contains("━") || str.Contains("ﾟ") || str.Contains("｡") || str.Contains("⇒") || str.Contains("⇔") || str.Contains("ｷ") || str.Contains("ﾀ");
-        }
-
-        public static async Task<bool> WakeUp(string mac)
-        {
-            //查看该MAC地址是否匹配正则表达式定义，（mac，0）前一个参数是指mac地址，后一个是从指定位置开始查询，0即从头开始
-            if (MacCheckRegex.IsMatch(mac, 0))
-            {
-                byte[] macByte = FormatMac(mac);
-                await WakeUpCore(macByte);
-                return true;
-            }
-
-            return false;
         }
 
         public static async Task<List<FileInfo>> GetFiles(string folder, decimal sizeLimitGB, string searchPattern = "*.*", bool allDirectory = true, bool onlyVideo = true, CancellationToken cancellationToken = default)
@@ -403,57 +386,6 @@ namespace Managers.Helper
                 p.Close();
                 p.Dispose();
             }
-        }
-
-        private static async Task WakeUpCore(byte[] mac)
-        {
-            UdpClient client = new();
-            client.Connect(IPAddress.Broadcast, ManagementSetting.WakeOnLanPort);
-
-            byte[] packet = new byte[17 * 6];
-
-            for (int i = 0; i < 6; i++)
-            {
-                packet[i] = 0xFF;
-            }
-
-            for (int i = 1; i <= 16; i++)
-            {
-                for (int j = 0; j < 6; j++)
-                {
-                    packet[i * 6 + j] = mac[j];
-                }
-            }
-
-            await client.SendAsync(packet, packet.Length);
-        }
-
-        private static byte[] FormatMac(string macInput)
-        {
-            byte[] mac = new byte[6];
-
-            string str = macInput;
-
-            string[] sArray;
-
-            if (macInput.Contains('-'))
-            {
-                sArray = str.Split('-');
-            }
-            else
-            {
-                sArray = str.Split(':');
-            }
-
-
-            //mac地址从string转换成byte
-            for (var i = 0; i < 6; i++)
-            {
-                var byteValue = Convert.ToByte(sArray[i], 16);
-                mac[i] = byteValue;
-            }
-
-            return mac;
         }
 
         public static int ConvertDurationToInt(string duration)
