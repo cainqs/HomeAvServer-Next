@@ -37,7 +37,13 @@ public partial class Main
     private TextBox CfgAuthToken;
     private Label CfgPorts;
     private TextBox CfgIgnore;
-    private TextBox CfgWolBroadcast, CfgWolPort;
+    // 远程电源（Windows 主机）：统一写入 runtime-config.json 的 Power 段（PowerControlService 消费）
+    private CheckBox CfgPowerEnabled, CfgPowerAutoWakeOnSync;
+    private TextBox CfgPowerName, CfgPowerMac, CfgPowerBroadcast, CfgPowerWolPort;
+    private TextBox CfgPowerCheckHost, CfgPowerCheckPort, CfgPowerSshTarget, CfgPowerSshPort;
+    private TextBox CfgPowerShutdownCmd, CfgPowerRebootCmd, CfgPowerSshKeyPath;
+    // 旧 WOL 段仅兼容保留：加载后原样回写，不在界面编辑（由远程电源段取代）
+    private RuntimeConfigSnapshot.WolSection _loadedLegacyWol;
 
     private static readonly JsonSerializerOptions CfgJson = new() { PropertyNameCaseInsensitive = true };
 
@@ -141,9 +147,20 @@ public partial class Main
         CfgIgnore.Height = 60;
         CfgIgnore.ScrollBars = ScrollBars.Vertical;
 
-        AddHeader(tlp, "WOL 唤醒");
-        CfgWolBroadcast = AddRow(tlp, "广播地址", "");
-        CfgWolPort = AddRow(tlp, "端口", "30000");
+        AddHeader(tlp, "远程电源（Windows 主机）");
+        CfgPowerEnabled = AddCheck(tlp, "启用远程电源（在线检测/WOL/SSH）", false);
+        CfgPowerName = AddRow(tlp, "显示名称", "Windows 主机");
+        CfgPowerMac = AddRow(tlp, "MAC 地址", "");
+        CfgPowerBroadcast = AddRow(tlp, "WOL 广播地址（留空沿用旧 WOL 配置）", "");
+        CfgPowerWolPort = AddRow(tlp, "WOL 端口（0=沿用旧 WOL 端口）", "0");
+        CfgPowerCheckHost = AddRow(tlp, "在线检测地址（TCP）", "");
+        CfgPowerCheckPort = AddRow(tlp, "在线检测端口（默认 445）", "445");
+        CfgPowerSshTarget = AddRow(tlp, "关机 SSH 目标（别名或 user@host）", "");
+        CfgPowerSshPort = AddRow(tlp, "SSH 端口", "22");
+        CfgPowerShutdownCmd = AddRow(tlp, "关机命令", "shutdown /s /f /t 5");
+        CfgPowerRebootCmd = AddRow(tlp, "重启命令", "shutdown /r /t 5");
+        CfgPowerSshKeyPath = AddRow(tlp, "SSH 私钥路径（留空=默认）", "");
+        CfgPowerAutoWakeOnSync = AddCheck(tlp, "定时 AV 索引同步发现离线时自动 WOL（默认关闭）", false);
 
         // 按钮行
         var btnPanel = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) };
@@ -285,8 +302,21 @@ public partial class Main
                 : "-";
 
             CfgIgnore.Text = string.Join(Environment.NewLine, (snap.Ignore != null ? snap.Ignore.Prefixes : null) ?? new List<string>());
-            CfgWolBroadcast.Text = snap.Wol != null ? snap.Wol.Broadcast : "";
-            CfgWolPort.Text = (snap.Wol != null ? snap.Wol.Port : 30000).ToString();
+            _loadedLegacyWol = snap.Wol;
+            var power = snap.Power ?? new RuntimeConfigSnapshot.PowerSection();
+            CfgPowerEnabled.Checked = power.Enabled;
+            CfgPowerName.Text = string.IsNullOrWhiteSpace(power.Name) ? "Windows 主机" : power.Name;
+            CfgPowerMac.Text = power.MacAddress ?? "";
+            CfgPowerBroadcast.Text = power.Broadcast ?? "";
+            CfgPowerWolPort.Text = power.WolPort.ToString();
+            CfgPowerCheckHost.Text = power.CheckHost ?? "";
+            CfgPowerCheckPort.Text = power.CheckPort > 0 ? power.CheckPort.ToString() : "445";
+            CfgPowerSshTarget.Text = power.ShutdownSshTarget ?? "";
+            CfgPowerSshPort.Text = power.ShutdownSshPort > 0 ? power.ShutdownSshPort.ToString() : "22";
+            CfgPowerShutdownCmd.Text = string.IsNullOrWhiteSpace(power.ShutdownCommand) ? "shutdown /s /f /t 5" : power.ShutdownCommand;
+            CfgPowerRebootCmd.Text = string.IsNullOrWhiteSpace(power.RebootCommand) ? "shutdown /r /t 5" : power.RebootCommand;
+            CfgPowerSshKeyPath.Text = power.SshKeyPath ?? "";
+            CfgPowerAutoWakeOnSync.Checked = power.AutoWakeOnSync;
 
             _configLoaded = true;
             CfgStatus.Text = $"已加载（{ConfigBase}）";
@@ -361,10 +391,23 @@ public partial class Main
                 {
                     Prefixes = CfgIgnore.Lines.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToList(),
                 },
-                Wol = new RuntimeConfigSnapshot.WolSection
+                // 旧 WOL 段原样回写（兼容保留）；新配置统一写入 Power 段
+                Wol = _loadedLegacyWol,
+                Power = new RuntimeConfigSnapshot.PowerSection
                 {
-                    Broadcast = CfgWolBroadcast.Text.Trim(),
-                    Port = ParseInt(CfgWolPort.Text, 30000),
+                    Enabled = CfgPowerEnabled.Checked,
+                    Name = string.IsNullOrWhiteSpace(CfgPowerName.Text) ? "Windows 主机" : CfgPowerName.Text.Trim(),
+                    MacAddress = CfgPowerMac.Text.Trim(),
+                    Broadcast = CfgPowerBroadcast.Text.Trim(),
+                    WolPort = ParseInt(CfgPowerWolPort.Text, 0),
+                    CheckHost = CfgPowerCheckHost.Text.Trim(),
+                    CheckPort = ParseInt(CfgPowerCheckPort.Text, 445),
+                    ShutdownSshTarget = CfgPowerSshTarget.Text.Trim(),
+                    ShutdownSshPort = ParseInt(CfgPowerSshPort.Text, 22),
+                    ShutdownCommand = CfgPowerShutdownCmd.Text.Trim(),
+                    RebootCommand = CfgPowerRebootCmd.Text.Trim(),
+                    SshKeyPath = CfgPowerSshKeyPath.Text.Trim(),
+                    AutoWakeOnSync = CfgPowerAutoWakeOnSync.Checked,
                 },
             };
 

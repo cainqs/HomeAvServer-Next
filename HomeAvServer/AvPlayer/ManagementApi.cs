@@ -2224,8 +2224,12 @@ public class ManagementApi
 
         // ── 补封面：keep/fin 下缺封面的 AV → 按番号查 DB 封面 → 下载为同名 .jpg ──
         // 进度经 GET /api/operation/{opId} 轮询（total=缺封面视频数，current=已处理数）。
-        app.MapPost("/api/cover-sync/start", () =>
+        app.MapPost("/api/cover-sync/start", async (CancellationToken ct) =>
         {
+            // 补封面扫描 keep/fin（通常经 SMB 挂载在 Windows 主机）：主机离线时立即提示，避免长时间等待
+            var offline = await PowerControlService.GetOfflineHostStatusAsync(ct);
+            if (offline != null)
+                return ErrorResults.BadRequest($"{PowerControlService.DescribeOffline(offline)}，无法扫描 keep/fin 补封面；请先唤醒主机（仪表盘 → 远程电源）");
             if (Interlocked.CompareExchange(ref _coverSyncRunning, 1, 0) != 0)
                 return Results.Json(new { ok = false, msg = "已有补封面任务在运行中" }, statusCode: 409);
 
@@ -2362,6 +2366,121 @@ public class ManagementApi
                 fileControlEnabled = ManagementSetting.FileControlEnabled
             });
         });
+
+        // ── 远程电源：Windows 主机 WOL 开机 + 在线状态 + SSH 关机/重启（统一由 PowerControlService 实现） ──
+        app.MapGet("/api/power/status", async (bool? refresh, bool? force, CancellationToken ct) =>
+        {
+            // 状态查询走 PowerControlService 的短 TTL 缓存 + 并发去重；refresh/force=true 强制立即重新探测。
+            var status = await PowerControlService.GetStatusAsync(refresh == true || force == true, ct);
+            return Results.Json(new
+            {
+                // 兼容原有字段
+                enabled = status.Enabled,
+                name = status.Name,
+                macAddress = status.MacAddress,
+                broadcast = status.Broadcast,
+                wolPort = status.WolPort,
+                checkHost = status.CheckHost,
+                checkPort = status.CheckPort,
+                online = status.Online,
+                wakeConfigured = status.WakeConfigured,
+                shutdownConfigured = status.ShutdownConfigured,
+                sshTarget = status.SshTarget,
+                shutdownCommand = status.ShutdownCommand,
+                rebootCommand = status.RebootCommand,
+                // 新增结构化字段
+                state = status.State,
+                monitoring = status.Monitoring,
+                autoWakeOnSync = status.AutoWakeOnSync,
+                lastChecked = status.LastChecked,
+                cached = status.Cached,
+                error = status.Error
+            });
+        })
+        .WithOpenApi()
+        .WithName("GetPowerStatus")
+        .WithSummary("查询远程电源 / Windows 主机在线状态（短 TTL 缓存 + 并发去重；refresh/force 强制刷新）");
+
+        app.MapPost("/api/power/wake", async (bool? wait, int? timeoutSeconds, CancellationToken ct) =>
+        {
+            if (!PowerSetting.Enabled)
+                return ErrorResults.BadRequest("远程电源功能未启用（配置中心 → 服务与网络 → 远程电源）");
+            var (mac, broadcast, port) = PowerControlService.ResolveWolConfig();
+            try
+            {
+                if (wait == true)
+                {
+                    var timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds ?? 180, 5, 600));
+                    var res = await PowerControlService.WakeAndWaitOnlineAsync(timeout, null, ct);
+                    return Results.Json(new
+                    {
+                        ok = res.Ok,
+                        message = res.Message,
+                        ports = res.Ports,
+                        online = res.Online,
+                        waitedMs = res.WaitedMs
+                    });
+                }
+                var ports = await PowerControlService.WakeAsync(ct);
+                return Results.Json(new
+                {
+                    ok = true,
+                    message = $"已向 {mac} 发送开机魔术包（广播 {broadcast}，端口 {string.Join("/", ports)}）",
+                    ports
+                });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.BadRequest(ex.Message);
+            }
+        })
+        .WithOpenApi()
+        .WithName("PowerWake")
+        .WithSummary("发送 Wake-on-LAN 魔术包唤醒目标主机（wait=true 时等待上线，最多 timeoutSeconds 秒）");
+
+        async Task<IResult> RunPowerActionAsync(bool reboot, HttpContext context)
+        {
+            if (!PowerSetting.Enabled)
+                return ErrorResults.BadRequest("远程电源功能未启用（配置中心 → 服务与网络 → 远程电源）");
+            var target = (PowerSetting.ShutdownSshTarget ?? "").Trim();
+            if (target.Length == 0)
+                return ErrorResults.BadRequest("未配置关机 SSH 目标（配置中心 → 服务与网络 → 远程电源）");
+            var command = reboot
+                ? (string.IsNullOrWhiteSpace(PowerSetting.RebootCommand) ? "shutdown /r /t 5" : PowerSetting.RebootCommand.Trim())
+                : (string.IsNullOrWhiteSpace(PowerSetting.ShutdownCommand) ? "shutdown /s /f /t 5" : PowerSetting.ShutdownCommand.Trim());
+            var port = PowerSetting.ShutdownSshPort > 0 ? PowerSetting.ShutdownSshPort : 22;
+            try
+            {
+                var r = await PowerControlService.RunSshAsync(target, port, command, PowerSetting.SshKeyPath, 20_000, context.RequestAborted);
+                if (r.Code == 0 || r.TimedOut)
+                {
+                    var action = reboot ? "重启" : "关机";
+                    return Results.Json(new
+                    {
+                        ok = true,
+                        message = r.TimedOut ? $"已发送{action}指令（SSH 等待回执超时，机器可能正在关闭）" : $"已发送{action}指令",
+                        command,
+                        output = r.Output
+                    });
+                }
+                var detail = !string.IsNullOrWhiteSpace(r.Error) ? r.Error : r.Output;
+                return ErrorResults.BadRequest($"SSH 执行失败（退出码 {r.Code}）：{detail}");
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.BadRequest($"SSH 执行失败：{ex.Message}");
+            }
+        }
+
+        app.MapPost("/api/power/shutdown", (Func<HttpContext, Task<IResult>>)(context => RunPowerActionAsync(false, context)))
+        .WithOpenApi()
+        .WithName("PowerShutdown")
+        .WithSummary("通过 SSH 关闭目标主机（默认 Windows: shutdown /s /f /t 5）");
+
+        app.MapPost("/api/power/reboot", (Func<HttpContext, Task<IResult>>)(context => RunPowerActionAsync(true, context)))
+        .WithOpenApi()
+        .WithName("PowerReboot")
+        .WithSummary("通过 SSH 重启目标主机");
 
         // ── 统一运行时配置中心（DB/Redis/Bark/Jellyfin/定时任务；明文，局域网自用） ──
         app.MapGet("/api/config", () => Results.Json(RuntimeConfigStore.Current()));

@@ -24,9 +24,10 @@ HomeAvServer 为「**NAS + 常开小主机**」的家庭组合而设计，让合
 - **AvPlayer 播放服务**：浏览器内在线播放（`/av` 前缀，统一端口），M3U 播放列表导出
 - **管理后台**（3200）：仪表盘、驱动器配置、查重 / 全局查重、手动 / 规则重命名、删减文件夹、番号查询、最近播放
 - **爬虫后台任务**：JavLibrary / JavBus 元数据与磁力抓取；每个来源可配置 3 级抓取优先级（直连 / FlareSolverr 组件 / 失败），任务列表 / 详情（JavBus 封面 404 时自动回退同番号 DMM 封面）、磁力链接复制
-- **本地文件索引**：Everything HTTP 扫描 G–P 指定目录，内存放 Redis（启动 + 每 2h，无 TTL）；115 网盘 `av` 目录同步扫描
-- **115 网盘（只读）**：门户「115 网盘」页（`/d115`，原「115下载」）包含：会话状态（实时可用置顶）、内置 Chrome 扩展（`extensions/115-session-uploader`）安装引导上传登录态、跨主机实时同步（SSE）的「共享输入框」（server 与 client 共用，用于复制磁力链接，支持一键复制；任务详情页「追加115」可把选中磁力追加进去，保留原内容空一行分隔）；页面最下方「云下载本地状态」列出 115 网盘「云下载」文件夹内展示的条目，比对各驱动器 `Download/115` 顶层文件/文件夹，标注每个条目是否已下载到本地，支持多选/全选本地已有并两次确认后删除本地文件或文件夹；后端仍保留网盘浏览/搜索/离线任务/下载直链等只读 API
-- **配置中心**：门户 `/config` 按区域管理端口/鉴权、驱动器与约定文件夹、文件控制功能开关（默认服务器关闭 / 客户端开启）、抓取优先级与 FlareSolverr 组件、Bark（可切换允许局域网访问与端口）、Jellyfin、搜索索引、显示器切换配置、本地小模型（重命名兜底）等；client 模式仅展示客户端本机配置
+- **本地文件索引**：Everything HTTP 扫描 G–P 指定目录，内存放 Redis（启动 + 每 2h，无 TTL）；115 网盘 `av` 目录同步扫描；启用远程电源在线检测时，Windows 主机离线会快速跳过本地扫描并保留 Redis 旧数据（`Power.autoWakeOnSync` 可开启定时自动唤醒，默认关闭）
+- **115 网盘（只读）**：门户「115 网盘」页（`/d115`，原「115下载」）包含：会话状态（实时可用置顶）、内置 Chrome 扩展（`extensions/115-session-uploader`）安装引导上传登录态、跨主机实时同步（SSE）的「共享输入框」（server 与 client 共用，用于复制磁力链接，支持一键复制；任务详情页「追加115」可把选中磁力追加进去，保留原内容空一行分隔）；页面最下方「云下载本地状态」列出 115 网盘「云下载」文件夹内展示的条目，比对各驱动器 `Download/115` 顶层文件/文件夹，标注每个条目是否已下载到本地，支持多选/全选本地已有并两次确认后删除本地文件或文件夹；Windows 主机离线时快速提示离线并提供唤醒入口，不等待 SMB 目录枚举；后端仍保留网盘浏览/搜索/离线任务/下载直链等只读 API
+- **远程电源与 Windows 主机在线状态（统一能力）**：`PowerControlService` 统一 TCP 在线探测（短 TTL 缓存 + 并发去重）、WOL 开机与 SSH 关机/重启；仪表盘展示在线/离线状态、唤醒入口与离线横幅，依赖 Windows 主机的功能（定时/手动 AV 索引同步、115 云下载本地状态、本地文件搜索、补封面）离线时快速跳过或给出清晰提示；配置在配置中心「远程电源（Windows 主机）」（`runtime-config.json` 的 `Power` 段，兼容读取旧 WOL 配置）；默认不自动唤醒，保留按需开机省电
+- **配置中心**：门户 `/config` 按区域管理端口/鉴权、驱动器与约定文件夹、文件控制功能开关（默认服务器关闭 / 客户端开启）、远程电源（Windows 主机在线检测/WOL/SSH 关机重启/定时同步自动唤醒开关）、抓取优先级与 FlareSolverr 组件、Bark（可切换允许局域网访问与端口）、Jellyfin、搜索索引、显示器切换配置、本地小模型（重命名兜底）等；client 模式仅展示客户端本机配置
 - **播放与字幕体验**：本地播放页/最近播放/选择保留/番号播放等位置对有中文字幕（`-C` / 中文字幕标记）的文件显示「中字」胶囊；所有按钮具备悬停/按下/抬起反馈并使用统一紫红强调色；
 - **智能处理与清理**：小模型分析无法匹配的文件名并记录 `filename_patterns` 替换规则；字幕生成成功后复制 `-C` 同名封面；补封面清理孤儿封面；去重页支持同目录 `-C` 与普通版配对清理（`去无字幕 / 多余封面`）——清理文件统一移入同目录 `.trash/` 回收站
 - **播放页增强**：`仅中文` 筛选（影响展示/翻页/随机）；实验性 `猜我喜欢`（按收藏偏好加权随机 25 个，每次换一批）；最近播放播放后即时更新次数与主题色高亮
@@ -60,8 +61,7 @@ HomeAvServer 为「**NAS + 常开小主机**」的家庭组合而设计，让合
 | 9099 | FlareSolverr | 可选抓取组件（Docker/外部实例），`/v1` API |
 | 9300 | 115 调试端口 | 旧版 115 功能可选；当前 115 只读浏览不依赖 |
 | 61010 | Everything HTTP | Windows 媒体机 Everything 搜索服务（可选） |
-| 61010 | Everything HTTP | Windows 媒体机 Everything 搜索服务 |
-| 30000 | Wake-on-LAN | UDP 唤醒 |
+| 30000 | Wake-on-LAN | UDP 唤醒（旧配置默认端口；实际端口由 `power.wolPort` 配置，0 时回退旧 `Management:WakeOnLanPort`，同时发送标准 9/7 端口） |
 
 > 旧版 WinForms local 模式仍可能使用 3100（AvPlayer）/ 3200（Management）独立端口；Next 推荐单端口运行。
 
@@ -103,7 +103,8 @@ dotnet run --project Playground/Playground.csproj
 
 | 配置 | 内容 |
 |---|---|
-| `appsettings.json` | `App` / `Folders`（FFmpeg、PotPlayer、IINA、规则目录名）/ `Redis` / `Search` / `Management` / `AvPlayer` / `Portal` / `Crawler:*`（DB、Redis、Bark、Everything、Proxy、WOL）/ `Api`（`local` 或 `remote`） |
+| `appsettings.json` | `App` / `Folders`（FFmpeg、PotPlayer、IINA、规则目录名）/ `Redis` / `Search` / `Management` / `AvPlayer` / `Portal` / `Crawler:*`（DB、Redis、Bark、Everything、Proxy；旧 `Crawler:WolBroadcast` 仅兼容回退）/ `Api`（`local` 或 `remote`） |
+| `runtime-config.json` | 配置中心保存的运行时配置（端口/鉴权/驱动器/文件控制/`power` 远程电源段/抓取/Bark/Jellyfin/搜索/小模型等）；`power` 段由 `PowerControlService` 唯一消费，旧 `wol` 段仅作 `power.broadcast`/`power.wolPort` 为空时的兼容回退 |
 | `drives-config.json` | 驱动器配置（`mountPath`；`folders` 自动为全部约定俗成文件夹），门户「配置中心 → 驱动器与文件夹」可增删驱动器 |
 | `avplayer-config.json` | AvPlayer 视频目录（覆盖 `appsettings` 的 `VideoDirectories`） |
 

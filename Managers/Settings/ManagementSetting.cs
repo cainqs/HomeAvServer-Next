@@ -9,6 +9,7 @@ public class ManagementSetting
     /// <summary>是否提供文件控制功能（清理/重命名/保留/去重等修改文件操作）。服务器默认关闭；
     /// 关闭时服务器 Web 端与所连接客户端均不提供这些功能，读取类功能（补封面/番号播放等）不受影响。</summary>
     public static bool FileControlEnabled = false;
+    /// <summary>旧 WOL 端口（兼容保留）：仅作为 runtime-config.json Power 段 WolPort 为 0 时的回退，统一由 PowerControlService 使用。</summary>
     public static int WakeOnLanPort = 30000;
     public static List<string> ManagedDrives { get; set; } = new();
 

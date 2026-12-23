@@ -58,7 +58,8 @@ public static class JavLibraryRegistration
         services.AddSingleton<CrawlService>();
         services.AddSingleton<FileRenameService>();
         services.AddSingleton<ProxySwitchService>();
-        services.AddSingleton<WakeOnLanService>();
+        // 远程电源 / WOL 已统一到 Managers.Helper.PowerControlService（宿主注册 PowerHostGate 门禁），
+        // 旧 WakeOnLanService/WakeOnLanController 已移除。
         services.AddSingleton<NetworkShutdownService>();
 
         // 后台定时任务

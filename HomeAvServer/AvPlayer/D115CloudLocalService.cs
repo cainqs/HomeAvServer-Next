@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using JavLibraryCrawler.Services;
+using Managers.Helper;
 using Managers.Settings;
 
 namespace HomeAvServer.AvPlayer;
@@ -53,6 +54,10 @@ public static class D115CloudLocalService
         public bool ok { get; set; } = true;
         public string? msg { get; set; }
         public string? warning { get; set; }
+        /// <summary>Windows 媒体主机离线（已启用远程电源在线检测）时为 true：无法读取本地挂载目录。</summary>
+        public bool hostOffline { get; set; }
+        public string? hostName { get; set; }
+        public bool wakeConfigured { get; set; }
         public long scannedAt { get; set; }
         public List<string> localDirs { get; set; } = new();
         public int totalItems { get; set; }
@@ -207,6 +212,22 @@ public static class D115CloudLocalService
 
     public static async Task<StatusResult> GetStatusAsync(bool refresh, CancellationToken ct = default)
     {
+        // Windows 媒体主机离线（已启用远程电源在线检测）时，本地 115 下载目录在 SMB 挂载上不可读：
+        // 立即返回清晰状态而不是等待目录枚举超时（DiscoverLocalDirs/ListLocalEntries 会卡在 SMB 访问）。
+        var offline = await PowerControlService.GetOfflineHostStatusAsync(ct);
+        if (offline != null)
+        {
+            return new StatusResult
+            {
+                ok = false,
+                hostOffline = true,
+                hostName = offline.Name,
+                wakeConfigured = offline.WakeConfigured,
+                msg = $"{PowerControlService.DescribeOffline(offline)}，无法读取本地云下载目录；请先唤醒主机后再刷新。",
+                scannedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            };
+        }
+
         string? warning = null;
         await Sync.WaitAsync(ct);
         try

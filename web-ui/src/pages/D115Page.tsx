@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { get, post, put } from '../api/client'
 import { getDesktopNative } from '../lib/desktop'
 import { copyText } from '../lib/clipboard'
+import { Power } from 'lucide-react'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { confirmDialog } from '../lib/confirm'
+import { hostOfflineText, isHostOffline, usePowerStatus, wakePowerHost } from '../lib/power'
 import { cn } from '../lib/utils'
 
 interface CloudLocalEntry {
@@ -31,6 +33,9 @@ interface CloudLocalRes {
   ok: boolean
   msg?: string
   warning?: string
+  hostOffline?: boolean
+  hostName?: string
+  wakeConfigured?: boolean
   scannedAt?: number
   localDirs?: string[]
   totalItems?: number
@@ -84,6 +89,7 @@ export function D115Page() {
 
   // ── 云下载本地状态（115 云下载任务 × 本地 Download/115 顶层条目）──
   const [cloudData, setCloudData] = useState<CloudLocalRes | null>(null)
+  const [cloudOffline, setCloudOffline] = useState<CloudLocalRes | null>(null)
   const [cloudLoading, setCloudLoading] = useState(false)
   const [cloudError, setCloudError] = useState('')
   const [cloudNotice, setCloudNotice] = useState('')
@@ -92,6 +98,13 @@ export function D115Page() {
   const [cloudPage, setCloudPage] = useState(1)
   const [cloudSelected, setCloudSelected] = useState<Set<string>>(new Set())
   const [cloudDeleting, setCloudDeleting] = useState(false)
+  const [cloudWaking, setCloudWaking] = useState(false)
+  // 统一电源状态：主机从离线变为在线时自动刷新云下载本地状态
+  const { power, refreshPower } = usePowerStatus()
+  const hostOffline = isHostOffline(power)
+  const cloudHostOnline = !!power && !hostOffline && (power.monitoring ?? (power.enabled && !!power.checkHost))
+  const cloudOfflineRef = useRef(false)
+  cloudOfflineRef.current = !!cloudOffline
 
   // ── 跨主机共享输入框（server / client 实时同步，用于复制磁力链接）──
   const [sharedText, setSharedText] = useState('')
@@ -321,6 +334,14 @@ export function D115Page() {
     setCloudError('')
     try {
       const r = await get<CloudLocalRes>(`/api/d115/cloud-local${refresh ? '?refresh=1' : ''}`)
+      // Windows 媒体主机离线：后端快速返回明确状态，展示离线提示与唤醒入口（不再等待本地目录枚举）
+      if (r?.hostOffline) {
+        setCloudOffline(r)
+        setCloudData(null)
+        setCloudSelected(new Set())
+        return
+      }
+      setCloudOffline(null)
       if (!r?.ok) throw new Error(r?.msg || '加载云下载状态失败')
       setCloudData(r)
       setCloudSelected((prev) => {
@@ -333,6 +354,21 @@ export function D115Page() {
       setCloudError((e as Error).message)
     } finally {
       setCloudLoading(false)
+    }
+  }
+
+  async function wakeCloudHost() {
+    setCloudWaking(true)
+    setCloudError('')
+    setCloudNotice('')
+    try {
+      const r = await wakePowerHost()
+      setCloudNotice(r?.message || '已发送开机魔术包，主机上线后会自动刷新')
+      void refreshPower(true)
+    } catch (e) {
+      setCloudError(`唤醒失败：${(e as Error).message}`)
+    } finally {
+      setCloudWaking(false)
     }
   }
 
@@ -398,10 +434,17 @@ export function D115Page() {
     setCloudPage(1)
   }, [cloudQuery, cloudOnlyLocal, cloudData])
 
+  // 主机上线后自动重新拉取云下载本地状态（仅在「离线 → 在线」边沿触发一次）
+  useEffect(() => {
+    if (cloudHostOnline && cloudOfflineRef.current) void loadCloudLocal(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudHostOnline])
+
   const sessionValid = !!(session && session.cookie)
   const statusValid = !!(status && status.ok)
 
   const cloudItems = cloudData?.items ?? []
+  const cloudHostBlocked = !!cloudOffline || hostOffline
   const cloudFiltered = cloudItems.filter((t) => {
     if (cloudOnlyLocal && !t.localExists) return false
     const q = cloudQuery.trim().toLowerCase()
@@ -549,6 +592,29 @@ export function D115Page() {
           <p className="text-xs text-[var(--text-muted)]">
             列出 115 客户端「云下载」文件夹中展示的顶层条目（文件或文件夹），对照本地 115 下载目录（Download/115）顶层的文件 / 文件夹，在每个条目名称后面标注「本地已有 / 本地无」；勾选本地已有的条目可删除本地文件/文件夹（避免下次重复下载；删除需两次确认）。状态由服务端统一计算，server 与 client 看到的一致。
           </p>
+          {cloudHostBlocked && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[color-mix(in_srgb,var(--warn)_35%,transparent)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-4 py-3">
+              <p className="min-w-0 text-xs text-[var(--warn)]">
+                <b>{cloudOffline?.hostName || power?.name || 'Windows 主机'} 离线</b>
+                {cloudOffline?.msg
+                  ? `：${cloudOffline.msg}`
+                  : `：${hostOfflineText(power)}，无法读取本地云下载目录，暂时不能判断本地是否已有；主机上线后会自动刷新。`}
+              </p>
+              <div className="flex shrink-0 items-center gap-2">
+                {(cloudOffline?.wakeConfigured ?? power?.wakeConfigured) && (
+                  <Button size="sm" onClick={() => void wakeCloudHost()} disabled={cloudWaking}>
+                    <Power size={14} /> {cloudWaking ? '发送中…' : '唤醒（WOL）'}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => void refreshPower(true)}>
+                  重新检测
+                </Button>
+              </div>
+            </div>
+          )}
+          {cloudError && <p className="text-sm text-[var(--danger)]">{cloudError}</p>}
+          {cloudNotice && <p className="text-sm text-[var(--success)]">{cloudNotice}</p>}
+          {!cloudHostBlocked && (<>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
             <span>
               本地云下载目录：
@@ -562,8 +628,6 @@ export function D115Page() {
             </Button>
           </div>
           {cloudData?.warning && <p className="text-xs text-[var(--warn)]">{cloudData.warning}</p>}
-          {cloudError && <p className="text-sm text-[var(--danger)]">{cloudError}</p>}
-          {cloudNotice && <p className="text-sm text-[var(--success)]">{cloudNotice}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Input
               className="h-8 w-56"
@@ -659,6 +723,7 @@ export function D115Page() {
               <Button variant="outline" size="sm" disabled={cloudCurPage >= cloudPageCount} onClick={() => setCloudPage(cloudCurPage + 1)}>下一页</Button>
             </div>
           )}
+          </>)}
         </CardContent>
       </Card>
     </div>

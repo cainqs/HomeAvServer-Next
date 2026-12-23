@@ -8,6 +8,8 @@ public class ScanOutcome
     public string Source { get; set; } = "";
     public bool Success { get; set; }
     public bool Skipped { get; set; }
+    /// <summary>本次跳过是否因为 Windows 媒体主机离线（依赖它的服务可据此提示/提供唤醒入口）。</summary>
+    public bool HostOffline { get; set; }
     public string Message { get; set; } = "";
     public int Scanned { get; set; }
     public int Added { get; set; }
@@ -29,10 +31,14 @@ public class AvFileSyncService : BackgroundService
 {
     public static readonly TimeSpan Interval = TimeSpan.FromHours(2);
     private static readonly TimeSpan CloudScanTimeout = TimeSpan.FromMinutes(60);
+    /// <summary>定时自动唤醒（AutoWakeOnSync 开启）时等待 Windows 主机上线的上限。</summary>
+    public static readonly TimeSpan AutoWakeWaitTimeout = TimeSpan.FromMinutes(3);
+    private const string ScheduledReason = "定时";
 
     private readonly EverythingService _everything;
     private readonly AvFileIndexService _index;
     private readonly IEnumerable<ICloudAvScanner> _scanners;
+    private readonly IHostPowerGate? _powerGate;
     private readonly ILogger<AvFileSyncService> _logger;
     private readonly SemaphoreSlim _everythingLock = new(1, 1);
     private readonly SemaphoreSlim _cloudLock = new(1, 1);
@@ -41,12 +47,14 @@ public class AvFileSyncService : BackgroundService
         EverythingService everything,
         AvFileIndexService index,
         IEnumerable<ICloudAvScanner> scanners,
-        ILogger<AvFileSyncService> logger)
+        ILogger<AvFileSyncService> logger,
+        IEnumerable<IHostPowerGate>? powerGates = null)
     {
         _everything = everything;
         _index = index;
         _scanners = scanners ?? Enumerable.Empty<ICloudAvScanner>();
         _logger = logger;
+        _powerGate = powerGates?.FirstOrDefault();
     }
 
     public bool IsScanning(string source)
@@ -117,6 +125,53 @@ public class AvFileSyncService : BackgroundService
         var prev = await _index.GetMetaAsync(AvFileSources.Everything);
         try
         {
+            // Windows 主机在线门禁：仅当启用了远程电源在线检测时生效（未启用/未配置时不拦截，保持旧行为）。
+            // 主机离线时快速跳过本地（Everything/SMB 内置）扫描并保留 Redis 旧数据，避免数百秒的连接等待。
+            if (_powerGate != null && _powerGate.IsMonitoringEnabled)
+            {
+                var offline = await _powerGate.GetOfflineInfoAsync(ct);
+                if (offline != null)
+                {
+                    var offlineReason = string.IsNullOrWhiteSpace(offline.Reason) ? "Windows 主机离线" : offline.Reason;
+                    var allowAutoWake = _powerGate.AutoWakeOnSync && string.Equals(reason, ScheduledReason, StringComparison.Ordinal);
+                    if (allowAutoWake)
+                    {
+                        _logger.LogInformation("Windows 主机离线（{Reason}），已开启定时自动唤醒：发送 WOL 并等待上线（最多 {Timeout}s）", offlineReason, AutoWakeWaitTimeout.TotalSeconds);
+                        var wake = await _powerGate.WakeAndWaitOnlineAsync(AutoWakeWaitTimeout, ct);
+                        if (!wake.Online)
+                        {
+                            var wakeMsg = string.IsNullOrWhiteSpace(wake.Message) ? "自动唤醒未成功" : wake.Message;
+                            var msg = $"{offlineReason}；定时自动唤醒未成功（{wakeMsg}），跳过本地索引扫描并保留 Redis 旧数据";
+                            await SaveFailureMetaAsync(AvFileSources.Everything, prev, msg, sw.ElapsedMilliseconds);
+                            _logger.LogWarning("Everything/本地扫描跳过（{Reason}）：{Message}", reason, msg);
+                            return new ScanOutcome
+                            {
+                                Source = AvFileSources.Everything,
+                                Skipped = true,
+                                HostOffline = true,
+                                Message = msg,
+                                DurationMs = sw.ElapsedMilliseconds
+                            };
+                        }
+                        _logger.LogInformation("Windows 主机已上线（等待 {Ms}ms），继续本地索引扫描（{Reason}）", wake.WaitedMs, reason);
+                    }
+                    else
+                    {
+                        var msg = $"{offlineReason}：跳过本地索引扫描并保留 Redis 旧数据";
+                        await SaveFailureMetaAsync(AvFileSources.Everything, prev, msg, sw.ElapsedMilliseconds);
+                        _logger.LogInformation("Everything/本地扫描跳过（{Reason}）：{Message}", reason, msg);
+                        return new ScanOutcome
+                        {
+                            Source = AvFileSources.Everything,
+                            Skipped = true,
+                            HostOffline = true,
+                            Message = msg,
+                            DurationMs = sw.ElapsedMilliseconds
+                        };
+                    }
+                }
+            }
+
             if (EverythingService.UseBuiltin)
             {
                 return await RunBuiltinLocalScanAsync(reason, prev, sw, ct);

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Bell, Cloud, Database, RefreshCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
+import { Activity, Bell, Cloud, Database, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Input } from '../components/ui/input'
+import { confirmDialog } from '../lib/confirm'
+import { formatLastChecked, hostOfflineText, isHostOffline, usePowerStatus } from '../lib/power'
 import { formatSize } from '../lib/utils'
 
 interface RedisHealth {
@@ -159,6 +161,37 @@ export function DashboardPage() {
   const [evError, setEvError] = useState('')
   const [d115, setD115] = useState<D115Session>({ cookie: '', userAgent: '', updatedAt: null })
   const [d115Msg, setD115Msg] = useState('')
+  // 统一的 Windows 媒体主机在线状态（轮询 /api/power/status，服务端有短 TTL 缓存 + 并发去重）
+  const { power, refreshPower } = usePowerStatus()
+  const hostOffline = isHostOffline(power)
+  const [powerBusy, setPowerBusy] = useState('')
+  const [powerMsg, setPowerMsg] = useState('')
+
+  async function runPowerAction(kind: 'wake' | 'shutdown' | 'reboot') {
+    if (kind === 'shutdown') {
+      const ok = await confirmDialog('确定要关闭 Windows 主机吗？（约 5 秒后关机）', {
+        title: '关闭主机', confirmText: '关机', cancelText: '取消', danger: true,
+      })
+      if (!ok) return
+    }
+    if (kind === 'reboot') {
+      const ok = await confirmDialog('确定要重启 Windows 主机吗？', {
+        title: '重启主机', confirmText: '重启', cancelText: '取消', danger: true,
+      })
+      if (!ok) return
+    }
+    setPowerBusy(kind)
+    setPowerMsg('')
+    try {
+      const res = await post<{ ok?: boolean; message?: string }>(`/api/power/${kind}`, {})
+      setPowerMsg(res?.message || (kind === 'wake' ? '已发送开机魔术包' : '指令已发送'))
+      window.setTimeout(() => { void refreshPower(true) }, kind === 'wake' ? 5000 : 3000)
+    } catch (e) {
+      setPowerMsg(`操作失败：${(e as Error).message}`)
+    } finally {
+      setPowerBusy('')
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -290,13 +323,37 @@ export function DashboardPage() {
           <h1 className="text-xl font-semibold">仪表盘</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">各组件连接情况与在线用户</p>
         </div>
-        <Button variant="outline" onClick={load} disabled={loading}>
+        <Button variant="outline" onClick={() => { void load(); void refreshPower(true) }} disabled={loading}>
           <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
           刷新{lastUpdate ? ` · ${lastUpdate}` : ''}
         </Button>
       </div>
 
       {error && <p className="mt-4 text-sm text-[var(--danger)]">{error}</p>}
+
+      {/* Windows 媒体主机离线提示：依赖它的本地索引同步 / 115 云下载本地状态 / 本地文件搜索等会受限 */}
+      {hostOffline && power && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[color-mix(in_srgb,var(--warn)_35%,transparent)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-4 py-3 text-sm">
+          <div className="min-w-0">
+            <span className="font-medium text-[var(--warn)]">{hostOfflineText(power)}</span>
+            <span className="ml-2 text-xs text-[var(--text-muted)]">
+              本地文件索引同步、115 云下载本地状态、补封面与本地文件搜索等依赖 Windows 主机的功能在主机离线时会快速跳过或提示。
+              {power.lastChecked ? `最近检测 ${formatLastChecked(power.lastChecked)}` : ''}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {power.wakeConfigured && (
+              <Button size="md" onClick={() => void runPowerAction('wake')} disabled={!!powerBusy}>
+                <Power size={14} /> {powerBusy === 'wake' ? '发送中…' : '唤醒（WOL）'}
+              </Button>
+            )}
+            <Button variant="outline" size="md" onClick={() => void refreshPower(true)} disabled={!!powerBusy}>
+              <RefreshCw size={14} /> 重新检测
+            </Button>
+          </div>
+        </div>
+      )}
+      {powerMsg && hostOffline && <p className="mt-2 text-xs text-[var(--text-muted)]">{powerMsg}</p>}
 
       {!status && loading && (
         <div className="mt-8 text-sm text-[var(--text-muted)]">加载中...</div>
@@ -439,6 +496,52 @@ export function DashboardPage() {
             </Card>
           </div>
 
+          {/* 远程电源：Windows 主机在线状态 + WOL 开机 / SSH 关机（统一状态中心 PowerControlService） */}
+          {power?.enabled && (
+            <Card className="mt-4">
+              <CardHeader className="flex flex-row items-center justify-between">
+                <CardTitle className="flex items-center gap-2">
+                  <Power size={16} /> {power.name || 'Windows 主机'} 电源
+                </CardTitle>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {power.state === 'unknown' || !power.checkHost ? '未配置检测' : power.online ? '在线' : '离线'}
+                    {power.lastChecked ? ` · 最近检测 ${formatLastChecked(power.lastChecked)}` : ''}
+                    {power.cached ? '（缓存）' : ''}
+                  </span>
+                  <StatusDot ok={power.online} />
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="space-y-1.5">
+                  <Row label="检测地址" value={power.checkHost ? `${power.checkHost}:${power.checkPort}` : undefined} />
+                  <Row label="MAC" value={power.macAddress || undefined} />
+                  <Row label="广播地址" value={power.broadcast ? `${power.broadcast}:${power.wolPort}` : undefined} />
+                  <Row label="关机方式" value={power.shutdownConfigured ? `SSH ${power.sshTarget}` : undefined} />
+                  <Row label="定时同步自动唤醒" value={power.autoWakeOnSync ? '已开启' : '关闭（按需开机）'} />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="md" onClick={() => void runPowerAction('wake')} disabled={!!powerBusy || !power.wakeConfigured || power.online}>
+                    <Power size={14} /> {powerBusy === 'wake' ? '发送中…' : '开机（WOL）'}
+                  </Button>
+                  <Button size="md" variant="outline" onClick={() => void runPowerAction('shutdown')} disabled={!!powerBusy || !power.shutdownConfigured || !power.online}>
+                    <PowerOff size={14} /> {powerBusy === 'shutdown' ? '执行中…' : '关机'}
+                  </Button>
+                  <Button size="md" variant="outline" onClick={() => void runPowerAction('reboot')} disabled={!!powerBusy || !power.shutdownConfigured || !power.online}>
+                    <RotateCw size={14} /> {powerBusy === 'reboot' ? '执行中…' : '重启'}
+                  </Button>
+                  <Button size="md" variant="outline" onClick={() => void refreshPower(true)} disabled={!!powerBusy}>
+                    <RefreshCw size={14} /> 立即检测
+                  </Button>
+                </div>
+                {powerMsg && <p className="text-xs text-[var(--text-muted)]">{powerMsg}</p>}
+                {power.error && <p className="text-xs text-[var(--text-muted)]">{power.error}</p>}
+                {!power.wakeConfigured && <p className="text-xs text-[var(--text-muted)]">尚未配置 MAC 地址 / 广播地址（配置中心 → 服务与网络 → 远程电源）。</p>}
+                {!power.shutdownConfigured && <p className="text-xs text-[var(--text-muted)]">尚未配置关机 SSH 目标（配置中心 → 服务与网络 → 远程电源）。</p>}
+              </CardContent>
+            </Card>
+          )}
+
           {/* 115 登录会话（共享缓存：WinForms 面板与这里都会读写） */}
           <Card className="mt-4">
             <CardHeader className="flex flex-row items-center justify-between">
@@ -504,14 +607,25 @@ export function DashboardPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               <Row label="地址" value={status.everything?.url} />
+              {hostOffline && (
+                <p className="flex flex-wrap items-center gap-2 text-xs text-[var(--warn)]">
+                  <span>{hostOfflineText(power)}，本地文件搜索暂不可用。</span>
+                  {power?.wakeConfigured && (
+                    <Button size="md" variant="outline" onClick={() => void runPowerAction('wake')} disabled={!!powerBusy}>
+                      <Power size={14} /> 唤醒（WOL）
+                    </Button>
+                  )}
+                </p>
+              )}
               <div className="flex gap-2">
                 <Input
                   value={evQuery}
                   onChange={(e) => setEvQuery(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) searchEverything() }}
-                  placeholder="输入番号或文件名关键词，如 GYAN-022…"
+                  placeholder={hostOffline ? 'Windows 主机离线，无法搜索本地文件' : '输入番号或文件名关键词，如 GYAN-022…'}
+                  disabled={hostOffline}
                 />
-                <Button size="md" onClick={searchEverything} disabled={evSearching || !evQuery.trim()}>
+                <Button size="md" onClick={searchEverything} disabled={hostOffline || evSearching || !evQuery.trim()}>
                   <Search size={14} />
                   {evSearching ? '搜索中…' : '搜索'}
                 </Button>

@@ -34,6 +34,8 @@ public class ManagementService : IDisposable
 
         // 注册 javlibrary 全部服务（API + 网页 + 后台定时任务）
         builder.Services.AddJavLibrary();
+        // Windows 主机在线门禁（把唯一的 PowerControlService 暴露给 JavLibraryCrawler 后台服务）
+        builder.Services.AddSingleton<IHostPowerGate, PowerHostGate>();
         // 115 网盘 AV 扫描器（供 AvFileSyncService 写入 Redis avfiles 索引）
         builder.Services.AddSingleton<ICloudAvScanner, D115AvScanner>();
 
