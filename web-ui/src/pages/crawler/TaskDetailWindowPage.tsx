@@ -49,6 +49,7 @@ export function TaskDetailWindowPage() {
               <TaskDetailsPage
                 taskId={String(tab.id)}
                 embedded
+                active={active}
                 onDeleted={() => {
                   closeTaskTab(tab.id)
                   if (getTaskTabs().length === 0) navigate('/crawler/tasks')

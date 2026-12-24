@@ -39,7 +39,7 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: 'remote', label: '本地没有' },
 ]
 
-export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDeleted }: { taskId?: string; embedded?: boolean; onDeleted?: () => void } = {}) {
+export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDeleted, active = true }: { taskId?: string; embedded?: boolean; onDeleted?: () => void; active?: boolean } = {}) {
   const params = useParams()
   const taskId = propTaskId ?? params.taskId
   const navigate = useNavigate()
@@ -242,7 +242,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   useHotkeys({
     PageUp: () => { if (currentPage > 1) setPage(currentPage - 1) },
     PageDown: () => { if (currentPage < pageCount) setPage(currentPage + 1) },
-  })
+  }, active)
 
   return (
     <div className="p-6" ref={topRef}>
