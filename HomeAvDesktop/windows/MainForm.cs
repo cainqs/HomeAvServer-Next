@@ -27,7 +27,7 @@ public sealed class MainForm : Form
     private Form _detailForm;
     private WebView2 _detailWebView;
 
-    public MainForm()
+    public MainForm(EventWaitHandle showWindowEvent = null)
     {
         _service = new ServiceManager(_store);
         Text = "HomeAV Next";
@@ -46,12 +46,34 @@ public sealed class MainForm : Form
         Controls.Add(_webView);
 
         SetupTray();
+        if (showWindowEvent != null) StartSingleInstanceListener(showWindowEvent);
         Shown += OnShownAsync;
         FormClosing += OnFormClosing;
         FormClosed += (_, _) =>
         {
             try { _tray.Visible = false; } catch { }
         };
+    }
+
+    private void StartSingleInstanceListener(EventWaitHandle showWindowEvent)
+    {
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                while (showWindowEvent.WaitOne())
+                {
+                    if (_exiting || IsDisposed) break;
+                    Ui(ShowMainWindow);
+                }
+            }
+            catch { }
+        })
+        {
+            IsBackground = true,
+            Name = "HomeAvDesktop.SingleInstance"
+        };
+        thread.Start();
     }
 
     private static Icon LoadAppIcon()
@@ -369,8 +391,15 @@ public sealed class MainForm : Form
 
     private void HideToTray()
     {
-        Hide();
+        // 顺序很重要：必须先改 ShowInTaskbar 再 Hide()。
+        // 反序（Hide 后再设 ShowInTaskbar=false）会触发 WinForms 重建窗口句柄，
+        // 隐藏后仍残留一个空白窗口。
         ShowInTaskbar = false;
+        if (_detailForm != null && !_detailForm.IsDisposed)
+        {
+            try { _detailForm.Hide(); } catch { }
+        }
+        Hide();
         if (!_trayHintShown)
         {
             _trayHintShown = true;

@@ -113,6 +113,17 @@ public static class ProcessHelpers
             WorkingDirectory = workingDirectory
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
+        // 经 launchd / 桌面壳启动时 GUI 进程可能没有 LANG/LC_ALL，PostgreSQL 会报
+        // "postmaster became multithreaded during startup" 并退出；未设置时补一个有效 locale。
+        // 注意：缺失的键直接索引会抛 KeyNotFoundException，必须用 TryGetValue。
+        psi.Environment.TryGetValue("LC_ALL", out var lcAll);
+        psi.Environment.TryGetValue("LANG", out var lang);
+        if (string.IsNullOrWhiteSpace(lcAll))
+            lcAll = string.IsNullOrWhiteSpace(lang) ? "en_US.UTF-8" : lang;
+        if (string.IsNullOrWhiteSpace(lang))
+            lang = lcAll;
+        psi.Environment["LC_ALL"] = lcAll;
+        psi.Environment["LANG"] = lang;
         if (env != null)
             foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
 
