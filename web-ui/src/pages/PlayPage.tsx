@@ -11,9 +11,8 @@ import { Card, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
 import { Select } from '../components/ui/select'
 import { Spinner } from '../components/ui/spinner'
-import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
-import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
-import { copyText } from '../lib/clipboard'
+import { isMobileBrowser, setMountRoot } from '../components/player/playLocal'
+import { playPaths, playSingleLocal } from '../components/player/playPlaylist'
 import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
 import { confirmDialog } from '../lib/confirm'
@@ -368,22 +367,9 @@ export function PlayPage() {
   async function onPlay() {
     const list = selectedList()
     if (list.length === 0) return
-    // 多选：走播放列表接口生成 .m3u（客户端 client 模式下由本机文件服务生成并本地播放）。
-    if (list.length > 1) {
-      const ok = await playLocalList(list)
-      if (ok) {
-        setMsg(`已按选中顺序打开本地播放器（${list.length} 个）`)
-        return
-      }
-    }
-    const ok = await playSingleLocal(list[0])
-    if (list.length > 1) {
-      const rest = toClipboardPaths(list.slice(1)).join('\n')
-      copyText(rest)
-      setMsg(`已在本地打开第 1 个，剩余 ${list.length - 1} 个路径已复制到剪贴板${ok ? '' : `（${localPlayFailMessage()}）`}`)
-    } else {
-      setMsg(ok ? '已在本地打开播放器' : localPlayFailMessage())
-    }
+    // 手机端走浏览器内在线播放（AvPlayer 流）；桌面端走本地播放器 / 播放列表，逻辑见 playPaths。
+    const { message } = await playPaths(list)
+    if (message) setMsg(message)
   }
 
   // Fisher–Yates 抽 25 个；只有当前 filtered 列表为空时返回
@@ -628,7 +614,11 @@ export function PlayPage() {
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold">播放</h1>
-      <p className="mt-1 text-sm text-[var(--text-muted)]">视频卡片库 · 空格本地播放（有选中播放选中，未选中播放全部）</p>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">
+        {isMobileBrowser()
+          ? '视频卡片库 · 点选卡片后点「在线播放」，在手机浏览器内直接播放'
+          : '视频卡片库 · 空格本地播放（有选中播放选中，未选中播放全部）'}
+      </p>
 
       <Card className="mt-6">
         <CardContent className="flex flex-wrap items-center gap-2 pt-5">
@@ -682,7 +672,7 @@ export function PlayPage() {
             <FilterX size={15} /> 清除
           </Button>
           <Button variant="secondary" onClick={onPlay} disabled={filtered.length === 0}>
-            <ExternalLink size={15} /> 本地播放
+            <ExternalLink size={15} /> {isMobileBrowser() ? '在线播放' : '本地播放'}
           </Button>
           <Button
             variant="outline"
@@ -834,7 +824,7 @@ export function PlayPage() {
                     e.currentTarget.value = ''
                     if (v) applySelection(v)
                   }}
-                  className="mt-1 h-6 px-1 text-[10px]"
+                  className="mt-1 h-9 px-2 text-[11px] md:h-6 md:px-1 md:text-[10px]"
                   title="按演员/导演/发行商/番号筛选当前页面"
                 >
                   <option value="" disabled>
@@ -875,20 +865,20 @@ export function PlayPage() {
                 <p className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">{f.actors.join(' / ')}</p>
               )}
             </div>
-            <div className="absolute inset-x-0 bottom-0 hidden justify-center gap-1 bg-black/70 p-1.5 group-hover:flex">
+            <div className="hover-actions absolute inset-x-0 bottom-0 justify-center gap-1 border-t border-[var(--border)] bg-[var(--bg-hover)] p-1.5 md:border-0 md:bg-black/70">
               <button
                 type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
+                className="rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                 onClick={(e) => {
                   e.stopPropagation()
                   void playSingleLocal(f.filePath)
                 }}
               >
-                本地播放
+                {isMobileBrowser() ? '在线播放' : '本地播放'}
               </button>
               <button
                 type="button"
-                className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
+                className="rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                 onClick={(e) => {
                   e.stopPropagation()
                   onRefreshCover(f.filePath)
@@ -898,7 +888,7 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                className="flex items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90"
+                className="flex items-center gap-1 rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--accent-solid)] hover:text-white active:bg-[var(--accent)] active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                 onClick={(e) => {
                   e.stopPropagation()
                   void generateSubtitle(f.filePath)
@@ -909,7 +899,7 @@ export function PlayPage() {
               {fileControl && (
                 <button
                   type="button"
-                  className="rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[10px] text-[var(--danger)] transition-colors hover:bg-[var(--danger-solid)] hover:text-white active:brightness-90"
+                  className="rounded bg-[var(--bg-elevated)] min-h-10 md:min-h-0 px-2.5 py-1.5 text-[11px] text-[var(--danger)] transition-colors hover:bg-[var(--danger-solid)] hover:text-white active:brightness-90 md:bg-[var(--bg-hover)] md:px-2 md:py-0.5 md:text-[10px]"
                   onClick={(e) => {
                     e.stopPropagation()
                     onDelete(f.filePath)

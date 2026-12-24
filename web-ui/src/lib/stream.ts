@@ -5,9 +5,15 @@ export function streamUrl(id: number): string {
   return `${avplayerOrigin()}/stream/${id}`
 }
 
-/** Resolve a local file path to its AvPlayer scanner id. */
-export async function resolveStreamId(path: string): Promise<number> {
-  const res = await fetch(`${avplayerOrigin()}/api/videos/resolve?path=${encodeURIComponent(path)}`)
+export interface ResolvedStreamInfo {
+  id: number
+  name?: string
+  filename?: string
+}
+
+/** Resolve a local file path to its AvPlayer scanner id + display name. */
+export async function resolveStreamInfo(path: string): Promise<ResolvedStreamInfo> {
+  const res = await fetch(`${avplayerOrigin()}/api/videos/resolve?path=${encodeURIComponent(path)}`, { cache: 'no-store' })
   if (!res.ok) {
     let message = `HTTP ${res.status}`
     try {
@@ -19,5 +25,11 @@ export async function resolveStreamId(path: string): Promise<number> {
     throw new Error(message)
   }
   const data = await res.json()
-  return data.id as number
+  return data as ResolvedStreamInfo
+}
+
+/** Resolve a local file path to its AvPlayer scanner id. */
+export async function resolveStreamId(path: string): Promise<number> {
+  const info = await resolveStreamInfo(path)
+  return info.id
 }

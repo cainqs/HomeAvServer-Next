@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Bell, Cloud, Database, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
+import { Activity, Bell, Clock, Cloud, Cpu, Database, MemoryStick, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -72,6 +72,29 @@ interface Connections {
   activeConnections: number
   clients: string[]
   windowSeconds: number
+}
+
+interface AppResourcePoint {
+  at: number
+  cpuPercent: number
+  workingSetBytes: number
+}
+
+interface AppResources {
+  pid: number
+  name: string
+  cpuPercent: number
+  cpuCores: number
+  workingSetBytes: number
+  peakWorkingSetBytes: number
+  privateBytes: number
+  managedHeapBytes: number
+  memoryTotalBytes: number
+  memoryPercent: number
+  threads: number
+  uptimeSeconds: number
+  sampledAt: string
+  history: AppResourcePoint[]
 }
 
 interface D115Session {
@@ -192,6 +215,7 @@ export function DashboardPage() {
       setPowerBusy('')
     }
   }
+  const [resources, setResources] = useState<AppResources | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -229,6 +253,29 @@ export function DashboardPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  // 当前应用（引擎进程）资源占用：独立轻量接口，每 3 秒轮询；页面不可见时暂停。
+  useEffect(() => {
+    let disposed = false
+    async function poll() {
+      if (document.hidden) return
+      try {
+        const r = await get<AppResources>('/api/dashboard/resources')
+        if (!disposed) setResources(r)
+      } catch {
+        /* 保留上一次数据，等下个周期重试 */
+      }
+    }
+    poll()
+    const timer = window.setInterval(poll, 3000)
+    const onVisible = () => { if (!document.hidden) poll() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
 
   function toggleBarkTarget(name: string) {
     setBarkTargets((prev) => (prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name]))
@@ -318,7 +365,7 @@ export function DashboardPage() {
 
   return (
     <div className="p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">仪表盘</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">各组件连接情况与在线用户</p>
@@ -359,12 +406,14 @@ export function DashboardPage() {
         <div className="mt-8 text-sm text-[var(--text-muted)]">加载中...</div>
       )}
 
+      {resources && <AppResourceCard data={resources} />}
+
       {status && (
         <>
           {/* 组件健康状态 */}
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Database size={16} /> Redis
                 </CardTitle>
@@ -390,7 +439,7 @@ export function DashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Server size={16} /> PostgreSQL
                 </CardTitle>
@@ -407,7 +456,7 @@ export function DashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Bell size={16} /> Bark 推送
                 </CardTitle>
@@ -479,7 +528,7 @@ export function DashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <ShieldCheck size={16} /> 抓取方式
                 </CardTitle>
@@ -544,7 +593,7 @@ export function DashboardPage() {
 
           {/* 115 登录会话（共享缓存：WinForms 面板与这里都会读写） */}
           <Card className="mt-4">
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
                 <Cloud size={16} /> 115 会话
               </CardTitle>
@@ -599,7 +648,7 @@ export function DashboardPage() {
 
           {/* Everything 搜索 */}
           <Card className="mt-4">
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
                 <Search size={16} /> 文件搜索
               </CardTitle>
@@ -658,7 +707,7 @@ export function DashboardPage() {
           {/* 在线用户 + 子服务 */}
           <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Users size={16} /> 在线用户
                 </CardTitle>
@@ -693,13 +742,13 @@ export function DashboardPage() {
               </CardHeader>
               <CardContent className="space-y-2">
                 {status.services.map((s) => (
-                  <div key={s.name} className="flex items-center justify-between gap-3 text-sm">
-                    <span className="text-[var(--text-muted)]">{s.name}</span>
+                  <div key={s.name} className="flex items-start justify-between gap-3 text-sm">
+                    <span className="shrink-0 text-[var(--text-muted)]">{s.name}</span>
                     <a
                       href={s.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-mono text-[var(--accent)] hover:underline"
+                      className="min-w-0 break-all text-right font-mono text-[var(--accent)] hover:underline"
                     >
                       {s.url}
                     </a>
@@ -711,5 +760,126 @@ export function DashboardPage() {
         </>
       )}
     </div>
+  )
+}
+
+function formatUptime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const d = Math.floor(s / 86400)
+  const h = Math.floor((s % 86400) / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  if (d > 0) return `${d} 天 ${h} 小时`
+  if (h > 0) return `${h} 小时 ${m} 分`
+  const sec = s % 60
+  return `${m} 分 ${sec} 秒`
+}
+
+function Sparkline({ values, fixedMax, color }: { values: number[]; fixedMax?: number; color: string }) {
+  if (values.length < 2) {
+    return <div className="flex h-16 items-center justify-center text-[11px] text-[var(--text-muted)]">采样中…</div>
+  }
+  const width = 240
+  const height = 64
+  const pad = 4
+  const min = fixedMax != null ? 0 : Math.min(...values)
+  let max = fixedMax != null ? fixedMax : Math.max(...values)
+  if (max <= min) max = min + 1
+  const span = max - min || 1
+  const pts = values.map((v, i) => {
+    const x = pad + (i / (values.length - 1)) * (width - pad * 2)
+    const y = height - pad - ((Math.max(min, Math.min(max, v)) - min) / span) * (height - pad * 2)
+    return [x, y] as const
+  })
+  const line = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  const area = `${line} L${pts[pts.length - 1][0].toFixed(1)},${height - pad} L${pts[0][0].toFixed(1)},${height - pad} Z`
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="h-16 w-full" role="img" aria-label="资源趋势图">
+      <path d={area} fill={color} fillOpacity={0.12} stroke="none" />
+      <path d={line} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function MetricTile({ icon, label, value, sub }: { icon: React.ReactNode; label: string; value: string; sub?: string }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3">
+      <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+        {icon}
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="mt-1.5 truncate text-lg font-semibold tabular-nums text-[var(--text)]">{value}</div>
+      {sub && <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">{sub}</div>}
+    </div>
+  )
+}
+
+function AppResourceCard({ data }: { data: AppResources }) {
+  const history = data.history ?? []
+  const cpuSeries = history.map((h) => h.cpuPercent)
+  const memSeries = history.map((h) => h.workingSetBytes / 1024 / 1024)
+  const peakCpu = cpuSeries.length > 0 ? Math.max(...cpuSeries) : data.cpuPercent
+  return (
+    <Card className="mt-6">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          <Cpu size={16} /> 当前应用占用
+        </CardTitle>
+        <span className="text-[11px] text-[var(--text-muted)]">每 3 秒自动刷新 · {data.name}</span>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <MetricTile
+            icon={<Cpu size={13} />}
+            label="CPU 使用率"
+            value={`${data.cpuPercent.toFixed(1)}%`}
+            sub={`占本机 ${data.cpuCores} 核合计`}
+          />
+          <MetricTile
+            icon={<MemoryStick size={13} />}
+            label="内存占用（工作集）"
+            value={formatSize(data.workingSetBytes)}
+            sub={`占系统 ${data.memoryPercent.toFixed(1)}% · 共 ${formatSize(data.memoryTotalBytes)}`}
+          />
+          <MetricTile
+            icon={<Database size={13} />}
+            label="托管堆"
+            value={formatSize(data.managedHeapBytes)}
+            sub="含索引与 GC 缓存"
+          />
+          <MetricTile
+            icon={<Users size={13} />}
+            label="线程数"
+            value={String(data.threads)}
+            sub={`PID ${data.pid}`}
+          />
+          <MetricTile
+            icon={<Clock size={13} />}
+            label="运行时长"
+            value={formatUptime(data.uptimeSeconds)}
+            sub={`进程启动于 ${new Date(Date.now() - data.uptimeSeconds * 1000).toLocaleString()}`}
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>CPU 趋势（最近 {Math.max(1, cpuSeries.length)} 次采样）</span>
+              <span className="tabular-nums">当前 {data.cpuPercent.toFixed(1)}% · 峰值 {peakCpu.toFixed(1)}%</span>
+            </div>
+            <div className="mt-2">
+              <Sparkline values={cpuSeries} fixedMax={100} color="var(--accent)" />
+            </div>
+          </div>
+          <div className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>内存趋势（工作集）</span>
+              <span className="tabular-nums">当前 {formatSize(data.workingSetBytes)}</span>
+            </div>
+            <div className="mt-2">
+              <Sparkline values={memSeries} color="var(--success)" />
+            </div>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
   )
 }

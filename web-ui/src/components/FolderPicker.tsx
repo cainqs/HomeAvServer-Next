@@ -22,10 +22,12 @@ export function FolderPicker({
   value,
   onChange,
   placeholder,
+  className,
 }: {
   value: string
   onChange: (v: string) => void
   placeholder?: string
+  className?: string
 }) {
   const [open, setOpen] = useState(false)
   const [browsePath, setBrowsePath] = useState<string | undefined>(undefined)
@@ -93,7 +95,7 @@ export function FolderPicker({
   }
 
   return (
-    <div className="relative min-w-0 flex-1" ref={panelRef}>
+    <div className={cn('relative min-w-0 flex-1 basis-full sm:basis-0', className)} ref={panelRef}>
       <div className="flex gap-2">
         <Input
           value={value}
@@ -115,7 +117,7 @@ export function FolderPicker({
           )}
           style={{ maxHeight: panelMaxHeight }}
         >
-          <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border)] px-2 py-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border)] px-2 py-2">
             <Button type="button" size="sm" variant="ghost" onClick={() => setBrowsePath(undefined)}>
               根目录
             </Button>
@@ -163,7 +165,7 @@ export function FolderPicker({
               <button
                 key={it.path}
                 type="button"
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm hover:bg-[var(--bg-hover)] md:py-1.5"
                 onClick={() => setBrowsePath(it.path)}
               >
                 {browsePath === undefined ? (

@@ -21,7 +21,7 @@ export function OperationProgress({
 
   return (
     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
-      <div className="mb-2 flex items-center justify-between text-sm">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
         <span className={data.status === 'error' ? 'text-[var(--danger)]' : 'text-[var(--text)]'}>
           {data.currentInfo ?? data.status ?? ''}
         </span>

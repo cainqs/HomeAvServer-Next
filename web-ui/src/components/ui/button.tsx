@@ -18,9 +18,10 @@ const variantClasses: Record<Variant, string> = {
 }
 
 const sizeClasses: Record<Size, string> = {
-  sm: 'h-7 px-2.5 text-[12px]',
-  md: 'h-9 px-3.5 text-[13px]',
-  lg: 'h-10 px-4.5 text-[14px]',
+  // 手机竖屏触摸目标约 36–40px，桌面端（md+）保持原有紧凑高度
+  sm: 'h-9 px-3 text-[12px] md:h-7 md:px-2.5',
+  md: 'h-10 px-3.5 text-[13px] md:h-9',
+  lg: 'h-11 px-4.5 text-[14px] md:h-10',
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

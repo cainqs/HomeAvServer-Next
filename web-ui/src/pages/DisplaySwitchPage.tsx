@@ -105,7 +105,7 @@ export function DisplaySwitchPage() {
 
   return (
     <div className="p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold">
             <Monitor size={18} className="text-[var(--accent)]" />

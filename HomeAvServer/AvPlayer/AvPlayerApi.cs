@@ -199,8 +199,9 @@ public class AvPlayerApi
                 var cover = "";
 
                 // 封面优先用本地落盘的同名 .jpg / .jpeg / .png（秒开）
+                // URL 带路径/大小/时间派生的版本号：扫描重排 ID 后同一 id 指向不同视频时不会命中浏览器旧缓存
                 var hasLocal = Utility.ResolveLocalCoverPath(video.Path) != null;
-                if (hasLocal) cover = $"/cover/{id}";
+                if (hasLocal) cover = $"/cover/{id}?v={CoverVersion(video)}";
 
                 if (!string.IsNullOrEmpty(code))
                 {
@@ -224,13 +225,15 @@ public class AvPlayerApi
         });
 
         // ── 本地封面（落盘的同名 .jpg，供卡片库秒开） ──
-        app.MapGet(_routePrefix + "/cover/{id}", (int id) =>
+        app.MapGet(_routePrefix + "/cover/{id}", (int id, HttpContext context) =>
         {
             var video = _scanner.GetVideoById(id);
             if (video == null) return Results.NotFound();
             var jpg = Utility.ResolveLocalCoverPath(video.Path);
             if (jpg == null) return Results.NotFound();
             var contentType = jpg.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+            // 版本号已随 URL 变化；仍给较短缓存并允许按 Last-Modified 重新验证，避免同名封面替换后长期不更新
+            context.Response.Headers.CacheControl = "public, max-age=3600";
             return Results.File(jpg, contentType);
         });
 
@@ -349,6 +352,19 @@ public class AvPlayerApi
         }
 
         return Results.Text(sb.ToString(), context.Response.ContentType);
+    }
+
+    /// <summary>本地封面 URL 版本号（FNV-1a：路径 + 大小 + mtime），ID 重排后 URL 随之变化。</summary>
+    private static string CoverVersion(VideoInfo video)
+    {
+        var key = video.Path + "|" + video.Size.ToString() + "|" + video.Mtime;
+        uint hash = 2166136261;
+        foreach (var ch in key)
+        {
+            hash ^= ch;
+            hash *= 16777619;
+        }
+        return hash.ToString("x8");
     }
 
     private static bool IsIOS(HttpRequest request)

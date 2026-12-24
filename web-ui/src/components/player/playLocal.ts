@@ -144,22 +144,36 @@ export function isMobileBrowser(): boolean {
 }
 
 import { getDesktopNative } from '../../lib/desktop'
+import { playOnlinePaths } from '../../lib/onlinePlayer'
 
 export const LOCAL_PLAY_MOBILE_HINT =
-  '手机浏览器无法唤起本地播放器（PotPlayer/IINA）。请改用网页「在线播放」，或用 Infuse 连接 Jellyfin 观看。'
+  '手机浏览器无法唤起本地播放器（PotPlayer/IINA），已改为浏览器内在线播放。'
+
+/** 本地/在线播放成功时给用户看的提示（手机走在线播放，桌面走本地播放器）。 */
+export function localPlaySuccessMessage(): string {
+  return isMobileBrowser() ? '已打开在线播放（浏览器内播放）' : '已在本地打开播放器'
+}
+
+/** 多文件播放成功提示（手机为在线播放队列，桌面为本地播放器列表）。 */
+export function localPlayListSuccessMessage(count: number): string {
+  return isMobileBrowser()
+    ? `已打开在线播放队列（${count} 个）`
+    : `已按选中顺序打开本地播放器（${count} 个）`
+}
 
 /** 本地播放失败时给用户看的提示（手机与桌面不同）。 */
 export function localPlayFailMessage(): string {
   return isMobileBrowser()
-    ? '手机不支持本地播放，请改用「在线播放」（或 Infuse / Jellyfin）'
+    ? '无法在线播放：文件不在 AvPlayer 索引中，请先到 AvPlayer 页刷新扫描后重试'
     : '浏览器拦截了播放器启动，请确认已注册对应协议'
 }
 
 export function playLocal(filePath: string): boolean {
   if (!filePath) return false
   if (isMobileBrowser()) {
-    window.alert(LOCAL_PLAY_MOBILE_HINT)
-    return false
+    // 手机/平板：无法唤起本地播放器，改为打开在线播放浮层（AvPlayer 流）
+    void playOnlinePaths([filePath])
+    return true
   }
   try {
     const native = getDesktopNative()

@@ -630,7 +630,7 @@ export function D115Page() {
           {cloudData?.warning && <p className="text-xs text-[var(--warn)]">{cloudData.warning}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Input
-              className="h-8 w-56"
+              className="w-full sm:h-8 sm:w-56"
               placeholder="搜索条目名 / 番号 / 本地文件名"
               value={cloudQuery}
               onChange={(e) => setCloudQuery(e.target.value)}
@@ -662,8 +662,8 @@ export function D115Page() {
           ) : cloudPageItems.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--text-muted)]">没有符合条件的条目</p>
           ) : (
-            <div className="scroll-thin max-h-[560px] overflow-auto rounded-lg border border-[var(--border)]">
-              <table className="w-full text-left text-xs">
+            <div className="scroll-thin scroll-x max-h-[60vh] overflow-auto rounded-lg border border-[var(--border)] md:max-h-[560px]">
+              <table className="w-full min-w-[720px] text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-[var(--bg-card)] text-[var(--text-muted)]">
                   <tr className="border-b border-[var(--border)]">
                     <th className="w-8 px-2 py-2"></th>

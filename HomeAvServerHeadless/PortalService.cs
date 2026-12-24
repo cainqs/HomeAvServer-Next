@@ -1,11 +1,15 @@
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using Managers.Helper;
 using Managers.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace HomeAvServerHeadless;
 
@@ -41,12 +45,30 @@ public class PortalService : IDisposable
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://{PortalSetting.Host}:{PortalSetting.Port}");
+        // 降低日志体积：框架请求日志降为 Warning，Kestrel 断开警告降为 Error。
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Error);
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Limits.MaxRequestBodySize = null;
         });
+        // 响应压缩：手机经 Tailscale / 慢网络访问时，门户 JS/CSS/JSON 体积可缩小约 3–5 倍。
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.Providers.Add<BrotliCompressionProvider>();
+            options.Providers.Add<GzipCompressionProvider>();
+            options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(new[]
+            {
+                "text/javascript", "application/javascript", "application/json", "text/css", "text/html", "image/svg+xml"
+            });
+        });
+        builder.Services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
+        builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
 
         var app = builder.Build();
+        app.UseResponseCompression();
 
         var upstream = $"http://127.0.0.1:{ManagementSetting.Port}";
 

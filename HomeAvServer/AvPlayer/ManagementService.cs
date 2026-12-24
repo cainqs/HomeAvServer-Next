@@ -5,10 +5,13 @@ using Managers.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
+using System.IO.Compression;
 
 namespace HomeAvServer.AvPlayer;
 
@@ -31,6 +34,12 @@ public class ManagementService : IDisposable
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://{ManagementSetting.Host}:{ManagementSetting.Port}");
+        // 降低日志体积：ASP.NET Core 默认 Information 会把每个 HTTP 请求写成 7–8 行，
+        // 高频轮询场景下 engine.log 单日可达数百 MB。框架请求日志降为 Warning，Kestrel 断开警告降为 Error；
+        // 应用层（爬虫/DB/启动）日志保持默认级别。
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Error);
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
 
         // 注册 javlibrary 全部服务（API + 网页 + 后台定时任务）
         builder.Services.AddJavLibrary();
@@ -38,8 +47,23 @@ public class ManagementService : IDisposable
         builder.Services.AddSingleton<IHostPowerGate, PowerHostGate>();
         // 115 网盘 AV 扫描器（供 AvFileSyncService 写入 Redis avfiles 索引）
         builder.Services.AddSingleton<ICloudAvScanner, D115AvScanner>();
+        // 响应压缩：手机经 Tailscale / 慢网络访问时，门户 JS/CSS/JSON 体积可缩小约 3–5 倍。
+        // 只压缩文本类响应；视频流（video/*、application/octet-stream）与 SSE（text/event-stream）不在列表内，不压缩。
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.Providers.Add<BrotliCompressionProvider>();
+            options.Providers.Add<GzipCompressionProvider>();
+            options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(new[]
+            {
+                "text/javascript", "application/javascript", "application/json", "text/css", "text/html", "image/svg+xml"
+            });
+        });
+        builder.Services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
+        builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
 
         var app = builder.Build();
+        app.UseResponseCompression();
 
         // 条件鉴权：部署配置了 AvPlayer:AuthToken（非空）时保护所有 /api/*，未配置则不拦截。
         // 必须放在 MapJavLibraryEndpoints / MapEndpoints 之前，中间件才能排在路由映射前面。

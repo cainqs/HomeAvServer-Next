@@ -5,11 +5,10 @@ import { FolderPicker } from '../components/FolderPicker'
 import { Button } from '../components/ui/button'
 import { Card, CardContent } from '../components/ui/card'
 import { Spinner } from '../components/ui/spinner'
-import { localPlayFailMessage, setMountRoot } from '../components/player/playLocal'
-import { playLocalList, playSingleLocal, toClipboardPaths } from '../components/player/playPlaylist'
+import { isMobileBrowser, setMountRoot } from '../components/player/playLocal'
+import { playPaths } from '../components/player/playPlaylist'
 import { useHotkeys } from '../lib/useHotkeys'
 import { useFileControlEnabled } from '../lib/fileControl'
-import { copyText } from '../lib/clipboard'
 import { generateSubtitle } from '../lib/subtitle'
 import { isChineseSubtitleName } from '../lib/chineseSubtitle'
 import { ChinesePill } from '../components/ChinesePill'
@@ -126,22 +125,9 @@ export function PlayRecentPage() {
 
   async function playAndMark(paths: string[]) {
     if (paths.length === 0) return
-    let ok: boolean
-    if (paths.length > 1) {
-      ok = await playLocalList(paths)
-      if (ok) {
-        setMsg(`已按选中顺序打开本地播放器（${paths.length} 个）`)
-      } else {
-        const firstOk = await playSingleLocal(paths[0])
-        const rest = toClipboardPaths(paths.slice(1)).join('\n')
-        copyText(rest)
-        ok = firstOk
-        setMsg(`已在本地打开第 1 个，剩余 ${paths.length - 1} 个路径已复制到剪贴板${firstOk ? '' : `（${localPlayFailMessage()}）`}`)
-      }
-    } else {
-      ok = await playSingleLocal(paths[0])
-      setMsg(ok ? '已在本地打开播放器' : localPlayFailMessage())
-    }
+    // 手机端走浏览器内在线播放（AvPlayer 流）；桌面端走本地播放器 / 播放列表，逻辑见 playPaths。
+    const { ok, message } = await playPaths(paths)
+    if (message) setMsg(message)
     if (ok) await markPlayed(paths)
   }
 
@@ -203,17 +189,17 @@ export function PlayRecentPage() {
     <div className="p-6">
       <h1 className="text-xl font-semibold">最近播放</h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
-        最近修改的视频文件 · 单击选择 / Shift 连续 / Ctrl 散选 · 空格本地播放（有选中播放选中，未选中播放全部）{fileControl ? ' / Delete 删除' : ''} / Backspace 重置
+        最近修改的视频文件 · 单击选择 / Shift 连续 / Ctrl 散选 · {isMobileBrowser() ? '点「在线播放」在浏览器内播放（有选中播放选中，未选中播放全部）' : '空格本地播放（有选中播放选中，未选中播放全部）'}{fileControl ? ' / Delete 删除' : ''} / Backspace 重置
       </p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
+        <CardContent className="flex flex-wrap gap-3 pt-5">
           <FolderPicker value={path} onChange={setPath} />
           <Button onClick={onLoad} disabled={loading || !path}>
             {loading ? '加载中...' : '加载'}
           </Button>
           <Button variant="secondary" onClick={onPlay} disabled={files.length === 0}>
-            <ExternalLink size={15} /> 本地播放
+            <ExternalLink size={15} /> {isMobileBrowser() ? '在线播放' : '本地播放'}
           </Button>
           {fileControl && (
             <Button variant="danger" onClick={onDelete} disabled={busy || files.length === 0}>
@@ -235,8 +221,8 @@ export function PlayRecentPage() {
       )}
 
       {files.length > 0 && (
-        <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
-          <table className="w-full table-fixed text-sm">
+        <div className="scroll-x mt-4 overflow-x-auto rounded-lg border border-[var(--border)]">
+          <table className="w-full min-w-[760px] table-fixed text-sm">
             <colgroup>
               <col className="w-[45%]" />
               <col className="w-[9%]" />

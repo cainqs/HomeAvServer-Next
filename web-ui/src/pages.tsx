@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { lazy, type ReactNode } from 'react'
 import {
   Trash2,
   Tags,
@@ -18,23 +18,26 @@ import {
   DatabaseBackup,
   SearchCode,
 } from 'lucide-react'
-import { DashboardPage } from './pages/DashboardPage'
-import { RemoveFolderPage } from './pages/RemoveFolderPage'
-import { RenamePage } from './pages/RenamePage'
-import { ManualRenamePage } from './pages/ManualRenamePage'
-import { DuplicatePage } from './pages/DuplicatePage'
-import { ChooseKeepPage } from './pages/ChooseKeepPage'
-import { PlayRecentPage } from './pages/PlayRecentPage'
-import { PlayPage } from './pages/PlayPage'
-import { CodePlayPage } from './pages/CodePlayPage'
-import { DbPage } from './pages/DbPage'
-import { ReportsPage } from './pages/ReportsPage'
-import { D115Page } from './pages/D115Page'
-import { CoverSyncPage } from './pages/CoverSyncPage'
-import { DisplaySwitchPage } from './pages/DisplaySwitchPage'
-import { SubtitlePage } from './pages/SubtitlePage'
-import { ConfigPage } from './pages/ConfigPage'
-import { BackupPage } from './pages/BackupPage'
+
+// 路由级懒加载：把各页面拆成独立 chunk，手机经 Tailscale / 慢网络访问时首屏只需加载壳 + 当前页，
+// 避免一次性下载整个门户（约 500KB）导致长时间白屏。
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
+const RemoveFolderPage = lazy(() => import('./pages/RemoveFolderPage').then((m) => ({ default: m.RemoveFolderPage })))
+const RenamePage = lazy(() => import('./pages/RenamePage').then((m) => ({ default: m.RenamePage })))
+const ManualRenamePage = lazy(() => import('./pages/ManualRenamePage').then((m) => ({ default: m.ManualRenamePage })))
+const DuplicatePage = lazy(() => import('./pages/DuplicatePage').then((m) => ({ default: m.DuplicatePage })))
+const ChooseKeepPage = lazy(() => import('./pages/ChooseKeepPage').then((m) => ({ default: m.ChooseKeepPage })))
+const PlayRecentPage = lazy(() => import('./pages/PlayRecentPage').then((m) => ({ default: m.PlayRecentPage })))
+const PlayPage = lazy(() => import('./pages/PlayPage').then((m) => ({ default: m.PlayPage })))
+const CodePlayPage = lazy(() => import('./pages/CodePlayPage').then((m) => ({ default: m.CodePlayPage })))
+const DbPage = lazy(() => import('./pages/DbPage').then((m) => ({ default: m.DbPage })))
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })))
+const D115Page = lazy(() => import('./pages/D115Page').then((m) => ({ default: m.D115Page })))
+const CoverSyncPage = lazy(() => import('./pages/CoverSyncPage').then((m) => ({ default: m.CoverSyncPage })))
+const DisplaySwitchPage = lazy(() => import('./pages/DisplaySwitchPage').then((m) => ({ default: m.DisplaySwitchPage })))
+const SubtitlePage = lazy(() => import('./pages/SubtitlePage').then((m) => ({ default: m.SubtitlePage })))
+const ConfigPage = lazy(() => import('./pages/ConfigPage').then((m) => ({ default: m.ConfigPage })))
+const BackupPage = lazy(() => import('./pages/BackupPage').then((m) => ({ default: m.BackupPage })))
 
 export interface PageDef {
   path: string

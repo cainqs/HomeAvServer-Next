@@ -34,7 +34,7 @@ export function RenamePage() {
       </p>
 
       <Card className="mt-6">
-        <CardContent className="flex gap-3 pt-5">
+        <CardContent className="flex flex-wrap gap-3 pt-5">
           <FolderPicker value={path} onChange={setPath} />
           <Button onClick={onExecute} disabled={running || !path}>
             {running ? '提交中...' : '开始重命名'}

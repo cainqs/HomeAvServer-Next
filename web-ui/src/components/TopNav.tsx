@@ -111,14 +111,19 @@ export function TopNav() {
   }
 
   return (
-    <header className="relative z-20 flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-card)_72%,transparent)] px-4 backdrop-blur-2xl">
-      <div className="mr-2 flex items-center gap-2 text-[15px] font-semibold tracking-[-0.015em]">
+    <header
+      className="relative z-20 flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-card)_72%,transparent)] pb-2 pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] pt-[calc(env(safe-area-inset-top)+0.5rem)] backdrop-blur-2xl md:h-12 md:flex-nowrap md:items-center md:gap-3 md:px-4 md:py-0"
+    >
+      <div className="order-1 mr-0 flex shrink-0 items-center gap-2 text-[14px] font-semibold tracking-[-0.015em] sm:text-[15px] md:order-none md:mr-2">
         <span className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--accent)] shadow-[0_0_10px_color-mix(in_srgb,var(--accent)_55%,transparent)]" />
         <span>
           <span className="text-[var(--accent)]">Home</span><span className="text-[var(--text)]">Server</span>
         </span>
       </div>
-      <nav className="flex items-center gap-0.5 rounded-[10px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_55%,transparent)] p-1" aria-label="主功能切换">
+      <nav
+        className="order-3 flex w-full items-center gap-0.5 rounded-[10px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_55%,transparent)] p-1 scroll-x md:order-none md:w-auto"
+        aria-label="主功能切换"
+      >
         {links.map((l) => {
           const active = isActive(l.section)
           return (
@@ -127,7 +132,7 @@ export function TopNav() {
               to={l.to}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'flex h-7 items-center gap-1.5 rounded-[7px] px-3 text-[13px] transition-colors duration-150',
+                'flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[7px] px-2 text-[13px] transition-colors duration-150 md:h-7 md:flex-none md:justify-start md:px-3',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
                 active
                   ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text)] shadow-[0_1px_2px_rgb(0_0_0/0.35)]'
@@ -146,7 +151,7 @@ export function TopNav() {
           onClick={() => setMosaic(!mosaic)}
           title={mosaic ? '脱敏模式已开启（快捷键 M）：所有 AV 封面以大面积马赛克显示，点击关闭' : '开启脱敏模式（快捷键 M）：所有 AV 封面以大面积马赛克显示'}
           className={cn(
-            'ml-1.5 flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors',
+            'ml-1 flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors md:ml-1.5 md:h-7',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
             mosaic
               ? 'border-[var(--warn)]/50 bg-[color-mix(in_srgb,var(--warn)_14%,transparent)] text-[var(--warn)]'
@@ -162,7 +167,11 @@ export function TopNav() {
       </nav>
       {/* 爬虫任务详情标签页：位于「脱敏」之后；点击在主界面切换任务详情，切换标签/页面不丢筛选状态 */}
       {taskTabs.length > 0 && (
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist" aria-label="爬虫任务详情标签页">
+        <div
+          className="order-4 flex w-full min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-x md:order-none md:w-auto"
+          role="tablist"
+          aria-label="爬虫任务详情标签页"
+        >
           {taskTabs.map((tab) => {
             const active = onTaskWindow && tab.id === activeTaskTabId
             const label = taskTabLabel(tab)
@@ -174,7 +183,7 @@ export function TopNav() {
                 onClick={() => openTaskTab(tab.id)}
                 title={tab.name || `任务 #${tab.id}`}
                 className={cn(
-                  'group flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors',
+                  'group flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors md:h-7',
                   active
                     ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] font-medium text-[var(--text)]'
                     : 'border-[var(--border)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
@@ -184,7 +193,7 @@ export function TopNav() {
                 <span>#{tab.id}</span>
                 <button
                   type="button"
-                  className="ml-0.5 rounded p-0.5 opacity-60 hover:bg-[var(--border)] hover:opacity-100"
+                  className="ml-0.5 rounded p-1 opacity-60 hover:bg-[var(--border)] hover:opacity-100 md:p-0.5"
                   title="关闭标签页"
                   onClick={(e) => { e.stopPropagation(); closeTaskTabAndMaybeLeave(tab.id) }}
                 >
@@ -195,7 +204,7 @@ export function TopNav() {
           })}
         </div>
       )}
-      <div className="ml-auto flex items-center gap-1">
+      <div className="order-2 ml-auto flex shrink-0 items-center gap-1 md:order-none md:ml-auto">
         {monitorTip && (
           <span className="mr-1 hidden max-w-[220px] truncate text-[11px] text-[var(--text-muted)] lg:inline" title={monitorTip}>
             {monitorTip}
@@ -213,7 +222,7 @@ export function TopNav() {
             title={`切换显示器输入源：${s.label}${s.desc ? `（${s.desc}）` : ''}`}
             aria-pressed={activeSource === s.key}
             className={cn(
-              'h-7 rounded-[7px] border px-2 text-[11px] font-medium transition-colors',
+              'h-9 min-w-[40px] rounded-[7px] border px-2.5 text-[11px] font-medium transition-colors md:h-7 md:min-w-0 md:px-2',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]',
               activeSource === s.key
                 ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'

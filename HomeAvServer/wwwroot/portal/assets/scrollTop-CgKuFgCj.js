@@ -1,0 +1,1 @@
+function t(){requestAnimationFrame(()=>{try{const o=document.querySelector("main");o&&o.scrollTo({top:0,behavior:"auto"});const e=document.querySelector('[data-page-scroll="1"]');e&&e.scrollTo({top:0,behavior:"auto"}),window.scrollTo({top:0,behavior:"auto"}),document.documentElement.scrollTop=0,document.body.scrollTop=0}catch{}})}export{t as s};
