@@ -114,7 +114,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) await parseError(res)
   if (res.status === 204) return undefined as T
-  return (await res.json()) as T
+  const text = await res.text()
+  if (!text) return undefined as T
+  return JSON.parse(text) as T
 }
 
 export const get = <T>(path: string) => api<T>(path)

@@ -464,11 +464,15 @@ public static class SubtitleRunner
         }
         catch (OperationCanceledException)
         {
+            try { if (File.Exists(outFile)) File.Delete(outFile); } catch { /* 清理半成品输出 */ }
             try { Directory.Delete(wd, true); } catch { /* ignore */ }
             throw;
         }
         catch (Exception)
         {
+            // 封装失败（如磁盘写满）会在目标目录留下半截 -C.mkv；不删掉的话
+            // 重新加入队列时会命中“已存在 -C.mkv，跳过”而被误判为完成。
+            try { if (File.Exists(outFile)) File.Delete(outFile); } catch { /* 清理半成品输出 */ }
             keepWorkDir = true;
             op.Logs.Add($"[{DateTime.Now:HH:mm:ss}] ⚠️ 任务失败，临时目录已保留用于排查：{wd}");
             throw;

@@ -21,6 +21,7 @@
   - `startMinimized`：启动时直接隐藏到托盘/菜单栏；
   - `autoStartServer`：打开 App 时自动启动本机服务（client 模式下为拉起本机文件服务）；
   - `stopServiceOnExit`：退出 App 时停止由 App 拉起的服务（通过 stdin 写 `quit`，启动器优雅停止 引擎→Redis→PostgreSQL→Bark / 本机文件服务，超时才强杀）。
+- **单实例（Windows）**：`HomeAvDesktop.exe` 通过命名互斥量（`Local\HomeAvDesktop.SingleInstance`）保证同一会话只运行一个实例；开机自启或已在托盘隐藏时再次启动不会叠加第二个进程，而是通知已运行实例显示主窗口并立即退出。macOS 壳依赖 LaunchServices 的默认单实例行为。
 - **配置中心桌面区**：编辑运行模式（server/client）、外部服务器地址、桌面壳/启动器端口（portal/management/avPlayer）、关闭行为、三个开关，按钮：保存、保存并应用/重连、启动/停止/重启本机服务、打开日志目录、退出应用。
 - **WebView 权限处理**：
   - 文件上传（初始化向导的 zip 选择）→ 原生文件选择器；

@@ -277,16 +277,13 @@ export function PlayRecentPage() {
               {files.map((f) => {
                 const isSelected = selected.has(f.fullName)
                 const played = f.playCount > 0
-                const rowStyle: React.CSSProperties | undefined = played
+                // 选中行只保留一层柔和底色 + 左侧细条；播放次数 > 0 不再做整行高亮，避免两层强调叠加显得浑浊
+                const rowStyle: React.CSSProperties | undefined = isSelected
                   ? {
-                      backgroundColor: 'color-mix(in srgb, var(--accent) 16%, transparent)',
-                      boxShadow: isSelected
-                        ? 'inset 3px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent)'
-                        : 'inset 3px 0 0 var(--accent)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+                      boxShadow: 'inset 3px 0 0 var(--accent)',
                     }
-                  : isSelected
-                    ? { backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)' }
-                    : undefined
+                  : undefined
                 return (
                   <tr
                     key={f.fullName}
@@ -294,11 +291,11 @@ export function PlayRecentPage() {
                     onClick={(e) => handleRowClick(f.fullName, e)}
                     onDoubleClick={() => void playAndMark([f.fullName])}
                     className={[
-                      'cursor-pointer border-t border-[var(--border)] transition-colors',
-                      !played && !isSelected ? 'hover:bg-[var(--bg-hover)]' : '',
+                      'cursor-pointer select-none border-t border-[var(--border)] transition-colors',
+                      !isSelected ? 'hover:bg-[var(--bg-hover)]' : '',
                     ].join(' ')}
                   >
-                    <td className={['max-w-0 px-3 py-1.5', played ? 'font-semibold text-[var(--accent)]' : ''].join(' ')}>
+                    <td className={['max-w-0 px-3 py-1.5', played ? 'font-medium text-[var(--text)]' : 'text-[var(--text-secondary)]'].join(' ')}>
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="block truncate" title={f.name}>{f.name}</span>
                         {isChineseSubtitleName(f.fullName || f.name) && <ChinesePill />}
