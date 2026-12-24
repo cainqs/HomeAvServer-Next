@@ -45,6 +45,7 @@ interface HistoryTask {
   engine?: string
   status: 'done' | 'error' | 'stopped' | string
   error?: string
+  errorDetail?: string
   createdAt?: number
   startedAt?: number
   finishedAt?: number
@@ -449,8 +450,16 @@ export function SubtitlePage() {
                         重新加入队列
                       </Button>
                     </div>
-                    {h.status === 'error' && h.error && (
-                      <p className="mt-1 break-all text-xs text-[var(--danger)]">{h.error}</p>
+                    {h.status === 'error' && (h.error || h.errorDetail) && (
+                      <div className="mt-1 space-y-1">
+                        {h.error && <p className="text-xs text-[var(--danger)]">{h.error}</p>}
+                        {h.errorDetail && h.errorDetail !== h.error && (
+                          <details className="text-[11px] text-[var(--text-muted)]">
+                            <summary className="cursor-pointer select-none">技术细节</summary>
+                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-[var(--bg-hover)] p-2">{h.errorDetail}</pre>
+                          </details>
+                        )}
+                      </div>
                     )}
                   </div>
                 )

@@ -37,6 +37,36 @@ public static class SubtitleCleanupService
     private static bool IsSubtitleStem(string stem) =>
         !string.IsNullOrEmpty(stem) && stem.EndsWith("-C", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>失败的字幕任务可能留下空/半截 -C 视频（如 16KB）；不能当作“有效字幕版”去清理普通版。</summary>
+    private const long MinSubtitleFileBytes = 1024 * 1024;
+
+    private static bool IsUsableSubtitleFile(string path, long referenceBytes)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length < MinSubtitleFileBytes) return false;
+            if (referenceBytes > 0 && fi.Length < referenceBytes * 0.3) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static long MinExistingSize(IEnumerable<string> files)
+    {
+        var min = 0L;
+        foreach (var f in files ?? Enumerable.Empty<string>())
+        {
+            try
+            {
+                var len = new FileInfo(f).Length;
+                if (len > 0 && (min == 0 || len < min)) min = len;
+            }
+            catch { }
+        }
+        return min;
+    }
+
     public static List<CleanupGroup> Scan(string root)
     {
         var groups = new List<CleanupGroup>();
@@ -76,10 +106,8 @@ public static class SubtitleCleanupService
                 if (IsSubtitleStem(stem)) continue;
                 var subStem = stem + "-C";
                 if (!byStem.TryGetValue(subStem, out var subFiles) || subFiles.Count == 0) continue;
-                var sub = subFiles.FirstOrDefault(f =>
-                {
-                    try { return File.Exists(f) && new FileInfo(f).Length > 0; } catch { return false; }
-                });
+                var normalSize = MinExistingSize(kv.Value);
+                var sub = subFiles.FirstOrDefault(f => IsUsableSubtitleFile(f, normalSize));
                 if (sub == null) continue;
 
                 var baseCover = Path.Combine(dir, stem + ".jpg");
@@ -111,18 +139,15 @@ public static class SubtitleCleanupService
                 if (dir.Length == 0 || baseStem.Length == 0 || IsSubtitleStem(baseStem)) { result.Skipped++; continue; }
 
                 // 从磁盘重新核验 -C 字幕版有效性，不信任客户端传来状态
+                // （失败任务残留的小文件/残缺文件不能视为有效字幕版，否则会把正常普通版清进回收站）
                 var subStem = baseStem + "-C";
+                var referenceSize = MinExistingSize(g.NormalFiles ?? new List<string>());
                 string subFile = null;
                 foreach (var f in Directory.GetFiles(dir))
                 {
                     if (!IsVideo(f)) continue;
                     if (!Path.GetFileNameWithoutExtension(f).Equals(subStem, StringComparison.OrdinalIgnoreCase)) continue;
-                    try
-                    {
-                        var fi = new FileInfo(f);
-                        if (fi.Exists && fi.Length > 0) { subFile = f; break; }
-                    }
-                    catch { }
+                    if (IsUsableSubtitleFile(f, referenceSize)) { subFile = f; break; }
                 }
                 if (subFile == null)
                 {

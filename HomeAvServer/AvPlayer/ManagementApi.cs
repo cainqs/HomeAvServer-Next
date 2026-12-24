@@ -3749,7 +3749,8 @@ public class ManagementApi
             public string FilePath { get; set; } = "";
             public string Engine { get; set; } = "";
             public string Status { get; set; } = ""; // done / error / stopped
-            public string Error { get; set; } = "";
+            public string Error { get; set; } = "";       // 通俗失败原因（给用户看）
+            public string ErrorDetail { get; set; } = ""; // 原始技术信息（排查用）
             public long CreatedAt { get; set; }
             public long StartedAt { get; set; }
             public long FinishedAt { get; set; }
@@ -3870,6 +3871,21 @@ public class ManagementApi
                 {
                     History = loaded;
                     if (History.Items == null) History.Items = new();
+                    // 旧记录里的 Error 是原始技术文本：迁移为通俗结论 + 技术细节
+                    var migrated = false;
+                    foreach (var it in History.Items)
+                    {
+                        if (it.Status != "error") continue;
+                        if (string.IsNullOrEmpty(it.ErrorDetail)) it.ErrorDetail = it.Error ?? "";
+                        if (string.IsNullOrWhiteSpace(it.ErrorDetail)) continue;
+                        var friendly = SubtitleErrorReport.Describe(it.ErrorDetail, it.FilePath);
+                        if (!string.Equals(it.Error, friendly, StringComparison.Ordinal))
+                        {
+                            it.Error = friendly;
+                            migrated = true;
+                        }
+                    }
+                    if (migrated) SaveHistory();
                 }
             }
             catch { /* 损坏则从空历史开始 */ }
@@ -3902,6 +3918,7 @@ public class ManagementApi
             {
                 var status = "done";
                 string err = null;
+                string errDetail = "";
                 try
                 {
                     await SubtitleRunner.RunAsync(op, path, cts.Token, engine);
@@ -3916,7 +3933,8 @@ public class ManagementApi
                     else
                     {
                         status = "error";
-                        err = ex.Message;
+                        err = SubtitleErrorReport.Describe(ex.Message, path);
+                        errDetail = ex.Message;
                     }
                     throw;
                 }
@@ -3927,14 +3945,14 @@ public class ManagementApi
                         var outFile = Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path) + "-C.mkv");
                         FileCacheInvalidator.NotifySubtitleCreated(path, outFile);
                     }
-                    CompleteTask(id, cts, status, err ?? "");
+                    CompleteTask(id, cts, status, err ?? "", errDetail);
                 }
             });
             task.OpId = opId;
             return task;
         }
 
-        private static void CompleteTask(string taskId, CancellationTokenSource cts, string status, string error)
+        private static void CompleteTask(string taskId, CancellationTokenSource cts, string status, string error, string errorDetail = "")
         {
             lock (Sync)
             {
@@ -3953,6 +3971,7 @@ public class ManagementApi
                         Engine = Running.Engine,
                         Status = doneStatus,
                         Error = error ?? "",
+                        ErrorDetail = errorDetail ?? "",
                         CreatedAt = Running.CreatedAt,
                         StartedAt = new DateTimeOffset(RunningStartedUtc).ToUnixTimeSeconds(),
                         FinishedAt = Now()
@@ -4117,6 +4136,7 @@ public class ManagementApi
                     engine = h.Engine,
                     status = h.Status,
                     error = h.Error,
+                    errorDetail = h.ErrorDetail,
                     createdAt = h.CreatedAt,
                     startedAt = h.StartedAt,
                     finishedAt = h.FinishedAt
