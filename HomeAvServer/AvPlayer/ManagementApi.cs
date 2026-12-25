@@ -29,10 +29,6 @@ public class ManagementApi
     private static int _coverSyncRunning;
     private static CancellationTokenSource? _coverSyncCts;
 
-    // 「字幕生成」作业互斥：同一时刻只允许一个在跑（SSD/转写/模型都吃资源）
-    private static int _subtitleRunning;
-    private static CancellationTokenSource? _subtitleCts;
-
     // 全库备份互斥：同一时刻只允许一个备份在跑
     private static readonly SemaphoreSlim _dbBackupLock = new(1, 1);
 
@@ -174,7 +170,6 @@ public class ManagementApi
                 }).ToList()
             });
         })
-        .WithOpenApi()
         .WithName("MonitorInputInfo")
         .WithSummary("查询显示器配置与输入源列表")
         .WithDescription("读取 config/monitor-config.json 当前启用的显示器型号配置，返回是否可切换、型号信息与配置的输入源列表。");
@@ -296,7 +291,6 @@ public class ManagementApi
                 return Results.Json(new { ok = false, error = ex.Message }, statusCode: StatusCodes.Status500InternalServerError);
             }
         })
-        .WithOpenApi()
         .WithName("SetMonitorInput")
         .WithSummary("切换显示器输入源（按配置文件）")
         .WithDescription("POST JSON body {\"source\":\"<配置的输入源 key>\"}；按 config/monitor-config.json 当前型号配置的 action 执行。");
@@ -306,7 +300,6 @@ public class ManagementApi
             var cfg = MonitorConfigStore.Load();
             return Results.Json(new { configFile = MonitorConfigStore.FilePath, config = cfg });
         })
-        .WithOpenApi()
         .WithName("GetMonitorConfig")
         .WithSummary("读取显示器配置文件");
 
@@ -325,7 +318,6 @@ public class ManagementApi
                 return ErrorResults.BadRequest($"配置解析失败：{ex.Message}");
             }
         })
-        .WithOpenApi()
         .WithName("SaveMonitorConfig")
         .WithSummary("保存显示器配置文件");
 
@@ -335,7 +327,6 @@ public class ManagementApi
             var cfg = MonitorConfigStore.Load();
             return Results.Json(new { ok = true, configFile = MonitorConfigStore.FilePath, config = cfg });
         })
-        .WithOpenApi()
         .WithName("ResetMonitorConfig")
         .WithSummary("恢复默认显示器配置（LG 32UN880）");
 
@@ -359,7 +350,6 @@ public class ManagementApi
                 }
             });
         })
-        .WithOpenApi()
         .WithName("GetMonitorSyncConfig")
         .WithSummary("读取鼠标/键盘同步切换配置及设备 HID++ 状态");
 
@@ -409,7 +399,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return ErrorResults.BadRequest(ex.Message); }
         })
-        .WithOpenApi()
         .WithName("SaveMonitorSyncConfig")
         .WithSummary("保存鼠标/键盘同步切换配置");
 
@@ -424,7 +413,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("ListD115Files")
         .WithSummary("列出 115 网盘文件（只读）")
         .WithDescription("读取登录 Cookie 后调用 webapi.115.com/files 返回 115 原始 JSON。cid=0 为根目录，limit 控制条数。");
@@ -440,7 +428,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("SearchD115Files")
         .WithSummary("在 115 网盘内按关键字搜索文件（测试功能）")
         .WithDescription("通过 CDP 驱动本机运行中的 115Chrome，读取登录 Cookie 后调用 webapi.115.com/files/search 全盘搜索。\n" +
@@ -463,7 +450,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("CheckD115CodesExist")
         .WithSummary("批量判断一批 AV 番号是否已存在于 115 网盘")
         .WithDescription("只读 Redis avfiles 索引（source=115，由后台 AvFileSyncService 启动时 + 每 2 小时扫描写入），按规范化完整番号匹配；不实时请求 115，也不触发同步。返回请求中已存在的番号集合（保留传入写法）。");
@@ -474,7 +460,6 @@ public class ManagementApi
             var (cookie, ua, updatedAt) = await D115RedisSessionStore.ReadWithMetaAsync();
             return Results.Json(new { ok = true, cookie = cookie ?? "", userAgent = ua ?? "", updatedAt });
         })
-        .WithOpenApi()
         .WithName("GetD115Session")
         .WithSummary("读取缓存的 115 登录会话（测试功能）")
         .WithDescription("从共享 Redis 读回周期保鲜或手动保存的 d115:cookie / d115:useragent / d115:updated；过期或未获取则返回空。供 WinForms 面板与网页端观察。");
@@ -489,7 +474,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("SaveD115Session")
         .WithSummary("手动保存 115 登录会话到 Redis（cookie+userAgent 均空 = 清空）")
         .WithDescription("可直接填写从 115 浏览器/Network 面板拿到的 Cookie 串与 UA 保存；两者均空则清空缓存。");
@@ -518,7 +502,6 @@ public class ManagementApi
                 }
             });
         })
-        .WithOpenApi()
         .WithName("GetD115ExtensionInfo")
         .WithSummary("115 上传扩展信息与安装步骤");
 
@@ -545,7 +528,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         })
-        .WithOpenApi()
         .WithName("DownloadD115ExtensionZip")
         .WithSummary("下载 115 登录态上传扩展 zip（Chrome 解压后「加载已解压的扩展程序」）");
 
@@ -572,7 +554,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         })
-        .WithOpenApi()
         .WithName("PrepareD115ExtensionFolder")
         .WithSummary("把 115 扩展解压到本机数据目录并返回文件夹路径（供 Chrome「加载已解压的扩展程序」）");
 
@@ -590,7 +571,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("OpenChromeExtensionsPage")
         .WithSummary("打开本机 Chrome 扩展程序页（chrome://extensions/）");
 
@@ -604,7 +584,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("CheckD115Session")
         .WithSummary("实时探测 115 会话可用性")
         .WithDescription("返回 { ok, cookieLength, userAgentLength } 或 { ok:false, msg }。与 /api/d115/session（读 Redis 缓存）不同，此端点会实际尝试本地 CDP 或共享 Redis 取会话。");
@@ -622,7 +601,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("GetD115OfflineTasks")
         .WithSummary("列出 115 离线（云下载）任务")
         .WithDescription("通过 CDP 读取登录 Cookie 后调用 clouddownload.115.com/web/?ac=task_lists（stat=0 全部状态）。返回结构化任务列表（name/type/size/status/percentDone/progress/pickCode/time/raw），字段不稳定时保留 raw 供排查。");
@@ -637,7 +615,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("GetD115CloudLocalStatus")
         .WithSummary("115 云下载任务本地存在状态（服务端统一计算，server/client 共用）")
         .WithDescription("读取 115 网盘根目录「云下载」文件夹顶层条目（即 115 客户端云下载展示内容，缓存 5 分钟，refresh=true 强制刷新），与本地 115 下载目录（各驱动器 Download/115，可用环境变量 HOMEAV_D115_CLOUD_DIRS 追加）顶层条目（文件或文件夹）按名称/番号匹配，返回每个任务是否本地已有及匹配到的本地条目。");
@@ -653,7 +630,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("DeleteD115CloudLocal")
         .WithSummary("删除选中的本地已有云下载文件/文件夹（仅限本地云下载目录顶层匹配条目）")
         .WithDescription("按条目 key 在服务端重新匹配本地条目并删除：文件同时删除同名 .115chrome_* 附属文件，文件夹递归删除；仅允许删除本地云下载目录（Download/115）顶层条目。dryRun=true 时只返回将删除的路径。");
@@ -671,7 +647,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("ReportD115ExtensionDiag")
         .WithSummary("115 扩展上报诊断信息");
 
@@ -684,7 +659,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("GetD115ExtensionDiag")
         .WithSummary("读取 115 扩展最近上报的诊断信息");
 
@@ -702,7 +676,6 @@ public class ManagementApi
             catch (ArgumentException ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("EnqueueD115OfflineBatch")
         .WithSummary("批量入队 115 离线下载链接（一个请求 = 一个批次消息）");
 
@@ -716,7 +689,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("ClaimD115OfflineBatch")
         .WithSummary("扩展认领一个待处理的 115 离线下载批次（batch 包含多个链接）");
 
@@ -732,7 +704,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("ReportD115OfflineBatchResult")
         .WithSummary("扩展回报 115 离线下载批次结果，并清理队列消息");
 
@@ -741,7 +712,6 @@ public class ManagementApi
             var st = await D115OfflineBatchQueue.GetStatusAsync();
             return Results.Json(new { ok = true, pending = st.Pending, processing = st.Processing, lastResult = st.LastResult });
         })
-        .WithOpenApi()
         .WithName("GetD115OfflineBatchStatus")
         .WithSummary("查询 115 离线下载批量队列状态与最近结果");
 
@@ -750,7 +720,6 @@ public class ManagementApi
             await D115OfflineBatchQueue.ClearAsync();
             return Results.Json(new { ok = true });
         })
-        .WithOpenApi()
         .WithName("ClearD115OfflineBatches")
         .WithSummary("清空 115 离线下载待处理队列");
 
@@ -764,7 +733,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("GetSharedClipboard")
         .WithSummary("读取跨主机共享输入框内容（115 下载页）");
 
@@ -778,7 +746,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("SetSharedClipboard")
         .WithSummary("写入跨主机共享输入框内容（整体覆盖，清空也会同步到其它端）");
 
@@ -795,7 +762,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("AppendSharedClipboard")
         .WithSummary("追加内容到跨主机共享输入框（保留原内容，中间空一行）");
 
@@ -844,7 +810,6 @@ public class ManagementApi
             catch (IOException) { /* 客户端断开 */ }
             return Results.Empty;
         })
-        .WithOpenApi()
         .WithName("StreamSharedClipboard")
         .WithSummary("SSE 实时推送跨主机共享输入框内容（EventSource 订阅）");
 
@@ -868,7 +833,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, msg = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("GetD115DownloadUrl")
         .WithSummary("取 115 文件下载直链")
         .WithDescription("用 webapi.115.com/files/download 换取文件直链（web 登录态 + UA，无签名端点，先 GET 后 POST 双保险）。返回 { ok, url, fileName, size, msg, errno }；url 可在浏览器/下载器直接拉取，下载落到发起请求的那台机器。");
@@ -902,7 +866,6 @@ public class ManagementApi
             var contentType = coverPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
             return Results.File(coverPath, contentType);
         })
-        .WithOpenApi()
         .WithName("LocalCover")
         .WithSummary("读取视频同目录同名封面（jpg/jpeg/png），不存在返回 404");
 
@@ -1536,7 +1499,6 @@ public class ManagementApi
                 _dbBackupLock.Release();
             }
         })
-        .WithOpenApi()
         .WithName("RunDbBackup")
         .WithSummary("立即执行一次全库备份")
         .WithDescription("导出 PostgreSQL 全部表结构与数据 → OneDrive/Backups/HomeAvServer（无 OneDrive 时 ~/HomeAvServer/Backups），保留最近 8 份；返回生成文件路径与大小。");
@@ -1590,7 +1552,6 @@ public class ManagementApi
             catch (Exception ex) { return ErrorResults.Internal(ex); }
             return Results.Json(new { dir, files, keepCount = 8 });
         })
-        .WithOpenApi()
         .WithName("ListDbBackups")
         .WithSummary("列出数据库备份 zip（OneDrive/Backups/HomeAvServer）");
 
@@ -1662,7 +1623,6 @@ public class ManagementApi
                 engine = "HomeAvServerHeadless"
             });
         })
-        .WithOpenApi()
         .WithName("GetSetupStatus")
         .WithSummary("初始化向导状态：数据库连通性、表数量、影片数量、配置/备份目录");
 
@@ -1754,7 +1714,6 @@ public class ManagementApi
                 return ErrorResults.BadRequest(ex.Message);
             }
         })
-        .WithOpenApi()
         .WithName("RestoreDatabaseBackup")
         .WithSummary("从备份 zip 导入数据库（multipart 上传 file，或 JSON path）；返回 opId 供轮询进度")
         .WithDescription("支持 DbBackupService 生成的 zip（backup.sql + manifest.json）。目标库已有数据时需传 replace=true（会先重置 public schema）。");
@@ -2251,7 +2210,6 @@ public class ManagementApi
             });
             return Results.Json(new { ok = true, opId });
         })
-        .WithOpenApi()
         .WithName("StartCoverSync")
         .WithSummary("补封面：为 keep/fin 下缺封面的 AV 下载 DB 封面为同名 .jpg");
 
@@ -2260,7 +2218,6 @@ public class ManagementApi
             _coverSyncCts?.Cancel();
             return Results.Json(new { ok = true });
         })
-        .WithOpenApi()
         .WithName("StopCoverSync")
         .WithSummary("停止正在运行的补封面任务");
 
@@ -2299,12 +2256,10 @@ public class ManagementApi
                 historyRemoved
             });
         })
-        .WithOpenApi()
         .WithName("StartSubtitleGenerate")
         .WithSummary("提交字幕生成任务（正在执行时自动排队，返回队列位置）");
 
         app.MapGet("/api/subtitle/queue", () => Results.Json(SubtitleQueue.Snapshot()))
-        .WithOpenApi()
         .WithName("GetSubtitleQueue")
         .WithSummary("查询字幕任务队列（正在执行 + 排队中）");
 
@@ -2314,7 +2269,6 @@ public class ManagementApi
             var ok = SubtitleQueue.Reorder(ids);
             return Results.Json(new { ok, msg = ok ? "" : "队列顺序参数无效（ids 必须与当前排队任务一致）" });
         })
-        .WithOpenApi()
         .WithName("ReorderSubtitleQueue")
         .WithSummary("调整字幕排队任务顺序（提交排队 id 的完整新顺序）");
 
@@ -2323,7 +2277,6 @@ public class ManagementApi
             var ok = SubtitleQueue.RemoveQueued(req?.Id ?? "");
             return Results.Json(new { ok, msg = ok ? "" : "未找到该排队任务" });
         })
-        .WithOpenApi()
         .WithName("RemoveSubtitleQueueItem")
         .WithSummary("移除一个字幕排队任务");
 
@@ -2332,7 +2285,6 @@ public class ManagementApi
             var stopped = SubtitleQueue.StopRunning();
             return Results.Json(new { ok = true, stopped });
         })
-        .WithOpenApi()
         .WithName("StopSubtitleGenerate")
         .WithSummary("停止当前正在运行的字幕生成任务（队列中的下一个会自动继续）");
 
@@ -2349,7 +2301,6 @@ public class ManagementApi
                 .ToList();
             return Results.Json(new { dir = Path.GetFullPath(dir), files });
         })
-        .WithOpenApi()
         .WithName("ListSubtitleVideos")
         .WithSummary("列出目录下的视频文件（供字幕生成选片）");
 
@@ -2397,7 +2348,6 @@ public class ManagementApi
                 error = status.Error
             });
         })
-        .WithOpenApi()
         .WithName("GetPowerStatus")
         .WithSummary("查询远程电源 / Windows 主机在线状态（短 TTL 缓存 + 并发去重；refresh/force 强制刷新）");
 
@@ -2434,7 +2384,6 @@ public class ManagementApi
                 return ErrorResults.BadRequest(ex.Message);
             }
         })
-        .WithOpenApi()
         .WithName("PowerWake")
         .WithSummary("发送 Wake-on-LAN 魔术包唤醒目标主机（wait=true 时等待上线，最多 timeoutSeconds 秒）");
 
@@ -2473,12 +2422,10 @@ public class ManagementApi
         }
 
         app.MapPost("/api/power/shutdown", (Func<HttpContext, Task<IResult>>)(context => RunPowerActionAsync(false, context)))
-        .WithOpenApi()
         .WithName("PowerShutdown")
         .WithSummary("通过 SSH 关闭目标主机（默认 Windows: shutdown /s /f /t 5）");
 
         app.MapPost("/api/power/reboot", (Func<HttpContext, Task<IResult>>)(context => RunPowerActionAsync(true, context)))
-        .WithOpenApi()
         .WithName("PowerReboot")
         .WithSummary("通过 SSH 重启目标主机");
 
@@ -2598,7 +2545,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         })
-        .WithOpenApi()
         .WithName("ExportConfigBackup")
         .WithSummary("导出配置文件备份 zip（runtime-config / drives-config / conventional-folders / launcher / desktop 等）");
 
@@ -2713,7 +2659,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         })
-        .WithOpenApi()
         .WithName("RestoreConfigBackup")
         .WithSummary("从配置备份 zip 恢复配置（multipart file）");
 
@@ -2727,7 +2672,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         })
-        .WithOpenApi()
         .WithName("GetBuiltinBrowserStatus")
         .WithSummary("内置抓取浏览器状态（路径探测/是否运行/CDP 端口）");
 
@@ -2740,7 +2684,6 @@ public class ManagementApi
             }
             catch (Exception ex) { return Results.Json(new { ok = false, lastError = ex.Message }); }
         })
-        .WithOpenApi()
         .WithName("TestBuiltinBrowser")
         .WithSummary("启动/探测内置抓取浏览器（无头模式，不弹窗）");
 

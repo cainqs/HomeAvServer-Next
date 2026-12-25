@@ -103,7 +103,7 @@ dotnet publish HomeAvServerHeadless/HomeAvServerHeadless.csproj -c Release -r os
 dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r osx-arm64 --self-contained true -o publish/launcher
 ```
 
-> 发布引擎前请先执行 `web-ui/build.sh`；发布目录布局与启动器查找顺序见 [`docs/LAUNCHER.md`](LAUNCHER.md)。
+> 发布引擎前必须先执行 `web-ui/build.sh`。`HomeAvServer/wwwroot/portal` 是生成目录且不入库，干净 checkout 中不会自带 hashed assets；发布目录布局与启动器查找顺序见 [`docs/LAUNCHER.md`](LAUNCHER.md)。
 
 ### 3.3 用启动器启动（推荐）
 

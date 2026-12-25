@@ -392,6 +392,8 @@ desktop.json
 appsettings.local.json
 web-ui/dist/
 *.tsbuildinfo
+# 门户产物由 web-ui/build.sh 生成并在发布前写入；不提交 hashed assets，避免每次改一个页面就重命名几十个 chunk。
+HomeAvServer/wwwroot/portal/
 
 # Local scratch directory (not committed)
 .context/

@@ -262,7 +262,7 @@ public class TasksController : ControllerBase
         var crawlService = HttpContext.RequestServices.GetRequiredService<CrawlService>();
 
         // 触发爬取（异步执行，不等待完成）
-        Task.Run(async () =>
+        _ = Task.Run(async () =>
         {
             var ct = CrawlCancellationService.Register(taskId);
             try
@@ -436,7 +436,7 @@ public class TasksController : ControllerBase
         var crawlService = HttpContext.RequestServices.GetRequiredService<CrawlService>();
 
         // 触发抓取（异步执行，不等待完成）
-        Task.Run(async () =>
+        _ = Task.Run(async () =>
         {
             var ct = CrawlCancellationService.Register(taskId);
             try

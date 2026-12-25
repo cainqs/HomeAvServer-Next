@@ -58,7 +58,6 @@ public sealed class CatalogSnapshot
 public static class JellyfinCatalog
 {
     private static CatalogSnapshot? _snapshot;
-    private static long _metadataLoadedTicks;
     private static readonly object _lock = new();
 
     public static CatalogSnapshot? Current => _snapshot;
