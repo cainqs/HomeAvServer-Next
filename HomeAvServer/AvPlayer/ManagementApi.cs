@@ -2518,7 +2518,8 @@ public class ManagementApi
                     var manifest = new
                     {
                         type = "homeav-config-backup",
-                        version = 1,
+                        version = 2,
+                        scope = "server",
                         createdAt = DateTimeOffset.UtcNow.ToString("o"),
                         files = files.Select(x =>
                         {
@@ -2541,12 +2542,12 @@ public class ManagementApi
                     }
                 }
                 var bytes = ms.ToArray();
-                return Results.File(bytes, "application/zip", $"homeav-config-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
+                return Results.File(bytes, "application/zip", $"homeav-server-config-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         })
         .WithName("ExportConfigBackup")
-        .WithSummary("导出配置文件备份 zip（runtime-config / drives-config / conventional-folders / launcher / desktop 等）");
+        .WithSummary("导出服务端（server）配置备份 zip；不包含 client 本机配置");
 
         app.MapPost("/api/config-backup/restore", async (HttpContext context) =>
         {
@@ -2566,6 +2567,29 @@ public class ManagementApi
                 var allowed = new List<(string archivePath, string destPath, byte[] bytes)>();
                 using (var zip = new ZipArchive(upload.OpenReadStream(), ZipArchiveMode.Read, leaveOpen: false))
                 {
+                    var backupScope = "";
+                    var manifestEntry = zip.GetEntry("manifest.json");
+                    if (manifestEntry != null)
+                    {
+                        using var manifestStream = manifestEntry.Open();
+                        using var manifestMs = new MemoryStream();
+                        manifestStream.CopyTo(manifestMs);
+                        if (manifestMs.Length > 1024 * 1024)
+                            return ErrorResults.BadRequest("配置备份 manifest 过大");
+                        try
+                        {
+                            using var manifestDoc = System.Text.Json.JsonDocument.Parse(manifestMs.ToArray());
+                            if (manifestDoc.RootElement.TryGetProperty("scope", out var scopeEl))
+                                backupScope = (scopeEl.GetString() ?? "").Trim().ToLowerInvariant();
+                        }
+                        catch
+                        {
+                            return ErrorResults.BadRequest("配置备份 manifest.json 不是合法 JSON");
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(backupScope) && backupScope != "server")
+                        return ErrorResults.BadRequest($"这是 {backupScope} 端配置备份，不能恢复到服务端（server）");
+
                     foreach (var entry in zip.Entries)
                     {
                         if (string.IsNullOrWhiteSpace(entry.Name)) continue;
@@ -2652,9 +2676,10 @@ public class ManagementApi
                 return Results.Json(new
                 {
                     ok = true,
+                    scope = "server",
                     restored = allowed.Select(x => x.archivePath).ToList(),
                     restartRequired = true,
-                    msg = $"已恢复 {allowed.Count} 个配置文件；端口等启动项需要重启服务后生效"
+                    msg = $"已恢复服务端（server）{allowed.Count} 个配置文件；端口等启动项需要重启服务后生效"
                 });
             }
             catch (Exception ex) { return ErrorResults.Internal(ex); }

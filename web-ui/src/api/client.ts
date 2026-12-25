@@ -119,6 +119,52 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return JSON.parse(text) as T
 }
 
+function fileNameFromDisposition(header: string, fallback: string): string {
+  const utf8 = header.match(/filename\*=UTF-8''([^;]+)/i)
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      /* fall through */
+    }
+  }
+  const plain = header.match(/filename="?([^";]+)"?/i)
+  return plain?.[1]?.trim() || fallback
+}
+
+/** 从服务器下载文件（始终走服务器，不路由到客户端本机文件服务）；返回实际保存的文件名。 */
+export async function downloadServerFile(path: string, fallbackName: string): Promise<string> {
+  const request = (token: string) => fetch(path, {
+    cache: 'no-store',
+    headers: token ? { 'X-Auth-Token': token } : {},
+  })
+
+  let res = await request(storedToken())
+  if (res.status === 401) {
+    const token = promptForToken()
+    if (token == null) await parseError(res)
+    else {
+      res = await request(token)
+      if (res.status === 401) {
+        try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ }
+      }
+    }
+  }
+  if (!res.ok) await parseError(res)
+
+  const blob = await res.blob()
+  const name = fileNameFromDisposition(res.headers.get('Content-Disposition') || '', fallbackName)
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+  return name
+}
+
 export const get = <T>(path: string) => api<T>(path)
 export const post = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })

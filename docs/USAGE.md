@@ -224,7 +224,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 7. **最近播放**：播放历史表格，可删除记录/本地文件、批量操作。
 8. **播放**：影片列表、封面刷新、本地播放/播放器拉起。
 9. **数据库**：影片元数据搜索与查看。
-10. **报表**：本地库报表与 115 报表（只读 Redis 索引 + DB 元数据）。
+10. **报表**：本地库报表与 115 报表（只读 Redis 索引 + DB 元数据）。每张卡片都有「导出明细 CSV」，直接导出当前索引全部条目（不需要先生成统计报表）：列为文件名、文件大小（字节）、番号、番号前缀、格式、来源、路径/目录；本地与 115 列结构一致，UTF-8 BOM + CRLF 可直接用 Excel/WPS 打开。接口 `GET /api/avfiles/export?source=everything|115`。
 11. **115网盘**（只读，原「115下载」）：页面从上到下依次为 ① 会话状态（「实时可用」置顶、Redis 缓存会话、重检会话）② Chrome 扩展安装引导 ③ 「共享输入框（跨主机实时同步）」；网盘文件浏览/搜索、离线任务列表、批量添加离线下载的页面入口已移除（后端接口保留）。共享输入框：服务端网页与客户端桌面 App 共用同一内容（存共享 Redis，经 SSE 实时推送），任一端粘贴/修改/清空另一端几乎即时同步（输入停顿约 0.1 秒后自动提交，无需发送按钮），提供「一键复制」「清空」按钮，用于跨主机复制磁力链接。④ 页面最下方「云下载本地状态（115 云下载 × 本地已下载）」：列出 115 客户端「云下载」文件夹中展示的顶层条目（文件或文件夹，等价于 115 网盘根目录「云下载」文件夹内容），并在每个条目名后标注「本地已有 / 本地无」（对照本地云下载目录 `Download/115` 顶层文件或文件夹，支持搜索与「只看本地已有」筛选、分页）；可勾选本地已有的条目（支持多选与「全选本地已有」），点击删除后需两次确认，永久删除本地对应文件/文件夹（文件同时删除 `.115chrome_*` 附属文件；文件夹递归删除）；状态由服务端计算，server 与 client 看到一致。启用远程电源在线检测且 Windows 主机离线时，该卡片显示主机离线提示与「唤醒（WOL）」入口，不等待本地 SMB 目录枚举；主机上线后自动刷新。
 12. **字幕生成**：调用本机 ffmpeg/WhisperJAV/Ollama 链路生成中文字幕（可选外部依赖）；支持排队/调整顺序/完成历史/重新入队；同一文件正在执行或排队时重复提交会返回 409 且前端按钮做防抖；转写前做音频预检（瞬时失败重试、损坏文件快速报错）；失败完整日志写到 `<dataDir>/subtitle-logs/`；失败原因在队列历史里以通俗中文显示（可展开「技术细节」），失败残留的半成品 `-C` 文件会被清理且不会被当作有效字幕版去清理普通版。
 13. **补封面**：为 `keep/fin` 下缺封面视频从 DB 或 JavLibrary/JavBus 查封面下载为同名 `.jpg`；扫描时同步回填历史 `-C` 同名封面，并把无同名视频的孤儿 `.jpg` 移入同目录 `.trash/`（字幕生成成功后也会自动复制 `-C` 同名封面）；Windows 主机离线时立即提示离线而不等待目录扫描。
@@ -246,6 +246,11 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
   - **立即备份**：弹出文件夹选择框，选择本次输出目录后生成备份；
   - **从备份文件恢复**：选择 zip 上传恢复；当前库已有数据时会弹应用内确认覆盖。
 - 命令行：`HomeAvServerHeadless --db-backup` / `--db-restore <zip> [--replace]`。
+- **配置备份与恢复（与数据库备份相互独立）**：
+  - 服务端（server）只导出服务端 `config/*.json`（runtime-config、appsettings、drives-config、conventional-folders、monitor-config、fetcher-config、api-config 等）及服务端数据根的 `launcher.json`/`desktop.json`；客户端（client）只导出本机 `client-config/*.json`（api-config、client-files、conventional-folders、drives-config、fetcher-config 等）及客户端自己的 `launcher.json`/`desktop.json`，不包含服务端配置。
+  - 配置目录中**新增的顶层 `*.json` 会自动纳入导出**，不需要改白名单；备份包只包含文件，不包含数据库、Redis 缓存、封面/播放器缓存、字幕任务队列或浏览器 localStorage。
+  - 备份 `manifest.json` 带 `scope: server|client`，文件名分别为 `homeav-server-config-*.zip` / `homeav-client-config-*.zip`；恢复接口会校验范围并拒绝跨端恢复。旧版没有 scope 的服务端备份仍可恢复到 server，但不能恢复到 client。
+  - 备份页会显示当前范围是「服务端（server）」还是「客户端本机（client）」，确认提示和恢复目标一致。恢复只覆盖备份包内对应文件，不删除当前端额外配置；恢复后热重载已知配置 Store，端口/监听地址/启动模式等仍需重启对应服务或客户端。
 
 ## 7. 115 网盘（只读）与 Chrome 扩展
 

@@ -105,6 +105,33 @@ public class AvFilesController : ControllerBase
     }
 
     /// <summary>
+    /// 导出当前索引中的全部 AV 明细（source=everything|115）。
+    /// 本地与 115 使用完全相同的 CSV 列：文件名/大小/番号/前缀/格式/来源/路径或目录。
+    /// </summary>
+    [HttpGet("export")]
+    public async Task<ActionResult> Export([FromQuery] string? source = null)
+    {
+        var src = (source ?? "").Trim().ToLowerInvariant();
+        if (src == "local") src = AvFileSources.Everything;
+        if (src != AvFileSources.Everything && src != AvFileSources.D115)
+            return BadRequest(new { error = "source 支持 everything（本地）或 115" });
+
+        try
+        {
+            var entries = await _index.GetEntriesAsync(src);
+            var bytes = AvFileCsvExporter.BuildCsv(entries, src);
+            var tag = src == AvFileSources.D115 ? "115" : "local";
+            var fileName = $"homeav-{tag}-av-{DateTime.Now:yyyyMMdd-HHmmss}.csv";
+            return File(bytes, "text/csv; charset=utf-8", fileName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "导出 AV 明细失败（{Source}）", src);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "读取 AV 索引失败：" + ex.Message });
+        }
+    }
+
+    /// <summary>
     /// 手动触发扫描。source=all|everything|115；wait=false（默认）后台执行立即返回，wait=true 等待完成并返回结果。
     /// allowShrink=true 表示用户已确认本次完整扫描结果可以删除旧缓存中未出现的条目；默认仍启用缩量保护。
     /// </summary>

@@ -15,7 +15,7 @@
 | 门户「配置中心」页（`/config`） | 按区域编辑服务端口/鉴权、驱动器与约定文件夹、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等（写入 `runtime-config.json`，多数热生效，端口需重启） |
 | `extensions/115-session-uploader/` + `/api/d115/extension/*` | Chrome MV3 扩展：读取 115 登录 Cookie 并定时 POST `/api/d115/session`；门户「115 下载」页提供下载 zip、准备本地文件夹、打开 `chrome://extensions/`、一键启动带调试端口+扩展的浏览器 |
 | `HomeAvDesktop/`（macOS WKWebView / Windows WebView2） | 桌面 WebView 壳：加载统一门户；托盘/菜单栏、关闭到托盘或彻底退出、启动最小化、自动拉起 `HomeAvServerLauncher` 并可优雅停止（stdin `quit`）、打开外部链接/下载文件/文件选择；client 模式经原生桥 `getLocalService` 向页面提供本机文件服务地址/令牌，文件类请求由前端路由到本机服务；配置中心「桌面应用」区经 `window.homeAvNative` 读写 `launcher.json`/`desktop.json`。详见 `HomeAvDesktop/README.md` |
-| 门户「备份恢复」页（`/backup`） | 查看数据库连接/影片数；选择备份 zip 导入；已有数据时需勾选「覆盖已有数据」 |
+| 门户「备份恢复」页（`/backup`） | 查看数据库连接/影片数；选择备份 zip 导入；已有数据时需勾选「覆盖已有数据」；配置备份按当前端导出 server 或 client 范围的 JSON + launcher/desktop，恢复时校验范围并拒绝跨端 |
 
 ## 2. 快速使用（开发/未打包形态）
 
@@ -135,6 +135,7 @@ POST /api/setup/restore
 - 恢复在一个事务里执行：先重置 public schema，再按 `backup.sql` 顺序执行普通 SQL，`COPY ... FROM stdin` 数据块用 Npgsql 文本 COPY 流式导入，失败整体回滚。
 - 兼容旧版备份中的 `setval(seq, COALESCE(MAX(...),0), true)`（空表会触发 PostgreSQL 报错）自动改写为空表 `(1,false)` / 非空表 `(max,true)`；新备份生成也用同样安全的写法。
 - 备份仍由 `DbBackupService` 输出到 `~/HomeAvServer/Backups`（默认保留 8 份）；API 上传的临时 zip 导入后自动删除。
+- 配置备份只包含当前端：server 导出 `config/*.json` + `launcher.json`/`desktop.json`，client 导出 `client-config/*.json` + 自己的 `launcher.json`/`desktop.json`；新增顶层 JSON 自动包含，manifest 带 `scope` 并拒绝跨端恢复。数据库备份/恢复不受配置范围影响。
 
 ## 5. 验证清单（MVP）
 
