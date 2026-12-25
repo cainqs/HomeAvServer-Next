@@ -1,6 +1,0 @@
-import{c as f,r as n,g as l,p as h}from"./index-CbBREFzm.js";/**
- * @license lucide-react v0.462.0 - ISC
- *
- * This source code is licensed under the ISC license.
- * See the LICENSE file in the root directory of this source tree.
- */const d=f("Power",[["path",{d:"M12 2v10",key:"mnfbl"}],["path",{d:"M18.4 6.6a9 9 0 1 1-12.77.04",key:"obofu9"}]]);async function k(){return h("/api/power/wake",{})}function P(t=5e3){const[e,c]=n.useState(null),[u,i]=n.useState(""),a=n.useRef(!1),r=n.useCallback(async(s=!1)=>{if(!(a.current&&!s)){a.current=!0;try{const o=await l(`/api/power/status${s?"?refresh=1":""}`);c(o),i("")}catch(o){i(o.message)}finally{a.current=!1}}},[]);return n.useEffect(()=>{r();const s=window.setInterval(()=>{document.hidden||r()},t);return()=>window.clearInterval(s)},[r,t]),{power:e,powerError:u,refreshPower:r,setPower:c}}function g(t){return t?(t.monitoring??(t.enabled&&!!t.checkHost))&&t.online===!1:!1}function y(t){const e=(t==null?void 0:t.name)||"Windows 主机";return t!=null&&t.checkHost?`${e}当前离线（${t.checkHost}:${t.checkPort} 不可达）`:`${e}当前离线`}function w(t){if(!t)return"";try{return new Date(t*1e3).toLocaleTimeString()}catch{return""}}export{d as P,w as f,y as h,g as i,P as u,k as w};
