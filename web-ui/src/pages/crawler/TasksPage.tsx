@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { RefreshCw, ScrollText, Square, Trash2, X } from 'lucide-react'
 import { addTaskTab } from '../../lib/taskTabs'
 import { get, post } from '../../api/client'
@@ -39,7 +38,6 @@ function fmtTime(s: string | null): string {
 }
 
 export function TasksPage() {
-  const navigate = useNavigate()
   const [tasks, setTasks] = useState<TaskListItem[]>([])
   const [page, setPage] = useState(1)
   const [totalCount, setTotalCount] = useState(0)
@@ -235,12 +233,12 @@ export function TasksPage() {
                 key={t.id}
                 href={`/crawler/tasks-window?add=${t.id}&source=${encodeURIComponent(t.source || '')}&name=${encodeURIComponent(t.name || '')}`}
                 className="block"
-                title="在主界面顶部标题栏的标签页中打开任务详情"
+                title="在顶部标题栏的标签页中打开任务详情（当前留在任务列表页）"
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
                   e.preventDefault()
+                  // 只在顶部标题栏新增/激活标签，不跳转：列表页保持显示，点击顶部标签再查看详情
                   addTaskTab({ id: t.id, source: t.source || undefined, name: t.name || undefined })
-                  navigate('/crawler/tasks-window')
                 }}
               >
               <Card
