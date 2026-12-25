@@ -264,6 +264,7 @@ public class AvFileSyncService : BackgroundService
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
+                Preserved = applied.Preserved,
                 Unchanged = applied.Unchanged,
                 DurationMs = sw.ElapsedMilliseconds,
                 Error = null
@@ -330,10 +331,12 @@ public class AvFileSyncService : BackgroundService
                 root => root,
                 root => previousEntries.Count(e => IsPathUnderRoot(e.Path, root)),
                 StringComparer.OrdinalIgnoreCase);
-            var scanned = await Task.Run(() =>
+            var (scanned, unreadableMetadataCount, unreadableMetadataSamples) = await Task.Run(() =>
             {
                 var dict = new Dictionary<string, AvFileEntry>(StringComparer.OrdinalIgnoreCase);
                 var failures = new List<string>();
+                var unreadableSamples = new List<string>();
+                var unreadableCount = 0;
                 foreach (var root in roots)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -355,7 +358,12 @@ public class AvFileSyncService : BackgroundService
                             // 超长 SMB 路径可能无法读取 Length；文件路径本身已枚举成功，大小未知按 0 记录，
                             // 不因此让整盘扫描永久失败（也不会删除该条目）。
                             long size = 0;
-                            try { size = new FileInfo(file).Length; } catch { }
+                            try { size = new FileInfo(file).Length; }
+                            catch (Exception ex)
+                            {
+                                unreadableCount++;
+                                if (unreadableSamples.Count < 20) unreadableSamples.Add($"{file}：{ex.Message}");
+                            }
                             var dir = Path.GetDirectoryName(file) ?? root;
                             var folderName = Path.GetFileName(dir) ?? "";
                             var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
@@ -380,7 +388,7 @@ public class AvFileSyncService : BackgroundService
                 }
                 if (failures.Count > 0)
                     throw new IOException("内置本地扫描不完整，放弃本次更新并保留 Redis 旧数据：" + string.Join("；", failures.Take(5)));
-                return dict;
+                return (dict, unreadableCount, unreadableSamples);
             }, ct);
 
             if (!allowShrink && scanned.Count == 0 && prev != null && prev.Count > 0)
@@ -402,7 +410,10 @@ public class AvFileSyncService : BackgroundService
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
+                Preserved = applied.Preserved,
                 Unchanged = applied.Unchanged,
+                UnreadableMetadataCount = unreadableMetadataCount,
+                UnreadableMetadataSamples = unreadableMetadataSamples,
                 DurationMs = sw.ElapsedMilliseconds,
                 Error = null
             };
@@ -410,6 +421,8 @@ public class AvFileSyncService : BackgroundService
             _logger.LogInformation(
                 "内置本地扫描完成（{Reason}）：本次命中 {Scanned}，索引共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，缩量保护保留 {Preserved}，耗时 {Ms}ms",
                 reason, applied.Scanned, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, applied.Preserved, meta.DurationMs);
+            if (unreadableMetadataCount > 0)
+                _logger.LogWarning("内置本地扫描有 {Count} 个文件路径已枚举但无法读取大小（首个：{Sample}）", unreadableMetadataCount, unreadableMetadataSamples[0]);
             return new ScanOutcome
             {
                 Source = AvFileSources.Everything,
@@ -489,6 +502,7 @@ public class AvFileSyncService : BackgroundService
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
+                Preserved = applied.Preserved,
                 Unchanged = applied.Unchanged,
                 DurationMs = sw.ElapsedMilliseconds,
                 Error = null
@@ -546,6 +560,9 @@ public class AvFileSyncService : BackgroundService
                 Ok = false,
                 Count = prev?.Count ?? 0,
                 WithCode = prev?.WithCode ?? 0,
+                Preserved = prev?.Preserved ?? 0,
+                UnreadableMetadataCount = prev?.UnreadableMetadataCount ?? 0,
+                UnreadableMetadataSamples = prev?.UnreadableMetadataSamples ?? new(),
                 DurationMs = durationMs,
                 Error = error
             });

@@ -154,3 +154,15 @@ POST /api/setup/restore
 - Bark 可使用随包 `bark-server`（`runtime/bark-server`）、Bark 公共服务器或外部地址；未随包放置二进制时会告警并继续启动。
 - 字幕（ffmpeg / whisper / Ollama）等仍为可选外部依赖，启动器暂未自动拉起或检测。
 - 桌面 WebView 壳已提供首版（`HomeAvDesktop/`：macOS WKWebView、Windows WebView2）；开头自启（开机登录项）尚未接入，Windows 壳为 macOS 上交叉编译校验、需在 Windows 实机验证 WebView2 运行与托盘行为。
+
+## 7. macOS / m4 原子部署与回滚
+
+`scripts/deploy-next-macos.sh` 用于 Next 单机版的 macOS 发布，不覆盖数据目录配置：
+
+```bash
+scripts/deploy-next-macos.sh
+```
+
+执行顺序：校验工作区干净且 `HEAD == origin/main` → 构建 `web-ui` → `dotnet publish` 到临时目录 → 在 `publish/desktop-macos/launcher` 内准备新引擎目录 → 向桌面壳发 TERM 并等待整条进程链退出、4300/4340/19097/19098/9096 全部释放 → 原子切换引擎目录 → `open -a HomeAvDesktop` → 轮询 `/api/auth/status`。失败时自动停止新实例、切回 `launcher/engine-backups/` 中的上一版并重新启动。
+
+端口、数据目录、桌面壳和 dotnet 路径可用 `HOMEAV_APP_PORT`、`HOMEAV_JELLYFIN_PORT`、`HOMEAV_PG_PORT`、`HOMEAV_REDIS_PORT`、`HOMEAV_BARK_PORT`、`HOMEAV_DATA_DIR`、`HOMEAV_DESKTOP_APP`、`HOMEAV_DOTNET` 覆盖。部署器只替换程序目录，不触碰 `<dataDir>/config`、数据库、Redis 数据与任务状态。
