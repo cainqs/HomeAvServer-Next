@@ -45,7 +45,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   const navigate = useNavigate()
   const [videos, setVideos] = useState<VideoWithMagnets[]>([])
   const [filter, setFilter] = useState<Filter>('all')
-  // 独立单选开关：选中后隐藏番号含 VR 的 AV（与 filter 分组互不干扰）
+  // 独立复选开关：选中后隐藏番号含 VR 的 AV（可与去115及 filter 分组同时生效）
   const [hideVr, setHideVr] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -278,7 +278,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
           ))}
         </div>
 
-        {/* 独立单选开关：与上方按钮分组互不干扰 */}
+        {/* 去VR / 去115 是独立复选项，可同时勾选并取交集 */}
         <div className="h-4 w-px bg-[var(--border)]" />
         <label
           className={cn(
@@ -288,17 +288,15 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
           title="隐藏番号里带 VR 的 AV"
         >
           <input
-            type="radio"
-            name="hide-vr"
+            type="checkbox"
             checked={hideVr}
-            onClick={() => setHideVr((v) => !v)}
-            onChange={() => {}}
+            onChange={(e) => setHideVr(e.target.checked)}
             className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
           />
           去VR
         </label>
 
-        {/* 独立单选开关：隐藏已在 115 中的 AV（与 filter / 去VR 互不干扰）。结果在页面加载后后台预查 */}
+        {/* 隐藏已在 115 中的 AV；可与去VR / filter 同时生效。结果在页面加载后后台预查 */}
         <label
           className={cn(
             'flex cursor-pointer select-none items-center gap-1.5 text-xs transition-colors',
@@ -307,11 +305,9 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
           title="隐藏已在 115 网盘中存在的 AV（自动后台核验，切开关即时生效）"
         >
           <input
-            type="radio"
-            name="hide-in115"
+            type="checkbox"
             checked={hideIn115}
-            onClick={() => setHideIn115((v) => !v)}
-            onChange={() => {}}
+            onChange={(e) => setHideIn115(e.target.checked)}
             className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
           />
           去115
