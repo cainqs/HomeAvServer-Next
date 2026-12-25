@@ -201,7 +201,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
   - `内置文件系统搜索（跨平台，推荐）`：服务端直接扫描「驱动器与文件夹」配置的全部约定文件夹，不依赖 Everything；
   - `Everything HTTP（Windows 可选）`：连接 Windows 上运行的 Everything HTTP Server。
 - 忽略前缀：扫描/搜索时忽略的目录前缀。
-- **缓存保旧规则**：本地与 115 索引都存 Redis 且无 TTL。115 的 `av` 目录和云下载任务列表必须全部获取成功；Everything 任一查询失败/截断，或内置本地扫描中已有缓存的根目录缺失或枚举失败，整次来源更新就会放弃，只把失败原因写入 `avfiles:meta`，不会修改 `avfiles:entries:*` / `avfiles:byCode`。即使扫描成功，只要本次数量少于旧缓存总数，也只新增/更新命中项而不删除旧项；本次数量不少于旧总数时才删除真正消失的条目。提交使用临时 key + 原子切换，写入中途失败同样保留旧索引。用户确认删除了一批文件后，可手动调用 `POST /api/avfiles/sync?source=everything&wait=true&allowShrink=true`（115 同理换 `source=115`）显式关闭缩量保护并按本次完整结果清理；自动扫描不会带此参数。
+- **缓存保旧规则**：本地与 115 索引都存 Redis 且无 TTL。115 的 `av` 目录和云下载任务列表必须全部获取成功，并核对接口 `count` 与已读取分页；提前空页/短页判本次失败。Everything 任一查询失败/截断，或内置本地扫描中已有缓存的根目录缺失或枚举失败，整次来源更新就会放弃，只把失败原因写入 `avfiles:meta`，不会修改 `avfiles:entries:*` / `avfiles:byCode`。即使扫描成功，只要本次数量少于旧缓存总数，也只新增/更新命中项而不删除旧项；本次数量不少于旧总数时才删除真正消失的条目。提交使用临时 key + 原子切换，写入中途失败同样保留旧索引。路径已枚举但大小不可读的 SMB 文件按 0 记录，数量和最多 20 条样例写入 meta 并在仪表盘展示。用户确认删除了一批文件后，可在仪表盘点「确认后清理失效项」，或手动调用 `POST /api/avfiles/sync?source=everything&wait=true&allowShrink=true`（115 同理换 `source=115`）显式关闭缩量保护并按本次完整结果清理；自动扫描不会带此参数。
 - Windows 主机离线（已启用远程电源在线检测）时，本地（Everything / 内置 SMB）索引同步会在开始前快速跳过并保留 Redis 旧数据（失败原因写入 `avfiles:meta`），不会清空旧索引；115 扫描不受影响。
 
 ### 桌面应用（仅桌面壳中显示）
@@ -215,7 +215,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 侧边栏顺序（清理文件夹、批量重命名、手动重命名、去重、选择保留仅在文件控制功能开启时显示）：
 
-1. **仪表盘**：顶部「当前应用占用」实时卡片每 3 秒轮询 `/api/dashboard/resources`，展示引擎进程 CPU 使用率（占本机所有核心合计）、内存工作集及占系统内存比例、托管堆、线程数、PID、运行时长，以及最近 60 次采样的 CPU / 内存趋势图；Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；远程电源卡片（Windows 主机在线/离线、最近检测时间、WOL 开机 / SSH 关机 / 重启 / 立即检测）；主机离线时顶部显示离线横幅与唤醒入口；连接数；115 会话；文件搜索（主机离线时禁用并提示）等。
+1. **仪表盘**：顶部「当前应用占用」实时卡片每 3 秒轮询 `/api/dashboard/resources`，展示引擎进程 CPU 使用率（占本机所有核心合计）、内存工作集及占系统内存比例、托管堆、线程数、PID、运行时长，以及最近 60 次采样的 CPU / 内存趋势图；「AV 文件 Redis 索引」卡片展示本地/115 缓存数、最近成功与失败原因、缩量保护暂缓删除数、SMB 大小不可读数量及样例，并提供立即同步和确认后清理失效项；Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；远程电源卡片（Windows 主机在线/离线、最近检测时间、WOL 开机 / SSH 关机 / 重启 / 立即检测）；主机离线时顶部显示离线横幅与唤醒入口；连接数；115 会话；文件搜索（主机离线时禁用并提示）等。
 2. **清理文件夹**：统计/移动 `RemoveFolder` 中的视频（≥ 阈值，默认 0.5GB）。
 3. **批量重命名**：按规则/数据库匹配批量重命名影片文件。
 4. **手动重命名**：按番号/标题搜索并手动确认重命名。

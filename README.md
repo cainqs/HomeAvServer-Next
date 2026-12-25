@@ -26,7 +26,7 @@ HomeAvServer 为「**NAS + 常开小主机**」的家庭组合而设计，让合
 - **日志精简**：引擎/门户/本机文件服务将 ASP.NET Core 逐请求 Info 日志降为 Warning、Kestrel 连接断开警告降为 Error、`System.Net.Http.HttpClient` Info 降为 Warning，保留启动与爬虫/数据库等应用层日志，`engine.log` 不再按请求暴涨
 - **管理后台**（3200）：仪表盘、驱动器配置、查重 / 全局查重、手动 / 规则重命名、删减文件夹、番号查询、最近播放
 - **爬虫后台任务**：JavLibrary / JavBus 元数据与磁力抓取；每个来源可配置 3 级抓取优先级（直连 / FlareSolverr 组件 / 失败），任务列表 / 详情（JavBus 封面 404 时自动回退同番号 DMM 封面）、磁力链接复制；点击任务只在顶部新增/激活详情标签并留在列表页，可连续打开多个任务，点击顶部标签再查看详情；详情页「去VR」「去115」为可同时勾选的独立筛选项，结果取交集
-- **本地文件索引**：Everything HTTP / 内置文件系统扫描 G–P 指定目录，连同 115 网盘 `av` 目录与云下载任务列表写入 Redis（启动 + 每 2h，无 TTL）；任一部分获取失败都放弃该来源本次更新并保留旧数据；成功结果少于旧缓存总数时暂缓删除未命中旧项，避免接口静默截断清空缓存，用户确认删除后可用手动同步 `allowShrink=true` 显式清理；启用远程电源在线检测时，Windows 主机离线会快速跳过本地扫描并保留 Redis 旧数据（`Power.autoWakeOnSync` 可开启定时自动唤醒，默认关闭）
+- **本地文件索引**：Everything HTTP / 内置文件系统扫描 G–P 指定目录，连同 115 网盘 `av` 目录与云下载任务列表写入 Redis（启动 + 每 2h，无 TTL）；任一部分获取失败、115 分页总数不符或 Everything 结果截断都放弃该来源本次更新并保留旧数据；成功结果少于旧缓存总数时暂缓删除未命中旧项，用户确认删除后可用手动同步 `allowShrink=true` 或仪表盘索引卡片显式清理；卡片同时展示失败原因、暂缓删除数及无法读取大小的 SMB 路径样例；Windows 主机离线时快速跳过本地扫描并保留旧数据（`Power.autoWakeOnSync` 默认关闭）
 - **115 网盘（只读）**：门户「115 网盘」页（`/d115`，原「115下载」）包含：会话状态（实时可用置顶）、内置 Chrome 扩展（`extensions/115-session-uploader`）安装引导上传登录态、跨主机实时同步（SSE）的「共享输入框」（server 与 client 共用，用于复制磁力链接，支持一键复制；任务详情页「追加115」可把选中磁力追加进去，保留原内容空一行分隔）；页面最下方「云下载本地状态」列出 115 网盘「云下载」文件夹内展示的条目，比对各驱动器 `Download/115` 顶层文件/文件夹，标注每个条目是否已下载到本地，支持多选/全选本地已有并两次确认后删除本地文件或文件夹；Windows 主机离线时快速提示离线并提供唤醒入口，不等待 SMB 目录枚举；后端仍保留网盘浏览/搜索/离线任务/下载直链等只读 API
 - **远程电源与 Windows 主机在线状态（统一能力）**：`PowerControlService` 统一 TCP 在线探测（短 TTL 缓存 + 并发去重）、WOL 开机与 SSH 关机/重启；仪表盘展示在线/离线状态、唤醒入口与离线横幅，依赖 Windows 主机的功能（定时/手动 AV 索引同步、115 云下载本地状态、本地文件搜索、补封面）离线时快速跳过或给出清晰提示；配置在配置中心「远程电源（Windows 主机）」（`runtime-config.json` 的 `Power` 段，兼容读取旧 WOL 配置）；默认不自动唤醒，保留按需开机省电
 - **配置中心**：门户 `/config` 按区域管理端口/鉴权、驱动器与约定文件夹、文件控制功能开关（默认服务器关闭 / 客户端开启）、远程电源（Windows 主机在线检测/WOL/SSH 关机重启/定时同步自动唤醒开关）、抓取优先级与 FlareSolverr 组件、Bark（可切换允许局域网访问与端口）、Jellyfin、搜索索引、显示器切换配置、本地小模型（重命名兜底）等；client 模式仅展示客户端本机配置
@@ -125,6 +125,7 @@ dotnet run --project Playground/Playground.csproj
 ## 部署
 
 - **单机启动器（MVP，推荐新用户）**：`HomeAvServerLauncher` 首次运行选择「本机运行服务 / 连接外部服务器」；本机服务自动拉起 PostgreSQL、Redis 与 Headless 引擎，门户「备份恢复」可在空库时导入备份 zip。详见 [`docs/LAUNCHER.md`](docs/LAUNCHER.md)。
+- **Next / macOS / m4 发布**：运行 `scripts/deploy-next-macos.sh`。脚本只允许干净的 `origin/main`，先构建门户并发布到临时目录，等待旧桌面壳/启动器/引擎/PG/Redis/Bark 全部退出且端口释放，再原子切换引擎目录；新版本健康检查失败自动恢复上一版，数据目录配置不会被覆盖。
 
 - **新环境使用 / 部署**：[`docs/USAGE.md`](docs/USAGE.md)（使用指南）+ [`docs/LAUNCHER.md`](docs/LAUNCHER.md)（启动器）
 - **macOS + NAS 挂载**：Headless 部署于本机，NAS 共享通过 `~/mnt/{盘符}` 固定挂载点接入，重挂载 / 重启路径永不漂移（LaunchAgent 掉线看门狗）。完整方案见 [`scripts/mount-smb-README.md`](scripts/mount-smb-README.md)，诊断脚本 `scripts/check-mounts.sh`

@@ -397,6 +397,8 @@ public class D115Service
     public sealed class D115FolderPage
     {
         public List<D115FolderItem> Items { get; set; } = new();
+        /// <summary>接口本页实际返回的原始条目数（含因字段异常被跳过的条目），分页 offset 必须按它前进。</summary>
+        public int RawCount { get; set; }
         public int Total { get; set; }
     }
 
@@ -458,6 +460,7 @@ public class D115Service
             Total = (int)Math.Min(int.MaxValue, ReadLong(root["count"]))
         };
         var arr = root["data"] as JArray;
+        page.RawCount = arr?.Count ?? 0;
         if (arr != null)
         {
             foreach (var item in arr)
@@ -500,7 +503,12 @@ public class D115Service
         {
             ct.ThrowIfCancellationRequested();
             var page = await ListFolderPageAsync("0", offset, 1000, cookie, ua, ct);
-            if (page.Items.Count == 0) break;
+            if (page.RawCount == 0)
+            {
+                if (page.Total > offset)
+                    throw new InvalidOperationException($"115 根目录分页不完整：offset={offset}，接口总数={page.Total}");
+                break;
+            }
             var hit = page.Items.FirstOrDefault(i => i.IsDir &&
                 string.Equals(i.Name.Trim(), rootFolderName, StringComparison.OrdinalIgnoreCase));
             if (hit != null)
@@ -509,7 +517,7 @@ public class D115Service
                 rootActualName = hit.Name;
                 break;
             }
-            offset += page.Items.Count;
+            offset += page.RawCount;
             if (page.Total > 0 && offset >= page.Total) break;
         }
         if (string.IsNullOrEmpty(rootId))
@@ -537,7 +545,12 @@ public class D115Service
             {
                 ct.ThrowIfCancellationRequested();
                 var page = await ListFolderPageAsync(cid, off, 1000, cookie, ua, ct);
-                if (page.Items.Count == 0) break;
+                if (page.RawCount == 0)
+                {
+                    if (page.Total > off)
+                        throw new InvalidOperationException($"115 目录 {folderPath} 分页不完整：offset={off}，接口总数={page.Total}，停止更新并保留旧索引");
+                    break;
+                }
 
                 foreach (var item in page.Items)
                 {
@@ -557,12 +570,12 @@ public class D115Service
                     });
                 }
 
-                off += page.Items.Count;
+                off += page.RawCount;
                 if (page.Total > 0)
                 {
                     if (off >= page.Total) break;
                 }
-                else if (page.Items.Count < 1000)
+                else if (page.RawCount < 1000)
                 {
                     break;
                 }
@@ -877,6 +890,9 @@ public class D115Service
         var result = new List<D115ScanFile>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         const int pageSize = 200;
+        long seenRaw = 0;
+        long reportedTotal = 0;
+        var completed = false;
         for (var page = 1; page <= 200; page++)
         {
             ct.ThrowIfCancellationRequested();
@@ -895,7 +911,15 @@ public class D115Service
                 throw new InvalidOperationException($"读取 115 云下载任务失败：{err}");
             }
             var arr = root["tasks"] as JArray ?? new JArray();
-            if (arr.Count == 0) break;
+            reportedTotal = ReadLong(root["count"]);
+            if (arr.Count == 0)
+            {
+                if (reportedTotal > seenRaw)
+                    throw new InvalidOperationException($"115 云下载任务分页不完整：已读取 {seenRaw}/{reportedTotal}");
+                completed = true;
+                break;
+            }
+            seenRaw += arr.Count;
             foreach (var item in arr)
             {
                 var name = item["name"]?.ToString() ?? "";
@@ -916,11 +940,22 @@ public class D115Service
                 });
             }
             progress?.Invoke($"云下载任务第 {page} 页：累计 {result.Count} 个视频");
-            if (arr.Count < pageSize) break;
-            var total = root["count"]?.Value<long?>() ?? 0;
-            if (total > 0 && page * pageSize >= total) break;
+            if (arr.Count < pageSize)
+            {
+                if (reportedTotal > seenRaw)
+                    throw new InvalidOperationException($"115 云下载任务分页提前结束：已读取 {seenRaw}/{reportedTotal}");
+                completed = true;
+                break;
+            }
+            if (reportedTotal > 0 && seenRaw >= reportedTotal)
+            {
+                completed = true;
+                break;
+            }
             await Task.Delay(100, ct);
         }
+        if (!completed && (reportedTotal == 0 || seenRaw < reportedTotal))
+            throw new InvalidOperationException($"115 云下载任务超过分页上限或结果不完整：已读取 {seenRaw}/{reportedTotal}");
         return result;
     }
 

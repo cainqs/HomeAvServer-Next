@@ -4,6 +4,7 @@ import { get, post } from '../api/client'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
+import { AvFileIndexCard } from '../components/AvFileIndexCard'
 import { Input } from '../components/ui/input'
 import { confirmDialog } from '../lib/confirm'
 import { formatLastChecked, hostOfflineText, isHostOffline, usePowerStatus } from '../lib/power'
@@ -407,6 +408,7 @@ export function DashboardPage() {
       )}
 
       {resources && <AppResourceCard data={resources} />}
+      <AvFileIndexCard />
 
       {status && (
         <>

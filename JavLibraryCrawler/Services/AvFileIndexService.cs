@@ -42,7 +42,12 @@ public class AvFileSyncMeta
     public int Added { get; set; }
     public int Updated { get; set; }
     public int Removed { get; set; }
+    /// <summary>缩量保护本次暂缓删除、旧缓存中存在但扫描未命中的条目数。</summary>
+    public int Preserved { get; set; }
     public int Unchanged { get; set; }
+    /// <summary>路径已枚举成功但读取文件大小失败的条目数（典型为超长 SMB 路径）。</summary>
+    public int UnreadableMetadataCount { get; set; }
+    public List<string> UnreadableMetadataSamples { get; set; } = new();
     public long DurationMs { get; set; }
     public string? Error { get; set; }
 }
