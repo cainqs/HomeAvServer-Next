@@ -350,9 +350,10 @@ public class AvFileSyncService : BackgroundService
                             if (!EverythingService.IsVideoExtension(ext)) continue;
                             var name = Path.GetFileName(file);
                             if (string.IsNullOrEmpty(name)) continue;
-                            long size;
-                            try { size = new FileInfo(file).Length; }
-                            catch (Exception ex) { throw new IOException($"读取文件信息失败：{file}", ex); }
+                            // 超长 SMB 路径可能无法读取 Length；文件路径本身已枚举成功，大小未知按 0 记录，
+                            // 不因此让整盘扫描永久失败（也不会删除该条目）。
+                            long size = 0;
+                            try { size = new FileInfo(file).Length; } catch { }
                             var dir = Path.GetDirectoryName(file) ?? root;
                             var folderName = Path.GetFileName(dir) ?? "";
                             var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
