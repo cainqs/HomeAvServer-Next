@@ -15,6 +15,7 @@ public class ScanOutcome
     public int Added { get; set; }
     public int Updated { get; set; }
     public int Removed { get; set; }
+    public int Preserved { get; set; }
     public int Unchanged { get; set; }
     public long DurationMs { get; set; }
 }
@@ -25,6 +26,7 @@ public class ScanOutcome
 ///   - 本地：Everything 扫描 G–P 盘的 keep/fin/removefolder/renamed/download（递归）；
 ///     Windows 未开机 / Everything 不可达时跳过，不修改 Redis 旧数据；
 ///   - 115：扫描根目录 av 文件夹下所有 AV；115 不可用时跳过/失败，不阻塞其它任务，保留 Redis 旧数据；
+///   - 任一部分失败都不提交该来源的半份快照；成功结果少于旧缓存总数时不删除旧条目；
 ///   - 两部分结果写入 <see cref="AvFileIndexService"/>（Redis，无过期时间，按来源区分）。
 /// </summary>
 public class AvFileSyncService : BackgroundService
@@ -256,8 +258,8 @@ public class AvFileSyncService : BackgroundService
                 LastAttemptAt = now,
                 LastSuccessAt = now,
                 Ok = true,
-                Count = scanned.Count,
-                WithCode = scanned.Values.Count(e => e.Code.Length > 0),
+                Count = applied.Total,
+                WithCode = applied.WithCode,
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
@@ -267,8 +269,8 @@ public class AvFileSyncService : BackgroundService
             };
             await _index.UpdateMetaAsync(meta);
             _logger.LogInformation(
-                "Everything 扫描完成（{Reason}）：共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，耗时 {Ms}ms",
-                reason, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, meta.DurationMs);
+                "Everything 扫描完成（{Reason}）：本次命中 {Scanned}，索引共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，缩量保护保留 {Preserved}，耗时 {Ms}ms",
+                reason, applied.Scanned, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, applied.Preserved, meta.DurationMs);
             return new ScanOutcome
             {
                 Source = AvFileSources.Everything,
@@ -278,6 +280,7 @@ public class AvFileSyncService : BackgroundService
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
+                Preserved = applied.Preserved,
                 Unchanged = applied.Unchanged,
                 DurationMs = meta.DurationMs
             };
@@ -309,7 +312,10 @@ public class AvFileSyncService : BackgroundService
     {
         try
         {
-            var roots = CrawlerSetting.LocalScanFolders.Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
+            var roots = CrawlerSetting.LocalScanFolders
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
             if (roots.Count == 0)
             {
                 var msg = "内置搜索未配置扫描目录（驱动器配置为空）";
@@ -317,13 +323,24 @@ public class AvFileSyncService : BackgroundService
                 _logger.LogWarning("内置本地扫描跳过（{Reason}）：{Message}，保留 Redis 旧数据", reason, msg);
                 return new ScanOutcome { Source = AvFileSources.Everything, Skipped = true, Message = msg, DurationMs = sw.ElapsedMilliseconds };
             }
+            var previousEntries = await _index.GetEntriesAsync(AvFileSources.Everything);
+            var previousRootCounts = roots.ToDictionary(
+                root => root,
+                root => previousEntries.Count(e => IsPathUnderRoot(e.Path, root)),
+                StringComparer.OrdinalIgnoreCase);
             var scanned = await Task.Run(() =>
             {
                 var dict = new Dictionary<string, AvFileEntry>(StringComparer.OrdinalIgnoreCase);
+                var failures = new List<string>();
                 foreach (var root in roots)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!Directory.Exists(root)) continue;
+                    if (!Directory.Exists(root))
+                    {
+                        if (previousRootCounts.TryGetValue(root, out var prevRootCount) && prevRootCount > 0)
+                            failures.Add($"扫描目录不存在（旧索引 {prevRootCount} 条）：{root}");
+                        continue;
+                    }
                     try
                     {
                         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
@@ -333,8 +350,9 @@ public class AvFileSyncService : BackgroundService
                             if (!EverythingService.IsVideoExtension(ext)) continue;
                             var name = Path.GetFileName(file);
                             if (string.IsNullOrEmpty(name)) continue;
-                            long size = 0;
-                            try { size = new FileInfo(file).Length; } catch { }
+                            long size;
+                            try { size = new FileInfo(file).Length; }
+                            catch (Exception ex) { throw new IOException($"读取文件信息失败：{file}", ex); }
                             var dir = Path.GetDirectoryName(file) ?? root;
                             var folderName = Path.GetFileName(dir) ?? "";
                             var driveName = Path.GetFileName(Path.GetDirectoryName(dir) ?? "") ?? "";
@@ -351,11 +369,14 @@ public class AvFileSyncService : BackgroundService
                             };
                         }
                     }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                     catch (Exception ex)
                     {
-                        _logger.LogWarning(ex, "内置本地扫描跳过目录 {Root}", root);
+                        failures.Add($"扫描目录失败：{root}：{ex.Message}");
                     }
                 }
+                if (failures.Count > 0)
+                    throw new IOException("内置本地扫描不完整，放弃本次更新并保留 Redis 旧数据：" + string.Join("；", failures.Take(5)));
                 return dict;
             }, ct);
 
@@ -373,8 +394,8 @@ public class AvFileSyncService : BackgroundService
                 LastAttemptAt = now,
                 LastSuccessAt = now,
                 Ok = true,
-                Count = scanned.Count,
-                WithCode = scanned.Values.Count(e => e.Code.Length > 0),
+                Count = applied.Total,
+                WithCode = applied.WithCode,
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
@@ -384,8 +405,8 @@ public class AvFileSyncService : BackgroundService
             };
             await _index.UpdateMetaAsync(meta);
             _logger.LogInformation(
-                "内置本地扫描完成（{Reason}）：共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，耗时 {Ms}ms",
-                reason, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, meta.DurationMs);
+                "内置本地扫描完成（{Reason}）：本次命中 {Scanned}，索引共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，缩量保护保留 {Preserved}，耗时 {Ms}ms",
+                reason, applied.Scanned, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, applied.Preserved, meta.DurationMs);
             return new ScanOutcome
             {
                 Source = AvFileSources.Everything,
@@ -395,6 +416,7 @@ public class AvFileSyncService : BackgroundService
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
+                Preserved = applied.Preserved,
                 Unchanged = applied.Unchanged,
                 DurationMs = meta.DurationMs
             };
@@ -459,8 +481,8 @@ public class AvFileSyncService : BackgroundService
                 LastAttemptAt = now,
                 LastSuccessAt = now,
                 Ok = true,
-                Count = scanned.Count,
-                WithCode = scanned.Values.Count(e => e.Code.Length > 0),
+                Count = applied.Total,
+                WithCode = applied.WithCode,
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
@@ -470,8 +492,8 @@ public class AvFileSyncService : BackgroundService
             };
             await _index.UpdateMetaAsync(meta);
             _logger.LogInformation(
-                "115 扫描完成（{Reason}）：共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，耗时 {Ms}ms",
-                reason, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, meta.DurationMs);
+                "115 扫描完成（{Reason}）：本次命中 {Scanned}，索引共 {Count} 个视频（有番号 {WithCode}），新增 {Added}，更新 {Updated}，删除 {Removed}，未变 {Unchanged}，缩量保护保留 {Preserved}，耗时 {Ms}ms",
+                reason, applied.Scanned, meta.Count, meta.WithCode, meta.Added, meta.Updated, meta.Removed, meta.Unchanged, applied.Preserved, meta.DurationMs);
             return new ScanOutcome
             {
                 Source = AvFileSources.D115,
@@ -481,6 +503,7 @@ public class AvFileSyncService : BackgroundService
                 Added = applied.Added,
                 Updated = applied.Updated,
                 Removed = applied.Removed,
+                Preserved = applied.Preserved,
                 Unchanged = applied.Unchanged,
                 DurationMs = meta.DurationMs
             };
@@ -525,5 +548,16 @@ public class AvFileSyncService : BackgroundService
             });
         }
         catch { /* meta 写失败不影响保留旧数据 */ }
+    }
+
+    private static bool IsPathUnderRoot(string path, string root)
+    {
+        var normalizedRoot = root.Length > 1
+            ? root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            : root;
+        if (normalizedRoot.Length == 0) return false;
+        if (string.Equals(path, normalizedRoot, StringComparison.OrdinalIgnoreCase)) return true;
+        return path.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(normalizedRoot + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 }
