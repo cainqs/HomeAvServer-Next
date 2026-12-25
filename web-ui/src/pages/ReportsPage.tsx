@@ -3,13 +3,14 @@ import {
   BarChart3,
   Calendar,
   Database,
+  Download,
   Film,
   HardDrive,
   RefreshCw,
   Tag,
   Users,
 } from 'lucide-react'
-import { post } from '../api/client'
+import { downloadServerFile, post } from '../api/client'
 import { useOperation } from '../api/useOperation'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
@@ -65,6 +66,7 @@ interface LibraryReport {
 
 interface ReportSourceConfig {
   key: 'local' | '115'
+  exportSource: 'everything' | '115'
   title: string
   desc: string
   endpoint: string
@@ -73,12 +75,14 @@ interface ReportSourceConfig {
 const SOURCES: ReportSourceConfig[] = [
   {
     key: 'local',
+    exportSource: 'everything',
     title: '本地报表',
-    desc: '数据来源：Redis avfiles 索引 everything（Everything 扫描的本地盘，G–P keep/fin/removefolder/renamed/download）',
+    desc: '数据来源：Redis avfiles 索引 everything（本地盘 keep/fin/removefolder/renamed/download）',
     endpoint: '/api/report/library',
   },
   {
     key: '115',
+    exportSource: '115',
     title: '115 网盘报表',
     desc: '数据来源：Redis avfiles 索引 115（115 根目录 AV 文件夹递归扫描）',
     endpoint: '/api/report/115',
@@ -106,6 +110,9 @@ export function ReportsPage() {
 
 function ReportCard({ source }: { source: ReportSourceConfig }) {
   const [opId, setOpId] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportMsg, setExportMsg] = useState('')
+  const [exportError, setExportError] = useState('')
   const op = useOperation(opId)
   const status = op.data?.status
   const report: LibraryReport | null =
@@ -123,6 +130,23 @@ function ReportCard({ source }: { source: ReportSourceConfig }) {
     }
   }
 
+  async function onExport() {
+    setExporting(true)
+    setExportMsg('')
+    setExportError('')
+    try {
+      const name = await downloadServerFile(
+        `/api/avfiles/export?source=${encodeURIComponent(source.exportSource)}`,
+        `homeav-${source.key}-av.csv`,
+      )
+      setExportMsg(`已导出当前全部明细：${name}`)
+    } catch (e) {
+      setExportError((e as Error).message)
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -133,13 +157,28 @@ function ReportCard({ source }: { source: ReportSourceConfig }) {
             </CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)]">{source.desc}</p>
           </div>
-          <Button onClick={onGenerate} disabled={busy}>
-            <RefreshCw size={15} className={busy ? 'animate-spin' : ''} />
-            {busy ? '生成中…' : report ? '重新生成' : '生成报表'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={onExport} disabled={exporting}>
+              <Download size={15} /> {exporting ? '导出中…' : '导出明细 CSV'}
+            </Button>
+            <Button onClick={onGenerate} disabled={busy}>
+              <RefreshCw size={15} className={busy ? 'animate-spin' : ''} />
+              {busy ? '生成中…' : report ? '重新生成' : '生成报表'}
+            </Button>
+          </div>
         </div>
       </CardHeader>
       <CardContent>
+        {exportMsg && (
+          <div className="mb-4 rounded-lg border border-[var(--success)]/30 bg-[var(--success)]/10 px-3 py-2 text-xs text-[var(--text)]">
+            {exportMsg}
+          </div>
+        )}
+        {exportError && (
+          <div className="mb-4 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]">
+            导出失败：{exportError}
+          </div>
+        )}
         {busy && (
           <div className="flex flex-col items-center gap-3 py-12 text-sm text-[var(--text-muted)]">
             <Spinner className="h-6 w-6" />

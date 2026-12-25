@@ -1077,7 +1077,7 @@ public static class ClientFileApi
                     var manifest = new
                     {
                         type = "homeav-config-backup",
-                        version = 1,
+                        version = 2,
                         scope = "client",
                         createdAt = DateTimeOffset.UtcNow.ToString("o"),
                         files = files.Select(x =>
@@ -1124,6 +1124,33 @@ public static class ClientFileApi
                 var allowed = new List<(string archivePath, string destPath, byte[] bytes)>();
                 using (var zip = new ZipArchive(upload.OpenReadStream(), ZipArchiveMode.Read, leaveOpen: false))
                 {
+                    var backupScope = "";
+                    var manifestEntry = zip.GetEntry("manifest.json");
+                    if (manifestEntry == null)
+                        return ErrorResults.BadRequest("配置备份缺少 manifest.json，无法确认 server/client 范围");
+                    using (var manifestStream = manifestEntry.Open())
+                    using (var manifestMs = new MemoryStream())
+                    {
+                        await manifestStream.CopyToAsync(manifestMs);
+                        if (manifestMs.Length > 1024 * 1024)
+                            return ErrorResults.BadRequest("配置备份 manifest 过大");
+                        try
+                        {
+                            using var manifestDoc = JsonDocument.Parse(manifestMs.ToArray());
+                            if (manifestDoc.RootElement.TryGetProperty("scope", out var scopeEl))
+                                backupScope = (scopeEl.GetString() ?? "").Trim().ToLowerInvariant();
+                        }
+                        catch
+                        {
+                            return ErrorResults.BadRequest("配置备份 manifest.json 不是合法 JSON");
+                        }
+                    }
+                    if (backupScope != "client")
+                        return ErrorResults.BadRequest(
+                            string.IsNullOrEmpty(backupScope)
+                                ? "该备份没有客户端（client）范围标识，可能是旧版服务端备份，不能恢复到客户端本机"
+                                : $"这是 {backupScope} 端配置备份，不能恢复到客户端（client）");
+
                     foreach (var entry in zip.Entries)
                     {
                         if (string.IsNullOrWhiteSpace(entry.Name)) continue;
@@ -1185,6 +1212,7 @@ public static class ClientFileApi
                 return Results.Json(new
                 {
                     ok = true,
+                    scope = "client",
                     restored = allowed.Select(x => x.archivePath).ToList(),
                     restartRequired = true,
                     msg = $"已恢复客户端本机配置 {allowed.Count} 个文件；服务地址/启动模式等改动需重启客户端生效"

@@ -58,6 +58,7 @@ export function BackupPage() {
   const [configFile, setConfigFile] = useState<File | null>(null)
   const [configMsg, setConfigMsg] = useState('')
   const [configError, setConfigError] = useState('')
+  const [configScope, setConfigScope] = useState<'server' | 'client'>('server')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -73,6 +74,11 @@ export function BackupPage() {
 
   useEffect(() => {
     load()
+    getLocalServiceInfo().then((local) => {
+      setConfigScope(local ? 'client' : 'server')
+    }).catch(() => {
+      setConfigScope('server')
+    })
   }, [load])
 
   function openBackupDialog() {
@@ -171,14 +177,15 @@ export function BackupPage() {
       setConfigError('请先选择配置备份 zip 文件')
       return
     }
-    if (!await confirmDialog('确认用所选配置备份覆盖当前服务端配置？恢复后会立即重新加载配置，部分启动项需要重启服务。')) return
+    const target = configScope === 'client' ? '当前客户端本机配置（client）' : '当前服务端配置（server）'
+    if (!await confirmDialog(`确认用所选配置备份覆盖${target}？恢复后会立即重新加载配置，部分启动项需要重启${configScope === 'client' ? '客户端' : '服务'}。`)) return
     setConfigRestoring(true)
     setConfigError('')
     setConfigMsg('')
     try {
       const fd = new FormData()
       fd.append('file', configFile)
-      const res = await upload<{ ok: boolean; restored?: string[]; msg?: string; error?: string }>('/api/config-backup/restore', fd)
+      const res = await upload<{ ok: boolean; scope?: string; restored?: string[]; msg?: string; error?: string }>('/api/config-backup/restore', fd)
       if (!res.ok) throw new Error(res.error || res.msg || '恢复失败')
       setConfigMsg(res.msg || `已恢复 ${res.restored?.length ?? 0} 个配置文件`)
       setConfigFile(null)
@@ -318,9 +325,18 @@ export function BackupPage() {
       <Card className="mt-6">
         <CardHeader><CardTitle>配置备份与恢复</CardTitle></CardHeader>
         <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded-full border border-[var(--border)] bg-[var(--bg-hover)] px-2.5 py-1 font-medium">
+              当前范围：{configScope === 'client' ? '客户端本机（client）' : '服务端（server）'}
+            </span>
+          </div>
           <p className="text-xs text-[var(--text-muted)]">
-            导出当前端配置目录中的全部 JSON 配置（服务端或 Windows/Mac 客户端本机配置：runtime-config.json（含 Bark、Jellyfin、抓取、小模型、输入同步、文件控制等）、appsettings.json、drives-config.json、conventional-folders.json、monitor-config.json 显示器配置、client-files.json、fetcher-config.json、api-config.json、launcher/desktop 等）。
-            备份包包含密码、密钥和 token，请妥善保管；不包含数据库数据（数据库请使用上方全库备份）。
+            {configScope === 'client'
+              ? '导出客户端本机（client）配置目录中的全部顶层 JSON 配置（如 drives-config.json、conventional-folders.json、client-files.json、fetcher-config.json、api-config.json）及客户端 launcher.json/desktop.json；新增的顶层 JSON 会自动包含，不包含服务端配置。'
+              : '导出服务端（server）配置目录中的全部顶层 JSON 配置（如 runtime-config.json（含 Bark、Jellyfin、抓取、小模型、输入同步、文件控制等）、appsettings.json、drives-config.json、conventional-folders.json、monitor-config.json、fetcher-config.json、api-config.json）及 launcher.json/desktop.json；新增的顶层 JSON 会自动包含，不包含客户端本机配置。'}
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">
+            备份包包含密码、密钥和 token，请妥善保管；不包含数据库数据（数据库请使用上方全库备份）。备份包带 server/client 范围标识，不能跨端恢复。
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="outline" onClick={downloadConfigBackup} disabled={configDownloading}>
@@ -343,7 +359,7 @@ export function BackupPage() {
               </Button>
             </div>
             <p className="text-xs text-[var(--text-muted)]">
-              恢复会覆盖当前端配置并立即重新加载；端口/监听地址/服务地址等启动项需要重启对应服务或客户端后生效。执行前会再次确认。
+              恢复只接受带相同 server/client 范围标识的备份，会覆盖当前端对应配置文件并立即重新加载；端口/监听地址/服务地址等启动项需要重启对应服务或客户端后生效。执行前会再次确认。
             </p>
           </div>
         </CardContent>
