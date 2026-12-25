@@ -201,7 +201,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
   - `内置文件系统搜索（跨平台，推荐）`：服务端直接扫描「驱动器与文件夹」配置的全部约定文件夹，不依赖 Everything；
   - `Everything HTTP（Windows 可选）`：连接 Windows 上运行的 Everything HTTP Server。
 - 忽略前缀：扫描/搜索时忽略的目录前缀。
-- **缓存保旧规则**：本地与 115 索引都存 Redis 且无 TTL。115 的 `av` 目录和云下载任务列表必须全部获取成功；Everything 任一查询失败/截断，或内置本地扫描中已有缓存的根目录缺失或枚举失败，整次来源更新就会放弃，只把失败原因写入 `avfiles:meta`，不会修改 `avfiles:entries:*` / `avfiles:byCode`。即使扫描成功，只要本次数量少于旧缓存总数，也只新增/更新命中项而不删除旧项；本次数量不少于旧总数时才删除真正消失的条目。提交使用临时 key + 原子切换，写入中途失败同样保留旧索引。
+- **缓存保旧规则**：本地与 115 索引都存 Redis 且无 TTL。115 的 `av` 目录和云下载任务列表必须全部获取成功；Everything 任一查询失败/截断，或内置本地扫描中已有缓存的根目录缺失或枚举失败，整次来源更新就会放弃，只把失败原因写入 `avfiles:meta`，不会修改 `avfiles:entries:*` / `avfiles:byCode`。即使扫描成功，只要本次数量少于旧缓存总数，也只新增/更新命中项而不删除旧项；本次数量不少于旧总数时才删除真正消失的条目。提交使用临时 key + 原子切换，写入中途失败同样保留旧索引。用户确认删除了一批文件后，可手动调用 `POST /api/avfiles/sync?source=everything&wait=true&allowShrink=true`（115 同理换 `source=115`）显式关闭缩量保护并按本次完整结果清理；自动扫描不会带此参数。
 - Windows 主机离线（已启用远程电源在线检测）时，本地（Everything / 内置 SMB）索引同步会在开始前快速跳过并保留 Redis 旧数据（失败原因写入 `avfiles:meta`），不会清空旧索引；115 扫描不受影响。
 
 ### 桌面应用（仅桌面壳中显示）

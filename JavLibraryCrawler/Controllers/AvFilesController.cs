@@ -106,9 +106,11 @@ public class AvFilesController : ControllerBase
 
     /// <summary>
     /// 手动触发扫描。source=all|everything|115；wait=false（默认）后台执行立即返回，wait=true 等待完成并返回结果。
+    /// allowShrink=true 表示用户已确认本次完整扫描结果可以删除旧缓存中未出现的条目；默认仍启用缩量保护。
     /// </summary>
     [HttpPost("sync")]
-    public async Task<ActionResult> TriggerSync([FromQuery] string? source = null, [FromQuery] bool wait = false)
+    public async Task<ActionResult> TriggerSync(
+        [FromQuery] string? source = null, [FromQuery] bool wait = false, [FromQuery] bool allowShrink = false)
     {
         var src = (source ?? "all").Trim().ToLowerInvariant();
         if (src != "all" && src != AvFileSources.Everything && src != AvFileSources.D115)
@@ -122,7 +124,8 @@ public class AvFilesController : ControllerBase
             {
                 try
                 {
-                    await Task.WhenAll(sources.Select(s => _sync.ScanSourceAsync(s, "手动触发", CancellationToken.None)));
+                    await Task.WhenAll(sources.Select(s =>
+                        _sync.ScanSourceAsync(s, "手动触发", CancellationToken.None, allowShrink)));
                 }
                 catch (Exception ex)
                 {
@@ -135,7 +138,7 @@ public class AvFilesController : ControllerBase
         var outcomes = new List<ScanOutcome>();
         foreach (var s in sources)
         {
-            outcomes.Add(await _sync.ScanSourceAsync(s, "手动触发（等待）"));
+            outcomes.Add(await _sync.ScanSourceAsync(s, "手动触发（等待）", allowShrink: allowShrink));
         }
         return Ok(new { started = true, outcomes });
     }
