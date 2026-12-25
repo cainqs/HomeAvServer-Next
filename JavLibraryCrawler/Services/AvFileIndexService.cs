@@ -50,6 +50,11 @@ public class AvFileSyncMeta
 public class ScanApplyResult
 {
     public int Scanned { get; set; }
+    /// <summary>本次实际保留在来源 Hash 中的总条目数（含缩量保护保留的旧条目）。</summary>
+    public int Total { get; set; }
+    public int WithCode { get; set; }
+    /// <summary>因本次扫描数量少于旧缓存总数而暂缓删除的旧条目数。</summary>
+    public int Preserved { get; set; }
     public int Added { get; set; }
     public int Updated { get; set; }
     public int Removed { get; set; }
@@ -80,6 +85,7 @@ public class AvFileSourceStatus
 ///
 /// 写入规则（<see cref="ApplyScanResultAsync"/>）：
 ///   - 只有扫描完整成功后才调用，失败则完全不碰 Redis（保留旧数据）；
+///   - 本次结果数量少于旧缓存总数时只新增/更新命中项，不删除本次未出现的旧项（防静默截断）；
 ///   - 与已有条目完全相同 → 跳过（重复不执行操作）；
 ///   - 新增/内容变化 → HSET，扫描结果里消失的 → HDEL（删除的从 Redis 去掉）；
 ///   - 来源 Hash 变化后整体重建 byCode（写临时 key 后 RENAME，重建失败旧索引不受影响）。
@@ -98,6 +104,7 @@ public class AvFileIndexService
 
     private readonly ILogger<AvFileIndexService> _logger;
     private readonly object _connLock = new();
+    private readonly SemaphoreSlim _applyLock = new(1, 1);
     private ConnectionMultiplexer? _conn;
     private string _connHost = "";
 
@@ -232,6 +239,21 @@ public class AvFileIndexService
     public async Task<ScanApplyResult> ApplyScanResultAsync(
         string source, IReadOnlyDictionary<string, AvFileEntry> scanned, CancellationToken ct = default)
     {
+        // local 与 115 会并发扫描；提交阶段串行化，避免两边各自基于旧数据重建全局 byCode 后互相覆盖。
+        await _applyLock.WaitAsync(ct);
+        try
+        {
+            return await ApplyScanResultCoreAsync(source, scanned, ct);
+        }
+        finally
+        {
+            _applyLock.Release();
+        }
+    }
+
+    private async Task<ScanApplyResult> ApplyScanResultCoreAsync(
+        string source, IReadOnlyDictionary<string, AvFileEntry> scanned, CancellationToken ct)
+    {
         var db = GetDb() ?? throw new InvalidOperationException("Redis 未配置或不可达");
         source = source.ToLowerInvariant();
         var key = EntriesKey(source);
@@ -281,7 +303,11 @@ public class AvFileIndexService
             changedEntries[kv.Key] = entry;
             changedSerialized[kv.Key] = JsonSerializer.Serialize(entry, JsonOpts);
         }
-        var toDelete = existingRawById.Keys.Where(id => !scanned.ContainsKey(id)).ToList();
+        var missingIds = existingRawById.Keys.Where(id => !scanned.ContainsKey(id)).ToList();
+        // 数量保护：新结果少于旧缓存总数时，无法区分「确实删除了文件」与「接口/文件系统静默返回了
+        // 不完整子集」，因此只新增/更新本次确实拿到的条目，不删除本次未出现的旧条目。
+        var preserveMissing = scanned.Count < existingRawById.Count;
+        var toDelete = preserveMissing ? new List<string>() : missingIds;
 
         var result = new ScanApplyResult
         {
@@ -289,7 +315,12 @@ public class AvFileIndexService
             Added = added,
             Updated = updated,
             Removed = toDelete.Count,
-            Unchanged = unchanged
+            Unchanged = unchanged,
+            Preserved = preserveMissing ? missingIds.Count : 0,
+            Total = preserveMissing ? existingRawById.Count : scanned.Count,
+            WithCode = preserveMissing
+                ? existingEntries.Values.Count(e => !string.IsNullOrEmpty(e.Code))
+                : scanned.Values.Count(e => !string.IsNullOrEmpty(e.Code))
         };
 
         // 完全无变化：不执行任何写操作（重复扫描 no-op）
@@ -304,7 +335,7 @@ public class AvFileIndexService
         var finalEntries = new Dictionary<string, AvFileEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in existingRawById)
         {
-            if (!scanned.ContainsKey(kv.Key)) continue; // 已删除
+            if (!scanned.ContainsKey(kv.Key) && !preserveMissing) continue; // 完整结果确认已删除
             if (changedSerialized.ContainsKey(kv.Key)) continue;
             finalRaw[kv.Key] = kv.Value;
             if (existingEntries.TryGetValue(kv.Key, out var oldE)) finalEntries[kv.Key] = oldE;
@@ -314,6 +345,8 @@ public class AvFileIndexService
             finalRaw[kv.Key] = kv.Value;
             finalEntries[kv.Key] = changedEntries[kv.Key];
         }
+        result.Total = finalRaw.Count;
+        result.WithCode = finalEntries.Values.Count(e => !string.IsNullOrEmpty(e.Code));
 
         // 组装 byCode：本来源用 finalEntries；其它来源读现网 entries
         var byCode = new Dictionary<string, List<AvFileEntry>>(StringComparer.Ordinal);
