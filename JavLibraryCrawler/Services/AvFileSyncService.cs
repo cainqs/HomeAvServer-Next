@@ -107,17 +107,18 @@ public class AvFileSyncService : BackgroundService
     }
 
     /// <summary>按来源执行一次扫描（供 API 手动触发）。</summary>
-    public async Task<ScanOutcome> ScanSourceAsync(string source, string reason, CancellationToken ct = default)
+    public async Task<ScanOutcome> ScanSourceAsync(
+        string source, string reason, CancellationToken ct = default, bool allowShrink = false)
     {
         return source.ToLowerInvariant() switch
         {
-            AvFileSources.Everything => await RunEverythingScanAsync(reason, ct),
-            AvFileSources.D115 => await Run115ScanAsync(reason, ct),
+            AvFileSources.Everything => await RunEverythingScanAsync(reason, ct, allowShrink),
+            AvFileSources.D115 => await Run115ScanAsync(reason, ct, allowShrink),
             _ => new ScanOutcome { Source = source, Success = false, Message = $"未知来源 {source}" }
         };
     }
 
-    private async Task<ScanOutcome> RunEverythingScanAsync(string reason, CancellationToken ct)
+    private async Task<ScanOutcome> RunEverythingScanAsync(string reason, CancellationToken ct, bool allowShrink = false)
     {
         if (!await _everythingLock.WaitAsync(0, ct))
         {
@@ -176,7 +177,7 @@ public class AvFileSyncService : BackgroundService
 
             if (EverythingService.UseBuiltin)
             {
-                return await RunBuiltinLocalScanAsync(reason, prev, sw, ct);
+                return await RunBuiltinLocalScanAsync(reason, prev, sw, ct, allowShrink);
             }
             var baseUrl = CrawlerSetting.EverythingBaseUrl;
             if (string.IsNullOrWhiteSpace(baseUrl))
@@ -242,7 +243,7 @@ public class AvFileSyncService : BackgroundService
                     }
                 }
                 scannedDriveCounts[drive] = driveFileCount;
-                if (driveFileCount == 0 && previousDriveCounts != null &&
+                if (!allowShrink && driveFileCount == 0 && previousDriveCounts != null &&
                     previousDriveCounts.TryGetValue(drive, out var prevCount) && prevCount > 0)
                 {
                     throw new InvalidOperationException(
@@ -250,7 +251,7 @@ public class AvFileSyncService : BackgroundService
                 }
             }
 
-            var applied = await _index.ApplyScanResultAsync(AvFileSources.Everything, scanned, ct);
+            var applied = await _index.ApplyScanResultAsync(AvFileSources.Everything, scanned, ct, allowShrink);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var meta = new AvFileSyncMeta
             {
@@ -308,7 +309,8 @@ public class AvFileSyncService : BackgroundService
     }
 
     /// <summary>内置文件系统索引扫描（跨平台，不依赖 Everything）：扫描驱动器配置的全部约定俗成文件夹。</summary>
-    private async Task<ScanOutcome> RunBuiltinLocalScanAsync(string reason, AvFileSyncMeta prev, Stopwatch sw, CancellationToken ct)
+    private async Task<ScanOutcome> RunBuiltinLocalScanAsync(
+        string reason, AvFileSyncMeta prev, Stopwatch sw, CancellationToken ct, bool allowShrink = false)
     {
         try
         {
@@ -381,13 +383,13 @@ public class AvFileSyncService : BackgroundService
                 return dict;
             }, ct);
 
-            if (scanned.Count == 0 && prev != null && prev.Count > 0)
+            if (!allowShrink && scanned.Count == 0 && prev != null && prev.Count > 0)
             {
                 throw new InvalidOperationException(
                     $"内置本地扫描结果为 0 条（之前有 {prev.Count} 条），疑似驱动器未挂载/目录不可读，已放弃本次更新并保留 Redis 旧数据");
             }
 
-            var applied = await _index.ApplyScanResultAsync(AvFileSources.Everything, scanned, ct);
+            var applied = await _index.ApplyScanResultAsync(AvFileSources.Everything, scanned, ct, allowShrink);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var meta = new AvFileSyncMeta
             {
@@ -431,7 +433,7 @@ public class AvFileSyncService : BackgroundService
         }
     }
 
-    private async Task<ScanOutcome> Run115ScanAsync(string reason, CancellationToken ct)
+    private async Task<ScanOutcome> Run115ScanAsync(string reason, CancellationToken ct, bool allowShrink = false)
     {
         var scanner = _scanners.FirstOrDefault(s =>
             string.Equals(s.SourceName, AvFileSources.D115, StringComparison.OrdinalIgnoreCase));
@@ -468,13 +470,13 @@ public class AvFileSyncService : BackgroundService
             }
 
             // 空结果保护：之前有数据但这次扫到 0 条（文件夹被改名/接口异常等），不当作全部删除
-            if (scanned.Count == 0 && prev != null && prev.Count > 0)
+            if (!allowShrink && scanned.Count == 0 && prev != null && prev.Count > 0)
             {
                 throw new InvalidOperationException(
                     $"115 扫描结果为 0 条（之前有 {prev.Count} 条），疑似接口异常或 AV 文件夹被移动，已放弃本次更新并保留 Redis 旧数据");
             }
 
-            var applied = await _index.ApplyScanResultAsync(AvFileSources.D115, scanned, ct);
+            var applied = await _index.ApplyScanResultAsync(AvFileSources.D115, scanned, ct, allowShrink);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var meta = new AvFileSyncMeta
             {

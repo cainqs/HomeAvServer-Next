@@ -237,13 +237,13 @@ public class AvFileIndexService
     /// 任一步失败只清理临时 key，线上旧数据保持不动（更新失败保留 Redis 数据）。
     /// </summary>
     public async Task<ScanApplyResult> ApplyScanResultAsync(
-        string source, IReadOnlyDictionary<string, AvFileEntry> scanned, CancellationToken ct = default)
+        string source, IReadOnlyDictionary<string, AvFileEntry> scanned, CancellationToken ct = default, bool allowShrink = false)
     {
         // local 与 115 会并发扫描；提交阶段串行化，避免两边各自基于旧数据重建全局 byCode 后互相覆盖。
         await _applyLock.WaitAsync(ct);
         try
         {
-            return await ApplyScanResultCoreAsync(source, scanned, ct);
+            return await ApplyScanResultCoreAsync(source, scanned, ct, allowShrink);
         }
         finally
         {
@@ -252,7 +252,7 @@ public class AvFileIndexService
     }
 
     private async Task<ScanApplyResult> ApplyScanResultCoreAsync(
-        string source, IReadOnlyDictionary<string, AvFileEntry> scanned, CancellationToken ct)
+        string source, IReadOnlyDictionary<string, AvFileEntry> scanned, CancellationToken ct, bool allowShrink)
     {
         var db = GetDb() ?? throw new InvalidOperationException("Redis 未配置或不可达");
         source = source.ToLowerInvariant();
@@ -306,7 +306,7 @@ public class AvFileIndexService
         var missingIds = existingRawById.Keys.Where(id => !scanned.ContainsKey(id)).ToList();
         // 数量保护：新结果少于旧缓存总数时，无法区分「确实删除了文件」与「接口/文件系统静默返回了
         // 不完整子集」，因此只新增/更新本次确实拿到的条目，不删除本次未出现的旧条目。
-        var preserveMissing = scanned.Count < existingRawById.Count;
+        var preserveMissing = !allowShrink && scanned.Count < existingRawById.Count;
         var toDelete = preserveMissing ? new List<string>() : missingIds;
 
         var result = new ScanApplyResult
