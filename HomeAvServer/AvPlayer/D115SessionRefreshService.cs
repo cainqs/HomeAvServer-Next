@@ -21,7 +21,6 @@ public static class D115SessionRefreshService
 {
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private static bool _disabled;        // 硬失败（Chrome 缺失）后永久停
-    private static bool _authFailReported; // 每个失效周期只告警一次
 
     public static async Task Run(CancellationToken ct)
     {
@@ -100,13 +99,10 @@ public static class D115SessionRefreshService
         {
             if (kind == "auth")
             {
-                _authFailReported = true;
                 return "115 登录态已失效：本轮未写入；不做自动重登，请手动重新登录后重试";
             }
             return "保活校验未通过（网络/服务瞬时异常），本轮未写入";
         }
-        _authFailReported = false;
-
         // 4. 写共享 Redis（TTL > 间隔，默认 2h；写时一并更新 d115:updated）
         var ttl = D115RedisSessionStore.DefaultTtlSeconds;
         var written = await D115RedisSessionStore.WriteAsync(cookie, ua, ttl);

@@ -100,7 +100,7 @@ dotnet build Managers/Managers.csproj
 # 运行 WinForms 桌面版
 dotnet run --project HomeAvServer/HomeAvServer.csproj
 
-# 构建 Web UI 并发布到 wwwroot/portal（在 dotnet publish 前执行）
+# 构建 Web UI 到 wwwroot/portal（生成目录，不提交 Git；在 dotnet publish 前执行）
 bash web-ui/build.sh
 
 # 手动验证用 Playground 控制台

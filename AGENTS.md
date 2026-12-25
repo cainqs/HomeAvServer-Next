@@ -18,7 +18,7 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 | `HomeAvServerHeadless/` | 跨平台无头服务（`net10.0`，控制台/自包含）。3000 门户 + 3100 AvPlayer + 3200 Management + 3400 Jellyfin + 爬虫 + AV 文件索引 + DB 备份入口；`--client-files` 模式运行客户端本机文件服务（`ClientFiles/`：独立 `client-config`、本机文件 API、本机索引/Everything、服务器元数据客户端） |
 | `Managers/` | 业务逻辑类库（static/async，无 DI、禁用 nullable）；`Helper/PowerControlService.cs` 是远程电源/Windows 主机在线状态的唯一实现 |
 | `JavLibraryCrawler/` | 爬虫库（JavLibrary/JavBus、DB、Redis、Bark、Everything、代理、AV 索引、备份） |
-| `web-ui/` | React/Vite/TS/Tailwind 前端，`bash web-ui/build.sh` 发布到 `HomeAvServer/wwwroot/portal`；`lib/localService.ts` + `api/client.ts` 在桌面 client 模式下把文件类 `/api/*` 路由到本机文件服务（`X-Local-Token`），其余仍走服务器 |
+| `web-ui/` | React/Vite/TS/Tailwind 前端，`bash web-ui/build.sh` 生成到 `HomeAvServer/wwwroot/portal`（构建产物已 gitignore、不入库）；`lib/localService.ts` + `api/client.ts` 在桌面 client 模式下把文件类 `/api/*` 路由到本机文件服务（`X-Local-Token`），其余仍走服务器 |
 | `HomeAvDesktop/` | **桌面 WebView 壳（Next）**：macOS `WKWebView`（Swift）+ Windows `WebView2`（WinForms/.NET 10），加载统一门户；共享 `native-bridge.js`（`window.homeAvNative`），托盘/关闭行为/启停本机服务/配置中心桌面区；client 模式启停本机文件服务并经 `getLocalService` 下发 `{url, token, mode}`；详见 `HomeAvDesktop/README.md` |
 | `extensions/115-session-uploader/` | Chrome MV3 扩展源码：读取 115 登录 Cookie 定时上传 `/api/d115/session`；随发布输出携带，门户「115 网盘」提供安装引导 |
 | `scripts/` | Mac 挂载脚本（`setup-mount-smb.sh` / `mount-smb.sh` / `check-mounts.sh`）、`restart-headless.sh`、`lg-input.sh`、`cover-sync.py`、`scripts/avsub/`（字幕翻译）、`scripts/windows/`（PotPlayer 启动器） |
