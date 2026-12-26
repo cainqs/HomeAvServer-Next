@@ -41,7 +41,16 @@ public static class SubtitleRunner
     private static readonly string StyleRef = Path.Combine(ScriptsDir, "style-ref-example.json");
     private static readonly string TermsRef = Path.Combine(ScriptsDir, "terms.json");
     private const string WhisperModel = "whisperkit:openai_whisper-large-v3-v20240930";
-    private static readonly string WhisperJav = Environment.GetEnvironmentVariable("HOMEAV_WHISPERJAV") ?? Path.Combine(HomeDir, "venvs", "whisperjav", "bin", "whisperjav");
+    private static string ResolveWhisperJav()
+    {
+        var env = Environment.GetEnvironmentVariable("HOMEAV_WHISPERJAV");
+        if (!string.IsNullOrWhiteSpace(env)) return env;
+        // WhisperJAV venv 收拢在项目 runtime/whisperjav（部署只替换 publish/.../engine，不会影响它）
+        var project = Path.Combine(HomeDir, "Code", "HomeAvServer-Next", "runtime", "whisperjav", "bin", "whisperjav");
+        if (File.Exists(project)) return project;
+        return Path.Combine(HomeDir, "venvs", "whisperjav", "bin", "whisperjav");
+    }
+    private static readonly string WhisperJav = ResolveWhisperJav();
     private const string WhisperJavPipeline = "parakeet-crispasr"; // GGUF CrispASR，Apple GPU (Metal)
     private const int Steps = 5;
     private const double TranscribeChunkSec = 600; // 每 10 分钟一块（防 Whisper 长片覆盖退化）

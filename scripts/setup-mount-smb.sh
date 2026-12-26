@@ -20,6 +20,8 @@ set -euo pipefail
 
 NAS="${SMB_SERVER:?请先设置 SMB_SERVER（SMB 服务器地址）}"
 SMB_USER="${SMB_USER:-user}" # 覆盖：SMB_USER=<username>（需对应钥匙串条目）
+SMB_DOMAIN="${SMB_DOMAIN:-}" # 域账号时设置，如 outlook.com
+SMB_UPN="${SMB_UPN:-}"       # 完整 UPN（钥匙串查密码回退）
 if [ -n "${SUDO_USER:-}" ]; then
   USER_NAME="$SUDO_USER"
   HOME="$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
@@ -29,10 +31,11 @@ fi
 USER_UID="$(id -u "$USER_NAME")"
 MNT_DIR="${HOME}/mnt"
 SRC="$(cd "$(dirname "$0")" && pwd)/mount-smb.sh"
-DST="${HOME}/Scripts/mount-smb.sh"
+# 挂载脚本常驻当前项目 scripts/ 目录（不再复制到 ~/Scripts）
+DST="$SRC"
 LA_DIR="${HOME}/Library/LaunchAgents"
 PLIST="${LA_DIR}/com.homeavserver.mount-smb.plist"
-CONFIG="${HOME}/Server/drives-config.json"
+CONFIG="${HOMEAV_DRIVES_CONFIG:-${HOME}/Library/Application Support/HomeAvServer/config/drives-config.json}"
 LETTERS=(G H I J K L M N O P)
 
 echo "挂载根目录: ${MNT_DIR}"
@@ -63,12 +66,7 @@ done
 echo "✓ 已创建 10 个用户属主真实目录"
 
 # ---- 3) 安装挂载脚本 + LaunchAgent（gui 域，用户身份）----
-echo "== ③ 安装脚本 + LaunchAgent =="
-sudo mkdir -p "${HOME}/Scripts"
-sudo cp "$SRC" "$DST"
-# 把实际 SMB_USER 烤进部署脚本（launchd 环境无 SMB_USER）
-sudo sed -i.bak "s|\${SMB_USER:-user}|\${SMB_USER:-${SMB_USER}}|" "$DST"
-sudo rm -f "${DST}.bak"
+echo "== ③ 安装 LaunchAgent =="
 sudo chmod 700 "$DST"
 sudo chown "$USER_NAME" "$DST"
 mkdir -p "$LA_DIR"
@@ -81,8 +79,16 @@ sudo tee "$PLIST" >/dev/null <<EOF
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>${HOME}/Scripts/mount-smb.sh</string>
+    <string>${DST}</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SMB_SERVER</key><string>${NAS}</string>
+    <key>SMB_USER</key><string>${SMB_USER}</string>
+    <key>SMB_DOMAIN</key><string>${SMB_DOMAIN:-}</string>
+    <key>SMB_UPN</key><string>${SMB_UPN:-}</string>
+    <key>HOMEAV_DRIVES_CONFIG</key><string>${CONFIG}</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <!-- KeepAlive=true：脚本退出后 30s 自动再跑 → 常驻掉线看门狗（每 30s 体检一次） -->
   <key>KeepAlive</key><true/>

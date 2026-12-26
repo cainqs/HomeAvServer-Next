@@ -34,9 +34,9 @@
 # 从仓库拷 scripts/mount-smb.sh + setup-mount-smb.sh，然后：
 sudo -E bash scripts/setup-mount-smb.sh
 ```
-- 脚本做：换真实挂载点（去掉旧符号链接）→ 装 `~/Scripts/mount-smb.sh` + LaunchAgent → 加载并轮询等待挂载（≤90s）。
+- 脚本做：换真实挂载点（去掉旧符号链接）→ 装 LaunchAgent（ProgramArguments 直接指向项目 `scripts/mount-smb.sh`） → 加载并轮询等待挂载（≤90s）。
 - 首次运行**会弹钥匙串授权框，点「允许」**。
-- 盘符清单：`setup-mount-smb.sh` 里 `LETTERS=(G H I J K L M N O P)`，新机按需改；运行期取自 `~/Server/drives-config.json`。
+- 盘符清单：`setup-mount-smb.sh` 里 `LETTERS=(G H I J K L M N O P)`，新机按需改；运行期取自 `~/Library/Application Support/HomeAvServer/config/drives-config.json`。
 
 ### 0.3 验证
 
@@ -50,7 +50,7 @@ cat /tmp/mount-smb.log # 健康时基本无新日志；出现「鉴权被拒→�
 ### 0.4 日常运维速查
 
 ```bash
-bash ~/Scripts/mount-smb.sh            # 手动跑一轮（幂等）
+bash 项目 scripts/mount-smb.sh            # 手动跑一轮（幂等）
 launchctl kickstart -k gui/$(id -u)/com.homeavserver.mount-smb   # 立刻重跑看门狗
 launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.homeavserver.mount-smb.plist  # 卸载方案
 ```
@@ -97,7 +97,7 @@ sudo -E bash scripts/setup-mount-smb.sh
 
 ```bash
 # 手动触发挂载（幂等，已挂的跳过）——排查时用
-bash $HOME/Scripts/mount-smb.sh
+bash scripts/mount-smb.sh
 
 # 查看挂载
 mount | grep smbfs
@@ -168,7 +168,7 @@ server 换盘后：驱动器页点「保存」一次即可刷新 `mountPathExist
 - `scripts/setup-mount-smb.sh` — 一次性安装（sudo），本仓库维护
 - `scripts/mount-smb.sh` — 幂等挂载脚本，LaunchAgent 调用 / 手动排查
 - `scripts/check-mounts.sh` — 只读诊断（符号链接失效时用）
-- `~/Server/drives-config.json` — 部署机盘配置（gitignore，不进库）
+- `~/Library/Application Support/HomeAvServer/config/drives-config.json` — 部署机盘配置（gitignore，不进库）
 
 ## 9. SMB 客户端调优（P0 · 2026-11-25）
 
@@ -205,6 +205,6 @@ mc_on=yes
 
 ```bash
 for L in G H I J K L M N O P; do umount -f ~/mnt/$L 2>/dev/null; done
-bash $HOME/Scripts/mount-smb.sh   # 用新配置/新选项全部重挂
+bash scripts/mount-smb.sh   # 用新配置/新选项全部重挂
 mount | grep smbfs                            # 应看到每盘带 nobrowse
 ```

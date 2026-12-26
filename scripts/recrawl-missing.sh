@@ -3,7 +3,7 @@
 #
 # 实现：直接运行 scripts/recrawl_missing.py —— 从 PostgreSQL 读取信息不全的 AV，
 # 用 FlareSolverr 逐个重新抓已存 url 的详情页，把能解析到的缺失字段写回 DB；
-# 没爬到页面就跳过。配置见脚本头部（默认读 ~/Server/appsettings.json 的 Crawler: 段，
+# 没爬到页面就跳过。配置见脚本头部（默认读 ~/Library/Application Support/HomeAvServer/config/appsettings.json 的 Crawler: 段，
 # 可被环境变量/命令行参数覆盖）。
 #
 # 用法：

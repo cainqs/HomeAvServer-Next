@@ -379,6 +379,7 @@ __pycache__/
 
 # HomeAvServer-Next: bundled external binaries & runtime browser profile
 runtime/bark-server/
+runtime/whisperjav/
 browser-profile/
 
 # HomeAvDesktop Swift build cache

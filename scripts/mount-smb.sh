@@ -4,7 +4,7 @@
 #   1) 未挂载的共享 → 挂到固定路径 ~/mnt/{盘符}
 #   2) 已挂载但已死的（NAS 掉线/重启后留下的死挂载）→ 强制卸载后重挂
 # 凭据自动取自登录用户钥匙串（Finder 同一套），无任何密码文件。
-# 用系统 `mount -t smbfs` 把 //<user>@<SMB_SERVER>/{盘符} 挂到 ~/mnt/{盘符}，
+# 用系统 `mount -t smbfs` 把 //<user>@<SMB_SERVER>/{盘符} 挂到 ~/mnt/{盘符}（Next 配置目录默认 <dataDir>/config），
 # 路径永不随重挂载漂移。`-o nobrowse` 让这些目录不进 Finder 桌面/侧栏。
 #
 # LaunchAgent plist 用 KeepAlive=true + ThrottleInterval=30：
@@ -22,8 +22,8 @@ SMB_USER="${SMB_USER:-user}" # 覆盖：SMB_USER=xxx（裸账号；密码取自�
 # 可选：如果 SMB 账号是域账号，需设置 SMB_DOMAIN / SMB_UPN 以通过 SMB 鉴权。
 SMB_DOMAIN="${SMB_DOMAIN:-}"
 SMB_UPN="${SMB_UPN:-}" # 完整 UPN，仅作钥匙串查密码回退
-MNT_DIR="$HOME/mnt"
-CONFIG="$HOME/Server/drives-config.json"
+MNT_DIR="${HOMEAV_MNT_DIR:-$HOME/mnt}"
+CONFIG="${HOMEAV_DRIVES_CONFIG:-$HOME/Library/Application Support/HomeAvServer/config/drives-config.json}"
 LOG="/tmp/mount-smb.log"
 # 旧版 root LaunchDaemon 留下的 root 属主日志会挡住用户写日志；不可写就降级到 /dev/null
 [ -w "$LOG" ] || LOG="/dev/null"
