@@ -23,6 +23,7 @@
   - `stopServiceOnExit`：退出 App 时停止由 App 拉起的服务（通过 stdin 写 `quit`，启动器优雅停止 引擎→Redis→PostgreSQL→Bark / 本机文件服务，超时才强杀）。
 - **单实例（Windows）**：`HomeAvDesktop.exe` 通过命名互斥量（`Local\HomeAvDesktop.SingleInstance`）保证同一会话只运行一个实例；开机自启或已在托盘隐藏时再次启动不会叠加第二个进程，而是通知已运行实例显示主窗口并立即退出。macOS 壳依赖 LaunchServices 的默认单实例行为。
 - **配置中心桌面区**：编辑运行模式（server/client）、外部服务器地址、桌面壳/启动器端口（portal/management/avPlayer）、关闭行为、三个开关，按钮：保存、保存并应用/重连、启动/停止/重启本机服务、打开日志目录、退出应用。
+- **Spotlight 番号快速查找**：macOS 注册全局 `⌘\``（Carbon `RegisterEventHotKey`，注册失败退回 App 内本地监听），Windows 注册全局 `Ctrl+\``（`RegisterHotKey`）；触发时显示并激活主窗口，再调用网页端 `window.__homeavOpenSpotlight()` 打开悬浮输入框。输入番号复用 `/api/codeplay/find`，命中后显示本地同名封面缩略图；`Space` 调用现有本地播放链路，`Esc` 关闭。
 - **配置备份 / 恢复**：备份页通过 `getLocalService` 自动识别当前端；client 模式只备份/恢复 `<dataDir>/client-config/*.json` 与客户端 `launcher.json`/`desktop.json`，server 模式只处理服务端配置。备份 manifest 带 `scope: client|server`，界面显示当前范围并拒绝跨端恢复。
 - **WebView 权限处理**：
   - 文件上传（初始化向导的 zip 选择）→ 原生文件选择器；

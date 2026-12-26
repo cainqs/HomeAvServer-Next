@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { TopNav } from './components/TopNav'
 import { GlobalToast } from './components/GlobalToast'
 import { OnlinePlayerOverlay } from './components/OnlinePlayerOverlay'
+import { SpotlightOverlay } from './components/SpotlightOverlay'
 import { ManageLayout } from './pages/ManageLayout'
 import { pages } from './pages'
 import { useFileControlEnabled } from './lib/fileControl'
@@ -80,6 +81,7 @@ export default function App() {
       </div>
       <GlobalToast />
       <OnlinePlayerOverlay />
+      <SpotlightOverlay />
     </div>
   )
 }

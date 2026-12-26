@@ -77,6 +77,8 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 - **字幕生成稳定性**：转写前先做 ffmpeg 音频预检（前 5 秒，瞬时读取失败重试 3 次，损坏/无音轨快速失败并给出明确错误）；WhisperJAV 失败时完整 stdout/stderr 写 `<dataDir>/subtitle-logs/` 且保留任务临时目录；`local_translate.py` 限制 `num_predict`/`repeat_penalty`、单次超时 180s，异常时自动拆半批次重试。任务失败时 `SubtitleErrorReport` 把原始异常归纳成通俗中文写入队列历史 `error`（旧记录读取时自动迁移），原始技术文本另存 `errorDetail` 供前端折叠查看；失败/取消时删除不完整的 `-C.mkv`，避免重新入队误判已存在。
 - **双端一致性**：`HomeAvServer/AvPlayer/*.cs` 通过 csproj 源码链接编进 WinForms 与 Headless，改后必须两端同行为（含 `ClientBridgeApi.cs`、`CoverSyncRunner.cs` 的客户端注入钩子）。
 
+- **桌面壳番号快速查找（Spotlight 风格）**：`SpotlightOverlay.tsx` 挂在 App 根部，输入番号后防抖调用现有 `/api/codeplay/find`（server 模式查服务器本地索引，client 模式经 localService 路由查客户端本机索引），命中取第一大文件并用 `Cover localFile` 显示同名缩略图；`Space` 复用 `playSingleLocal` 播放，`Esc` 或点击遮罩关闭。macOS 原生壳用 Carbon `RegisterEventHotKey` 注册全局 `⌘\``（失败时退回 `NSEvent` App 内监听），Windows 壳用 `RegisterHotKey` 注册全局 `Ctrl+\``；原生触发会先显示/激活主窗口，再调用页面 `window.__homeavOpenSpotlight()`。普通浏览器/页面内也监听 `Meta/Ctrl+Backquote`。该功能不新增后端 API，沿用番号播放的路径映射/本地播放器/客户端本机服务逻辑。
+
 ## 6. 端口速查
 
 > Next 单机版已将门户/管理 API/AvPlayer 合并到同一应用端口（默认 3000，`/av` 前缀为 AvPlayer）；Jellyfin 仍独立 3400（可选）。
