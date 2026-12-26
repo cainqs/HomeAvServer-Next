@@ -1,5 +1,6 @@
 using Managers.Helper;
 using Managers.Settings;
+using JavLibraryCrawler.Services;
 using System.Net.Http;
 using System.Text.Json;
 
@@ -232,6 +233,78 @@ public sealed class LocalIndexService
             // Everything 不可达：返回空，由调用方标记未找到
         }
         return results.OrderByDescending(e => e.Size).ToList();
+    }
+
+    private async Task<List<Entry>> SearchEverythingFuzzyCandidatesAsync(string baseUrl, string query)
+    {
+        var normalized = SpotlightFuzzyMatcher.Normalize(query);
+        var variants = new List<string>();
+        void add(string value)
+        {
+            value = (value ?? "").Trim();
+            if (value.Length > 0 && !variants.Contains(value, StringComparer.OrdinalIgnoreCase)) variants.Add(value);
+        }
+        add(query);
+        add(normalized);
+        if (normalized.Length >= 3)
+        {
+            var split = System.Text.RegularExpressions.Regex.Match(normalized, @"^([a-z]+)(\d+)$");
+            if (split.Success) add($"{split.Groups[1].Value}-{split.Groups[2].Value}");
+        }
+
+        var roots = Roots().Select(NormRoot).ToList();
+        var byPath = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var variant in variants.Take(3))
+        {
+            var url = $"{baseUrl.TrimEnd('/')}/?search={Uri.EscapeDataString(variant)}&json=1&path_column=1&size_column=1&count=1000";
+            try
+            {
+                using var resp = await Http.GetAsync(url);
+                if (!resp.IsSuccessStatusCode) continue;
+                var text = await resp.Content.ReadAsStringAsync();
+                if (string.IsNullOrWhiteSpace(text) || text.TrimStart().StartsWith('<')) continue;
+                using var doc = JsonDocument.Parse(text);
+                if (!doc.RootElement.TryGetProperty("results", out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var type = item.TryGetProperty("type", out var tp) ? tp.GetString() ?? "" : "";
+                    if (string.Equals(type, "folder", StringComparison.OrdinalIgnoreCase)) continue;
+                    var name = item.TryGetProperty("name", out var np) ? np.GetString() ?? "" : "";
+                    var dir = item.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
+                    if (name.Length == 0 || !VideoExts.Contains(Path.GetExtension(name))) continue;
+                    var full = CombinePath(dir, name);
+                    if (roots.Count > 0 && !roots.Any(r => IsUnderRoot(full, r))) continue;
+                    long size = 0;
+                    if (item.TryGetProperty("size", out var sp))
+                    {
+                        if (sp.ValueKind == JsonValueKind.Number) sp.TryGetInt64(out size);
+                        else if (sp.ValueKind == JsonValueKind.String) long.TryParse(sp.GetString(), out size);
+                    }
+                    byPath[full] = new Entry { Name = name, Dir = dir, FullPath = full, Size = size };
+                }
+            }
+            catch { /* Everything 不可达时由上层返回空结果 */ }
+        }
+        return byPath.Values.ToList();
+    }
+
+    public async Task<List<SpotlightRankedMatch>> SearchFuzzyAsync(string query, int limit = SpotlightFuzzyMatcher.MaxResults)
+    {
+        var text = (query ?? "").Trim();
+        if (text.Length == 0) return new List<SpotlightRankedMatch>();
+        var cfg = ClientFilesConfigStore.Current;
+        var useEverything = cfg.IndexMode == "everything" && !string.IsNullOrWhiteSpace(cfg.EverythingBaseUrl);
+        var entries = useEverything
+            ? await SearchEverythingFuzzyCandidatesAsync(cfg.EverythingBaseUrl, text)
+            : GetBuiltinEntries();
+        var candidates = entries.Select(e => new SpotlightCandidate
+        {
+            Code = AvFileCode.ExtractCode(e.Name),
+            FileName = e.Name,
+            FilePath = e.FullPath,
+            FileSize = e.Size >= 0 ? e.Size : 0
+        });
+        return SpotlightFuzzyMatcher.Search(candidates, text, limit);
     }
 
     public async Task<(List<(string Code, string File)> Matches, List<string> NotFound)> FindAsync(List<string> rawCodes)

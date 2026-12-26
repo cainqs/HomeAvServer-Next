@@ -5,16 +5,19 @@ import { Cover } from './Cover'
 import { Spinner } from './ui/spinner'
 import { getMountPrefix, setMountPrefix, setMountRoot } from './player/playLocal'
 import { playSingleLocal } from './player/playPlaylist'
+import { formatSize } from '../lib/utils'
 
 interface SpotlightMatch {
   code: string
   file: string
+  fileName?: string
+  fileSize?: number
+  score?: number
+  cover?: string
 }
 
-interface SpotlightFindResponse {
+interface SpotlightSearchResponse {
   matches?: SpotlightMatch[]
-  notFound?: string[]
-  mountPrefix?: string | null
 }
 
 function fileName(path: string): string {
@@ -24,18 +27,21 @@ function fileName(path: string): string {
 export function SpotlightOverlay() {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [match, setMatch] = useState<SpotlightMatch | null>(null)
+  const [matches, setMatches] = useState<SpotlightMatch[]>([])
+  const [selected, setSelected] = useState(0)
   const [status, setStatus] = useState<'idle' | 'searching' | 'found' | 'not-found' | 'error'>('idle')
   const [error, setError] = useState('')
   const [playing, setPlaying] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const sequenceRef = useRef(0)
+  const selectedMatch = matches[selected] ?? null
 
   function close() {
     sequenceRef.current++
     setOpen(false)
     setQuery('')
-    setMatch(null)
+    setMatches([])
+    setSelected(0)
     setStatus('idle')
     setError('')
     setPlaying(false)
@@ -43,7 +49,8 @@ export function SpotlightOverlay() {
 
   function show() {
     setError('')
-    setMatch(null)
+    setMatches([])
+    setSelected(0)
     setStatus('idle')
     setQuery('')
     setOpen(true)
@@ -88,29 +95,64 @@ export function SpotlightOverlay() {
 
   useEffect(() => {
     if (!open) return
-    const code = query.trim().toUpperCase()
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.isComposing) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        close()
+        return
+      }
+      if (e.key === 'ArrowDown' && matches.length > 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        setSelected((i) => (i + 1) % matches.length)
+        return
+      }
+      if (e.key === 'ArrowUp' && matches.length > 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        setSelected((i) => (i - 1 + matches.length) % matches.length)
+        return
+      }
+      if ((e.code === 'Space' || e.key === 'Enter') && selectedMatch) {
+        e.preventDefault()
+        e.stopPropagation()
+        void playMatch(selectedMatch)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [open, matches, selectedMatch, playing])
+
+  useEffect(() => {
+    if (!open || !selectedMatch) return
+    document.getElementById(`spotlight-result-${selected}`)?.scrollIntoView({ block: 'nearest' })
+  }, [open, selected, selectedMatch])
+
+  useEffect(() => {
+    if (!open) return
+    const text = query.trim()
     const seq = ++sequenceRef.current
     setError('')
-    setMatch(null)
-    if (!code) {
+    setMatches([])
+    setSelected(0)
+    if (!text) {
       setStatus('idle')
       return
     }
     setStatus('searching')
     const timer = window.setTimeout(async () => {
       try {
-        const res = await post<SpotlightFindResponse>('/api/codeplay/find', { codes: [code] })
+        const res = await post<SpotlightSearchResponse>('/api/spotlight/search', { query: text, limit: 8 })
         if (seq !== sequenceRef.current) return
-        if (res.mountPrefix) {
-          setMountRoot(res.mountPrefix)
-          if (!getMountPrefix()) setMountPrefix(res.mountPrefix)
-        }
-        const first = res.matches?.[0] ?? null
-        setMatch(first)
-        setStatus(first ? 'found' : 'not-found')
+        const next = (res.matches ?? []).slice(0, 8)
+        setMatches(next)
+        setSelected(0)
+        setStatus(next.length > 0 ? 'found' : 'not-found')
       } catch (e) {
         if (seq !== sequenceRef.current) return
-        setMatch(null)
+        setMatches([])
         setStatus('error')
         setError((e as Error).message)
       }
@@ -118,12 +160,20 @@ export function SpotlightOverlay() {
     return () => window.clearTimeout(timer)
   }, [open, query])
 
-  async function playMatch() {
-    if (!match || playing) return
+  async function playMatch(target: SpotlightMatch | null) {
+    if (!target || playing) return
     setPlaying(true)
     setError('')
     try {
-      const ok = await playSingleLocal(match.file)
+      // 兼容旧服务：没有 Spotlight 搜索接口时也沿用路径映射信息。
+      if (target.file.startsWith('/') && !getMountPrefix()) {
+        const prefix = target.file.match(/^(.*\/mnt)\//)?.[1]
+        if (prefix) {
+          setMountRoot(prefix)
+          setMountPrefix(prefix)
+        }
+      }
+      const ok = await playSingleLocal(target.file)
       if (!ok) {
         setError('无法启动本地播放器')
         return
@@ -136,31 +186,11 @@ export function SpotlightOverlay() {
     }
   }
 
-  useEffect(() => {
-    if (!open) return
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.isComposing) return
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        close()
-        return
-      }
-      if (e.code === 'Space' && match) {
-        e.preventDefault()
-        e.stopPropagation()
-        void playMatch()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, match, playing])
-
   if (!open) return null
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/35 px-4 pt-[16vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close()
       }}
@@ -168,8 +198,8 @@ export function SpotlightOverlay() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="番号快速查找"
-        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] shadow-2xl shadow-black/40"
+        aria-label="番号模糊查找"
+        className="w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] shadow-2xl shadow-black/40"
       >
         <div className="flex items-center gap-3 border-b border-[var(--border)] px-4">
           <Search size={21} className="shrink-0 text-[var(--text-muted)]" />
@@ -177,7 +207,7 @@ export function SpotlightOverlay() {
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="输入番号，例如 VDD-100"
+            placeholder="输入番号或部分番号，例如 vdd 或 vdd100"
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
@@ -196,49 +226,86 @@ export function SpotlightOverlay() {
 
         {status === 'idle' && (
           <div className="px-5 py-4 text-sm text-[var(--text-muted)]">
-            输入番号即自动查找所有本地文件；<kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 text-xs">Esc</kbd> 关闭。
+            输入番号或片段即自动模糊查找所有本地文件，最多显示 8 个结果。
           </div>
         )}
 
-        {status === 'searching' && !match && (
+        {status === 'searching' && matches.length === 0 && (
           <div className="flex items-center gap-2 px-5 py-4 text-sm text-[var(--text-muted)]">
-            <Spinner className="h-4 w-4" /> 正在查找本地文件…
+            <Spinner className="h-4 w-4" /> 正在模糊搜索本地索引…
           </div>
         )}
 
         {status === 'not-found' && (
-          <div className="px-5 py-4 text-sm text-[var(--text-muted)]">没有找到本地文件：{query.trim().toUpperCase()}</div>
+          <div className="px-5 py-4 text-sm text-[var(--text-muted)]">没有找到匹配的本地番号：{query.trim()}</div>
         )}
 
         {error && <div className="px-5 py-4 text-sm text-[var(--danger)]">{error}</div>}
 
-        {match && (
-          <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
-            <div className="aspect-video w-full shrink-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-hover)] sm:w-56">
-              <Cover localFile={match.file} className="h-full w-full object-cover" />
+        {matches.length > 0 && (
+          <div className="grid min-h-0 sm:grid-cols-[minmax(0,1fr)_20rem]">
+            <div className="max-h-[52vh] space-y-1 overflow-y-auto border-b border-[var(--border)] p-2 sm:border-b-0 sm:border-r">
+              {matches.map((m, index) => {
+                const active = index === selected
+                return (
+                  <button
+                    id={`spotlight-result-${index}`}
+                    key={`${m.code}-${m.file}`}
+                    type="button"
+                    onMouseEnter={() => setSelected(index)}
+                    onClick={() => void playMatch(m)}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+                      active ? 'bg-[var(--accent-soft)] text-[var(--text)]' : 'hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span className="w-6 shrink-0 text-right text-xs text-[var(--text-muted)]">{index + 1}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className={`block font-semibold ${active ? 'text-[var(--accent)]' : 'text-[var(--text)]'}`}>
+                        {m.code || '无番号'}
+                      </span>
+                      <span className="mt-0.5 block truncate text-xs text-[var(--text-muted)]" title={m.file}>
+                        {m.fileName || fileName(m.file)}
+                      </span>
+                    </span>
+                    {!!m.fileSize && <span className="shrink-0 text-xs text-[var(--text-muted)]">{formatSize(m.fileSize)}</span>}
+                  </button>
+                )
+              })}
             </div>
-            <div className="min-w-0 flex-1 space-y-2">
-              <div className="text-xl font-semibold text-[var(--accent)]">{match.code}</div>
-              <div className="break-all text-sm text-[var(--text-muted)]" title={match.file}>
-                {fileName(match.file)}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-[var(--text-muted)]">
-                <kbd className="rounded border border-[var(--border)] bg-[var(--bg-hover)] px-2 py-1 font-sans">Space</kbd>
+
+            {selectedMatch && (
+              <div className="flex min-w-0 flex-col p-4">
+                <div className="aspect-video w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-hover)]">
+                  <Cover
+                    key={selectedMatch.file}
+                    localFile={selectedMatch.file}
+                    url={selectedMatch.cover}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="mt-3 text-lg font-semibold text-[var(--accent)]">{selectedMatch.code || '无番号'}</div>
+                <div className="mt-1 break-all text-xs leading-relaxed text-[var(--text-muted)]" title={selectedMatch.file}>
+                  {selectedMatch.fileName || fileName(selectedMatch.file)}
+                </div>
                 <button
                   type="button"
-                  onClick={() => void playMatch()}
+                  onClick={() => void playMatch(selectedMatch)}
                   disabled={playing}
-                  className="inline-flex items-center gap-1 text-[var(--text)] hover:text-[var(--accent)] disabled:opacity-60"
+                  className="mt-4 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60"
                 >
-                  <Play size={13} /> {playing ? '正在启动播放器…' : '播放'}
+                  <Play size={15} /> {playing ? '正在启动播放器…' : '播放所选'}
                 </button>
-                <span>·</span>
-                <kbd className="rounded border border-[var(--border)] bg-[var(--bg-hover)] px-2 py-1 font-sans">Esc</kbd>
-                <span>关闭</span>
               </div>
-            </div>
+            )}
           </div>
         )}
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
+          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">↑ ↓</kbd> 选择</span>
+          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Space / Enter</kbd> 播放</span>
+          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Esc</kbd> 关闭</span>
+          <span className="ml-auto">最多 8 个结果</span>
+        </div>
       </div>
     </div>
   )

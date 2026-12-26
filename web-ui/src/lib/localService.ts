@@ -93,6 +93,7 @@ export function isLocalFileApi(path: string): boolean {
     p === '/api/playrecent/move' ||
     p === '/api/playrecent/delete' ||
     p === '/api/codeplay/find' ||
+    p === '/api/spotlight/search' ||
     p === '/api/thumbnail' ||
     p === '/api/subtitle/videos' ||
     p === '/api/cover-sync/start' ||
