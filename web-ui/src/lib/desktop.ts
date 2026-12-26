@@ -56,6 +56,7 @@ export interface HomeAvNative {
   showWindow: () => Promise<boolean>
   minimizeWindow?: () => Promise<boolean>
   hideSpotlight?: () => Promise<boolean>
+  resizeSpotlight?: (height: number) => Promise<boolean>
   playLocalPath?: (path: string) => Promise<boolean>
   playLocalPaths?: (paths: string[]) => Promise<boolean>
   prepareExtension: () => Promise<{ ok: boolean; path?: string; error?: string }>

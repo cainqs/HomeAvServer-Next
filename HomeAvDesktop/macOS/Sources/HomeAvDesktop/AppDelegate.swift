@@ -272,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             return
         }
         let panel = ensureSpotlightPanel()
+        resizeSpotlightPanel(height: 68)
         positionSpotlightPanel(panel)
 
         let selfPid = ProcessInfo.processInfo.processIdentifier
@@ -294,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func ensureSpotlightPanel() -> SpotlightPanel {
         if let existing = spotlightPanel { return existing }
         let panel = SpotlightPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 610),
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 68),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -347,6 +348,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let size = panel.frame.size
         let topInset = min(120, max(64, vf.height * 0.11))
         panel.setFrameOrigin(NSPoint(x: vf.midX - size.width / 2, y: vf.maxY - topInset - size.height))
+    }
+
+    private func resizeSpotlightPanel(height: Int) {
+        guard let panel = spotlightPanel else { return }
+        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleHeight = screen.map { panel.frame.maxY - $0.visibleFrame.minY } ?? 760
+        let maxHeight = min(760, max(68, visibleHeight))
+        let nextHeight = min(max(CGFloat(height), 68), maxHeight)
+        var frame = panel.frame
+        frame.origin.y = frame.maxY - nextHeight
+        frame.size.height = nextHeight
+        panel.setFrame(frame, display: true)
     }
 
     private func hideSpotlightPanel() {
@@ -973,6 +986,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             reply(id, ok: true, result: true)
         case "hideSpotlight":
             DispatchQueue.main.async { self.hideSpotlightPanel() }
+        case "resizeSpotlight":
+            let height = paramInt(params, "height", 68)
+            DispatchQueue.main.async { self.resizeSpotlightPanel(height: height) }
         default:
             reply(id, ok: false, error: "未知的原生方法：\(method)")
         }
