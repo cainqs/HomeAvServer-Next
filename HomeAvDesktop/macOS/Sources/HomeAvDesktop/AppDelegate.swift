@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var restoreMainWindowAfterSpotlight = false
     private let replyTargetsLock = NSLock()
     private var replyTargets: [Int: WeakWebView] = [:]
+    private var spotlightEscapeMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         service = ServiceManager(store: store)
@@ -323,6 +324,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         panel.contentView = wv
         spotlightPanel = panel
         spotlightWebView = wv
+        if spotlightEscapeMonitor == nil {
+            spotlightEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let panel = self.spotlightPanel, panel.isVisible else { return event }
+                guard event.keyCode == 53, event.window === panel || NSApp.keyWindow === panel else { return event }
+                self.hideSpotlightPanel()
+                return nil
+            }
+        }
 
         let cfg = store.read()
         let portal = normalizedPortalUrl(cfg).trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -387,6 +396,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             RemoveEventHandler(handler)
         }
         if let monitor = spotlightLocalMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = spotlightEscapeMonitor {
             NSEvent.removeMonitor(monitor)
         }
     }

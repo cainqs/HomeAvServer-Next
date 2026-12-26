@@ -128,7 +128,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - Windows：`powershell -ExecutionPolicy Bypass -File HomeAvDesktop\windows\build.ps1`
 - 需要把 `HomeAvServerLauncher` 放到 App 同目录或 `launcher/` 子目录，并按 `docs/LAUNCHER.md` 放入 `engine/` 与可选的 `runtime/` 目录。
 - 桌面壳功能：托盘/菜单栏、关闭到托盘或退出、启动/停止/重连本机服务、文件选择/下载、外部浏览器打开链接、`window.homeAvNative` 原生桥。
-- **番号模糊查找（Spotlight 风格）**：macOS 在任意应用按 `⌘\``、Windows 按 `Ctrl+\`` 只弹出独立的无边框浮动面板，**不会把 Next 主窗口拉到前台**；按 `Esc` 隐藏面板并切回之前的前台应用。输入完整番号或片段后自动防抖搜索当前端可访问的全部本地文件（server 查服务器本地索引，client 查客户端本机索引）。搜索忽略大小写、空格和连字符，按“精确 > 前缀 > 包含 > 字符顺序 > 少量拼写差异”评分，按番号去重后最多展示 8 个结果；方向键切换，右侧显示选中项的同名封面缩略图和文件名（本地无封面时 server 结果可回退 DB 远程封面）。按 `Space` / `Enter` 或点“播放所选”调用本地播放器。server 首次查询会把 Redis 本地索引载入进程内快照（缓存 2 分钟，之后按键搜索不再重复读取 Redis），因此部署/重启后的第一次会稍慢，后续为毫秒级；客户端首次 builtin 扫描可能稍慢，结果缓存 10 分钟。普通浏览器页面激活时也支持 `⌘\`` / `Ctrl+\``并在页面内显示同一弹层。
+- **番号模糊查找（Spotlight 风格）**：macOS 在任意应用按 `⌘\``、Windows 按 `Ctrl+\`` 只弹出独立的无边框浮动面板，**不会把 Next 主窗口拉到前台**；按 `Esc` 由原生层捕获并隐藏面板、切回之前的前台应用。输入完整番号或片段后自动防抖搜索当前端可访问的全部本地文件（server 查服务器本地索引，client 查客户端本机索引）。搜索忽略大小写、空格和连字符，按“精确 > 前缀 > 包含 > 字符顺序 > 少量拼写差异”评分，按番号去重后最多展示 8 个结果；方向键切换，右侧显示选中项的同名封面缩略图和文件名（本地无封面时 server 结果可回退 DB 远程封面）。仅按 `Space` 或点“播放所选”调用本地播放器；`Enter` 不触发播放，保留给中文输入法切换英文/上屏。server 首次查询会把 Redis 本地索引载入进程内快照（缓存 2 分钟，之后按键搜索不再重复读取 Redis），因此部署/重启后的第一次会稍慢，后续为毫秒级；客户端首次 builtin 扫描可能稍慢，结果缓存 10 分钟。普通浏览器页面激活时也支持 `⌘\`` / `Ctrl+\``并在页面内显示同一弹层。
 
 ## 4. 配置中心（`/config`）各区域说明
 

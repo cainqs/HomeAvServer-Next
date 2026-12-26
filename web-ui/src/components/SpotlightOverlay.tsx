@@ -119,7 +119,7 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
         setSelected((i) => (i - 1 + matches.length) % matches.length)
         return
       }
-      if ((e.code === 'Space' || e.key === 'Enter') && selectedMatch) {
+      if (e.code === 'Space' && selectedMatch) {
         e.preventDefault()
         e.stopPropagation()
         void playMatch(selectedMatch)
@@ -312,7 +312,7 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
           <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">↑ ↓</kbd> 选择</span>
-          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Space / Enter</kbd> 播放</span>
+          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Space</kbd> 播放</span>
           <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Esc</kbd> 关闭</span>
           <span className="ml-auto">最多 8 个结果</span>
         </div>
