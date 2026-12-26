@@ -129,7 +129,8 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
   useEffect(() => {
     if (!open) return
     function onKeyDown(e: KeyboardEvent) {
-      if (e.isComposing) return
+      // 独立原生面板的 Esc 必须能关闭，即使中文输入法仍处于组合状态。
+      if (e.isComposing && !nativePanel) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()

@@ -328,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if spotlightEscapeMonitor == nil {
             spotlightEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let panel = self.spotlightPanel, panel.isVisible else { return event }
-                guard event.keyCode == 53, event.window === panel || NSApp.keyWindow === panel else { return event }
+                guard event.keyCode == 53 else { return event }
                 self.hideSpotlightPanel()
                 return nil
             }
