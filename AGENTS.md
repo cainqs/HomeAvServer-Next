@@ -77,7 +77,7 @@ HomeAvServer 是自托管的 AV 资料库系统：管理存放在 Windows 机器
 - **字幕生成稳定性**：转写前先做 ffmpeg 音频预检（前 5 秒，瞬时读取失败重试 3 次，损坏/无音轨快速失败并给出明确错误）；WhisperJAV 失败时完整 stdout/stderr 写 `<dataDir>/subtitle-logs/` 且保留任务临时目录；`local_translate.py` 限制 `num_predict`/`repeat_penalty`、单次超时 180s，异常时自动拆半批次重试。任务失败时 `SubtitleErrorReport` 把原始异常归纳成通俗中文写入队列历史 `error`（旧记录读取时自动迁移），原始技术文本另存 `errorDetail` 供前端折叠查看；失败/取消时删除不完整的 `-C.mkv`，避免重新入队误判已存在。
 - **双端一致性**：`HomeAvServer/AvPlayer/*.cs` 通过 csproj 源码链接编进 WinForms 与 Headless，改后必须两端同行为（含 `ClientBridgeApi.cs`、`CoverSyncRunner.cs` 的客户端注入钩子）。
 
-- **桌面壳番号快速查找（Spotlight 风格）**：`SpotlightOverlay.tsx` 挂在 App 根部，输入番号后防抖调用现有 `/api/codeplay/find`（server 模式查服务器本地索引，client 模式经 localService 路由查客户端本机索引），命中取第一大文件并用 `Cover localFile` 显示同名缩略图；`Space` 复用 `playSingleLocal` 播放，`Esc` 或点击遮罩关闭。macOS 原生壳用 Carbon `RegisterEventHotKey` 注册全局 `⌘\``（失败时退回 `NSEvent` App 内监听），Windows 壳用 `RegisterHotKey` 注册全局 `Ctrl+\``；原生触发会先显示/激活主窗口，再调用页面 `window.__homeavOpenSpotlight()`。普通浏览器/页面内也监听 `Meta/Ctrl+Backquote`。该功能不新增后端 API，沿用番号播放的路径映射/本地播放器/客户端本机服务逻辑。
+- **桌面壳番号模糊查找（Spotlight 风格）**：`SpotlightOverlay.tsx` 挂在 App 根部，输入番号或片段后防抖调用 `/api/spotlight/search`（server 模式 `SpotlightController` 查 Redis 本地 AV 索引，client 模式经 localService 路由查客户端本机索引/Everything），`SpotlightFuzzyMatcher` 统一做忽略大小写/空格/连字符的精确、前缀、包含、字符顺序子序列与 Levenshtein 近似打分，按番号去重后**最多返回/展示 8 个结果**；方向键选择，选中项用 `Cover localFile`（server 结果可回退 DB 远程封面）显示缩略图；`Space`/`Enter` 复用 `playSingleLocal` 播放，`Esc` 或点击遮罩关闭。macOS 原生壳用 Carbon `RegisterEventHotKey` 注册全局 `⌘\``（失败时退回 `NSEvent` App 内监听），Windows 壳用 `RegisterHotKey` 注册全局 `Ctrl+\``；原生触发会先显示/激活主窗口，再调用页面 `window.__homeavOpenSpotlight()`。普通浏览器/页面内也监听 `Meta/Ctrl+Backquote`。
 
 ## 6. 端口速查
 

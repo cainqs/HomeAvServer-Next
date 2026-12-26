@@ -426,6 +426,32 @@ public static class ClientFileApi
             catch (Exception ex) { return ErrorResults.Internal(ex); }
         });
 
+        // ── 桌面壳 Spotlight 模糊搜索：只查客户端本机索引，最多 8 条 ──
+        app.MapPost("/api/spotlight/search", async (HttpContext ctx) =>
+        {
+            var body = await ctx.Request.ReadFromJsonAsync<SpotlightSearchBody>();
+            var query = (body?.Query ?? "").Trim();
+            if (query.Length == 0) return Results.Json(new { query, matches = Array.Empty<object>() });
+            try
+            {
+                var ranked = await _index.SearchFuzzyAsync(query, body?.Limit ?? 8);
+                return Results.Json(new
+                {
+                    query,
+                    matches = ranked.Select(m => new
+                    {
+                        code = m.Code,
+                        fileName = m.FileName,
+                        file = m.File,
+                        fileSize = m.FileSize,
+                        score = m.Score,
+                        cover = ""
+                    }).ToList()
+                });
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        });
+
         // ── 清理文件夹 ──
         app.MapPost("/api/remove-folder/scan", async (HttpContext ctx) =>
         {
@@ -1647,6 +1673,12 @@ public static class ClientFileApi
     private sealed class CodesBody
     {
         public List<string>? Codes { get; set; }
+    }
+
+    private sealed class SpotlightSearchBody
+    {
+        public string? Query { get; set; }
+        public int? Limit { get; set; }
     }
 
     private sealed class PlaylistBody
