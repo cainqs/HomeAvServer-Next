@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Bell, Clock, Cloud, Cpu, Database, MemoryStick, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
+import { Activity, Bell, Clock, Cloud, Cpu, Database, HardDrive, MemoryStick, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -104,6 +104,23 @@ interface D115Session {
   updatedAt?: number | null
 }
 
+interface MountDriveStatus {
+  letter: string
+  mountPath: string
+  mounted: boolean
+  mountPathExists: boolean
+}
+
+interface MountsStatus {
+  totalCount: number
+  mountedCount: number
+  allMounted: boolean
+  drives: MountDriveStatus[]
+  recoverSupported: boolean
+  recoverScript?: string
+  platform?: string
+}
+
 function isLoopbackHost(host?: string): boolean {
   if (!host) return true
   const h = host.replace(/^\[|\]$/g, '').toLowerCase()
@@ -191,6 +208,37 @@ export function DashboardPage() {
   const [powerBusy, setPowerBusy] = useState('')
   const [powerMsg, setPowerMsg] = useState('')
 
+  // 受管盘挂载状态（仪表盘「挂载状态」卡片）
+  const [mounts, setMounts] = useState<MountsStatus | null>(null)
+  const [mountsLoaded, setMountsLoaded] = useState(false)
+  const [mountsBusy, setMountsBusy] = useState('')
+  const [mountsMsg, setMountsMsg] = useState('')
+
+  const loadMounts = useCallback(async () => {
+    try {
+      const m = await get<MountsStatus>('/api/mounts/status')
+      setMounts(m)
+    } catch (e) {
+      setMountsMsg(`挂载检测失败：${(e as Error).message}`)
+    } finally {
+      setMountsLoaded(true)
+    }
+  }, [])
+
+  async function recoverMounts() {
+    setMountsBusy('recover')
+    setMountsMsg('')
+    try {
+      const res = await post<{ ok?: boolean; message?: string; status?: MountsStatus }>('/api/mounts/recover', {})
+      if (res?.status) setMounts(res.status)
+      setMountsMsg(res?.message || (res?.ok ? '已恢复挂载' : '恢复挂载未完成'))
+    } catch (e) {
+      setMountsMsg(`恢复挂载失败：${(e as Error).message}`)
+    } finally {
+      setMountsBusy('')
+    }
+  }
+
   async function runPowerAction(kind: 'wake' | 'shutdown' | 'reboot') {
     if (kind === 'shutdown') {
       const ok = await confirmDialog('确定要关闭 Windows 主机吗？（约 5 秒后关机）', {
@@ -221,6 +269,7 @@ export function DashboardPage() {
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
+    void loadMounts()
     try {
       const [s, c] = await Promise.all([
         get<DashboardStatus>('/api/dashboard/status'),
@@ -249,7 +298,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [loadMounts])
 
   useEffect(() => {
     load()
@@ -371,7 +420,7 @@ export function DashboardPage() {
           <h1 className="text-xl font-semibold">仪表盘</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">各组件连接情况与在线用户</p>
         </div>
-        <Button variant="outline" onClick={() => { void load(); void refreshPower(true) }} disabled={loading}>
+        <Button variant="outline" onClick={() => { void load(); void refreshPower(true); void loadMounts() }} disabled={loading}>
           <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
           刷新{lastUpdate ? ` · ${lastUpdate}` : ''}
         </Button>
@@ -592,6 +641,71 @@ export function DashboardPage() {
               </CardContent>
             </Card>
           )}
+
+          {/* 挂载状态：受管盘（drives-config.json）挂载点检测 + 一键恢复挂载 */}
+          <Card className="mt-4">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2">
+                <HardDrive size={16} /> 挂载状态
+              </CardTitle>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[var(--text-muted)]">
+                  {mounts
+                    ? mounts.totalCount === 0
+                      ? '未配置受管盘'
+                      : `已挂载 ${mounts.mountedCount}/${mounts.totalCount}`
+                    : mountsLoaded ? '检测失败' : '检测中…'}
+                </span>
+                {mounts && mounts.totalCount > 0 && <StatusDot ok={mounts.allMounted} />}
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {mounts && mounts.drives.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                  {mounts.drives.map((d) => (
+                    <div
+                      key={d.mountPath}
+                      title={d.mountPath}
+                      className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                        d.mounted
+                          ? 'border-[var(--border)] bg-[var(--bg)]'
+                          : 'border-[color-mix(in_srgb,var(--danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)]'
+                      }`}
+                    >
+                      <StatusDot ok={d.mounted} />
+                      <span className="font-semibold">{d.letter}</span>
+                      <span className="min-w-0 truncate text-[var(--text-muted)]">
+                        {d.mounted ? '已挂载' : d.mountPathExists ? '未挂载' : '路径不存在'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {mounts && mounts.totalCount === 0 && (
+                <p className="text-xs text-[var(--text-muted)]">drives-config.json 中还没有配置驱动器。</p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="md"
+                  onClick={() => void recoverMounts()}
+                  disabled={!!mountsBusy || !mounts?.recoverSupported}
+                  title={mounts?.recoverSupported ? `执行 ${mounts.recoverScript || 'mount-smb.sh'} 恢复挂载` : '当前平台不支持一键恢复挂载'}
+                >
+                  <HardDrive size={14} /> {mountsBusy === 'recover' ? '恢复中…' : '恢复挂载'}
+                </Button>
+                <Button variant="outline" size="md" onClick={() => void loadMounts()} disabled={!!mountsBusy}>
+                  <RefreshCw size={14} /> 重新检测
+                </Button>
+              </div>
+              {mountsMsg && <p className="text-xs text-[var(--text-muted)]">{mountsMsg}</p>}
+              {mounts && !mounts.recoverSupported && mounts.platform === 'macos' && (
+                <p className="text-xs text-[var(--text-muted)]">未找到挂载脚本 scripts/mount-smb.sh，无法从仪表盘一键恢复。</p>
+              )}
+              {mounts && mounts.recoverSupported && (
+                <p className="text-xs text-[var(--text-muted)]">恢复挂载会重新执行挂载看门狗（{mounts.recoverScript || 'scripts/mount-smb.sh'}），把未挂载的盘重新挂到固定路径。</p>
+              )}
+            </CardContent>
+          </Card>
 
           {/* 115 登录会话（共享缓存：WinForms 面板与这里都会读写） */}
           <Card className="mt-4">

@@ -2429,6 +2429,58 @@ public class ManagementApi
         .WithName("PowerReboot")
         .WithSummary("通过 SSH 重启目标主机");
 
+        // ── 挂载状态检查与恢复（仪表盘「挂载状态」卡片；检测 drives-config.json 中受管盘的挂载点） ──
+        static object ShapeMountsStatus(MountsStatus s) => new
+        {
+            totalCount = s.TotalCount,
+            mountedCount = s.MountedCount,
+            allMounted = s.AllMounted,
+            drives = s.Drives.Select(d => new
+            {
+                letter = d.Letter,
+                mountPath = d.MountPath,
+                mounted = d.Mounted,
+                mountPathExists = d.MountPathExists,
+            }).ToList(),
+            recoverSupported = s.RecoverSupported,
+            recoverScript = s.RecoverScript,
+            platform = s.Platform,
+        };
+
+        app.MapGet("/api/mounts/status", () =>
+        {
+            try
+            {
+                return Results.Json(ShapeMountsStatus(MountControlService.GetStatus()));
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        })
+        .WithName("GetMountsStatus")
+        .WithSummary("检查受管盘（drives-config.json）的挂载状态");
+
+        app.MapPost("/api/mounts/recover", async (CancellationToken ct) =>
+        {
+            try
+            {
+                var r = await MountControlService.RecoverAsync(ct);
+                return Results.Json(new
+                {
+                    ok = r.Ok,
+                    message = r.Message,
+                    status = ShapeMountsStatus(r.Status),
+                });
+            }
+            catch (Exception ex)
+            {
+                return ErrorResults.Internal(ex);
+            }
+        })
+        .WithName("RecoverMounts")
+        .WithSummary("触发恢复挂载（macOS 重启挂载看门狗 / 运行 mount-smb.sh）并返回最新状态");
+
         // ── 统一运行时配置中心（DB/Redis/Bark/Jellyfin/定时任务；明文，局域网自用） ──
         app.MapGet("/api/config", () => Results.Json(RuntimeConfigStore.Current()));
 

@@ -7,12 +7,12 @@
 # server（drives-config.json 的 mountPath）不认盘。
 #
 # 用法：
-#   scripts/check-mounts.sh                # 默认读 ~/Server/drives-config.json（部署机）
+#   scripts/check-mounts.sh                # 默认读 Next 配置目录的 drives-config.json
 #   scripts/check-mounts.sh <config-path>  # 指定 drives-config.json 位置
 set -u
 
 MNT_DIR="${HOME}/mnt"
-CONFIG="${1:-${HOME}/Server/drives-config.json}"
+CONFIG="${1:-${HOME}/Library/Application Support/HomeAvServer/config/drives-config.json}"
 NAS_NAME="${SMB_SERVER:-<SMB_SERVER>}"
 
 if [ ! -f "$CONFIG" ]; then

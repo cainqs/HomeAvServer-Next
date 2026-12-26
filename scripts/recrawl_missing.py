@@ -31,10 +31,10 @@ recrawl_missing.py — 补爬缺失元数据（独立脚本，不经过运行中
   - --no-local：完全不用本地清单，回到旧行为（全库）。
   - --local-file <json>：用本地 JSON 文件代替 Redis（数组元素为 {"Code": ...} 或字符串）。
   - Redis 来源优先级：--redis <host:port> < 环境变量 RECRAWL_REDIS
-    < ~/Server/appsettings.json 的 Crawler:RedisConnection。
+    < ~/Library/Application Support/HomeAvServer/config/appsettings.json 的 Crawler:RedisConnection。
 
 配置优先级（低→高）：
-  ~/Server/appsettings.json 的 Crawler: 段（部署机默认） < 环境变量 < 命令行参数
+  ~/Library/Application Support/HomeAvServer/config/appsettings.json 的 Crawler: 段（部署机默认） < 环境变量 < 命令行参数
 
 环境变量：
   PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE
@@ -74,7 +74,7 @@ from bs4 import BeautifulSoup
 DEFAULT_FLARESOLVERR_URL = "http://127.0.0.1:9099/v1"
 DEFAULT_DELAY = 0.2
 DEFAULT_WORKERS = 4
-DEPLOY_APPSETTINGS = os.path.expanduser("~/Server/appsettings.json")
+DEPLOY_APPSETTINGS = os.path.expanduser("~/Library/Application Support/HomeAvServer/config/appsettings.json")
 BASE_URL = "https://www.javlibrary.com/cn"
 
 # 直连被 Cloudflare / 站点拦截时的特征（与 C# 原逻辑一致）
