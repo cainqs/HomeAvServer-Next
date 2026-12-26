@@ -370,6 +370,46 @@ public class JavBusService : ISourceFetcher
         return video;
     }
 
+    /// <summary>
+    /// URL 任务入口：抓取一次 HTML，按页面结构自动区分详情页和列表页。
+    /// 详情页直接解析并入库；列表页返回本页基础条目以及站点分页的 next 链接。
+    /// </summary>
+    public async Task<CrawlUrlPageResult> GetUrlPageAsync(string url, CancellationToken ct = default, int taskId = 0)
+    {
+        url = CrawlUrlHelper.NormalizeAbsoluteUrl(url);
+        if (url.Length == 0) return new CrawlUrlPageResult();
+
+        var html = await FetchUrl(url, ct);
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+
+        if (CrawlUrlHelper.IsJavBusDetailDocument(doc))
+        {
+            var video = ParseVideoDetail(html, url);
+            if (video != null) await _databaseService.UpsertVideo(video);
+            return new CrawlUrlPageResult
+            {
+                Kind = video == null ? "unknown" : "detail",
+                Video = video,
+                CurrentPage = 1
+            };
+        }
+
+        var page = CrawlUrlHelper.GetPageNumber(url, SourceKey);
+        var list = ParseVideoList(html, page);
+        var next = CrawlUrlHelper.GetJavBusNextPageUrl(doc, url);
+        _logger.LogInformation("JavBus URL page {Url}: list page {Page}, {Count} items, hasNext={HasNext}",
+            url, page, list.Videos.Count, next.Length > 0);
+        return new CrawlUrlPageResult
+        {
+            Kind = list.Videos.Count > 0 || next.Length > 0 ? "list" : "unknown",
+            Videos = list.Videos,
+            CurrentPage = page,
+            TotalPages = list.TotalPages,
+            NextPageUrl = next
+        };
+    }
+
     private VideoPageResult ParseVideoList(string html, int page)
     {
         var result = new VideoPageResult

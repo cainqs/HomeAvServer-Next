@@ -7,6 +7,8 @@ namespace JavLibraryCrawler.Models;
 public class TabsCrawlRequest
 {
     public List<TabItem> Items { get; set; } = new();
+    /// <summary>列表页最多抓取页数；null 表示一直翻到站点末页。</summary>
+    public int? MaxPages { get; set; }
 }
 
 public class TabItem

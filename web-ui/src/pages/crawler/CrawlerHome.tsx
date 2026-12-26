@@ -15,10 +15,16 @@ interface TabItem {
 }
 
 function classify(url: string): string | null {
-  const host = url.toLowerCase()
-  if (host.includes('javlibrary')) return 'javlibrary'
-  if (host.includes('javbus')) return 'javbus'
-  return null
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    const host = u.hostname.toLowerCase().replace(/\.$/, '')
+    if (host === 'javlibrary.com' || host.endsWith('.javlibrary.com')) return 'javlibrary'
+    if (host === 'javbus.com' || host.endsWith('.javbus.com')) return 'javbus'
+    return null
+  } catch {
+    return null
+  }
 }
 
 export function CrawlerHome() {
@@ -29,6 +35,7 @@ export function CrawlerHome() {
   const [msg, setMsg] = useState('')
   const [error, setError] = useState('')
   const [urls, setUrls] = useState('')
+  const [maxPages, setMaxPages] = useState('')
   const [importing, setImporting] = useState(false)
   const [importMsg, setImportMsg] = useState('')
   const [importError, setImportError] = useState('')
@@ -57,12 +64,21 @@ export function CrawlerHome() {
 
   async function startImport() {
     const lines = urls
-      .split(/\n|,/)
+      .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean)
     if (lines.length === 0) {
       setImportError('请粘贴至少一个 javlibrary / javbus URL')
       return
+    }
+    let pageLimit: number | null = null
+    if (maxPages.trim()) {
+      const parsed = Number(maxPages)
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 2000) {
+        setImportError('列表最高抓取页数必须是 1–2000 的整数；留空表示翻完所有页')
+        return
+      }
+      pageLimit = parsed
     }
     const items: TabItem[] = []
     const skipped: string[] = []
@@ -81,9 +97,11 @@ export function CrawlerHome() {
     try {
       const res = await post<{ taskId: number; taskName: string; message: string }>('/api/tasks/crawl/tabs', {
         items,
+        maxPages: pageLimit,
       })
       const skippedNote = skipped.length > 0 ? `（跳过 ${skipped.length} 条非目标链接）` : ''
-      setImportMsg(`已创建任务：${res.taskName ?? res.message}${skippedNote}`)
+      const pageNote = pageLimit == null ? '，列表页将翻到末页' : `，每个列表页最多 ${pageLimit} 页`
+      setImportMsg(`已创建任务：${res.taskName ?? res.message}${skippedNote}${pageNote}`)
       setUrls('')
       setTimeout(() => navigate(`/crawler/tasks/${res.taskId}`), 800)
     } catch (e) {
@@ -165,7 +183,7 @@ export function CrawlerHome() {
 
         <Card className="md:col-span-2">
           <CardHeader>
-            <CardTitle>从标签页导入（粘贴 URL）</CardTitle>
+            <CardTitle>从 URL 创建任务</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-[var(--text-muted)]">
@@ -186,14 +204,26 @@ export function CrawlerHome() {
               <div className="h-px flex-1 bg-[var(--border)]" /> 或粘贴 URL（免授权兜底）<div className="h-px flex-1 bg-[var(--border)]" />
             </div>
             <p className="text-sm text-[var(--text-muted)]">
-              把 Chrome 里打开的 javlibrary / javbus 详情页 URL 粘贴进来（每行一个，或用逗号分隔），创建一批「按番号抓磁力」任务。
+              每行粘贴一个 javlibrary.com / javbus.com 链接，按回车换行分隔。详情页会抓取该 AV；演员、系列、类型等列表页会从当前页开始逐页翻到末页。非目标域名或无效行会自动跳过，不影响其他链接。
             </p>
             <Textarea
-              rows={5}
-              placeholder={'https://www.javlibrary.com/cn/?v=...\nhttps://www.javbus.com/...'}
+              rows={6}
+              placeholder={'https://www.javlibrary.com/cn/?v=...\nhttps://www.javlibrary.com/cn/vl_star.php?s=...\nhttps://www.javbus.com/ABF-411\nhttps://www.javbus.com/star/ws2'}
               value={urls}
               onChange={(e) => setUrls(e.target.value)}
             />
+            <div className="max-w-xs space-y-1.5">
+              <Label>每个列表页最多抓取页数（可选）</Label>
+              <Input
+                type="number"
+                min={1}
+                max={2000}
+                placeholder="留空 = 翻完所有页"
+                value={maxPages}
+                onChange={(e) => setMaxPages(e.target.value)}
+              />
+              <p className="text-xs text-[var(--text-muted)]">仅对列表页生效；详情页始终只处理当前 AV。列表有数百页时建议填写上限。</p>
+            </div>
             <Button onClick={startImport} disabled={importing} className="w-full">
               {importing ? (
                 '创建中...'
