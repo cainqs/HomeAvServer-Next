@@ -76,6 +76,14 @@
     getLocalService: function () { return send('getLocalService', {}); },
     pickFolder: function (opts) { return send('pickFolder', opts || {}); },
     minimizeWindow: function () { return send('minimizeWindow', {}); },
+    hideSpotlight: function () {
+      // 独立 Spotlight 面板关闭：fire-and-forget，避免回复被发往主窗口。
+      try {
+        if (wk) wk.postMessage({ id: 0, method: 'hideSpotlight', params: {} });
+        else wv2.postMessage({ id: 0, method: 'hideSpotlight', params: {} });
+      } catch (e) { /* ignore */ }
+      return Promise.resolve(true);
+    },
     playLocalPath: function (path) { return send('playLocalPath', { path: path }); },
     playLocalPaths: function (paths) { return send('playLocalPaths', { paths: paths || [] }); }
   };

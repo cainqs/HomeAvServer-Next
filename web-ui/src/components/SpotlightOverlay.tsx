@@ -6,6 +6,7 @@ import { Spinner } from './ui/spinner'
 import { getMountPrefix, setMountPrefix, setMountRoot } from './player/playLocal'
 import { playSingleLocal } from './player/playPlaylist'
 import { formatSize } from '../lib/utils'
+import { getDesktopNative } from '../lib/desktop'
 
 interface SpotlightMatch {
   code: string
@@ -24,8 +25,8 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
 }
 
-export function SpotlightOverlay() {
-  const [open, setOpen] = useState(false)
+export function SpotlightOverlay({ standalone = false }: { standalone?: boolean }) {
+  const [open, setOpen] = useState(standalone)
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<SpotlightMatch[]>([])
   const [selected, setSelected] = useState(0)
@@ -45,6 +46,9 @@ export function SpotlightOverlay() {
     setStatus('idle')
     setError('')
     setPlaying(false)
+    if (standalone) {
+      try { void getDesktopNative()?.hideSpotlight?.() } catch { /* ignore */ }
+    }
   }
 
   function show() {
@@ -190,7 +194,11 @@ export function SpotlightOverlay() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-[2px]"
+      className={
+        standalone
+          ? 'fixed inset-0 z-[100] flex items-start justify-center bg-[#14161a] p-2'
+          : 'fixed inset-0 z-[100] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-[2px]'
+      }
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close()
       }}
@@ -199,7 +207,9 @@ export function SpotlightOverlay() {
         role="dialog"
         aria-modal="true"
         aria-label="番号模糊查找"
-        className="w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] shadow-2xl shadow-black/40"
+        className={`w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] ${
+          standalone ? '' : 'shadow-2xl shadow-black/40'
+        }`}
       >
         <div className="flex items-center gap-3 border-b border-[var(--border)] px-4">
           <Search size={21} className="shrink-0 text-[var(--text-muted)]" />

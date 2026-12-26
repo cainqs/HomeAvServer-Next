@@ -33,6 +33,11 @@ private func homeAvSpotlightHotKeyHandler(
     return noErr
 }
 
+private final class SpotlightPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     private let store = DesktopConfigStore()
     private var service: ServiceManager!
@@ -50,6 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var spotlightLocalMonitor: Any?
     private var spotlightGlobalHotKeyRegistered = false
     private var pendingSpotlightOpen = false
+    private var spotlightPanel: SpotlightPanel?
+    private var spotlightWebView: WKWebView?
+    private var previousSpotlightApplication: NSRunningApplication?
+    private var restoreMainWindowAfterSpotlight = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         service = ServiceManager(store: store)
@@ -250,15 +259,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     fileprivate func openSpotlightFromHotKey() {
-        showWindow()
+        if let panel = spotlightPanel, panel.isVisible {
+            hideSpotlightPanel()
+            return
+        }
+        let panel = ensureSpotlightPanel()
+        positionSpotlightPanel(panel)
+
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+        let previous = NSWorkspace.shared.frontmostApplication
+        if previous?.processIdentifier != selfPid {
+            previousSpotlightApplication = previous
+            restoreMainWindowAfterSpotlight = window.isVisible
+            if window.isVisible { window.orderOut(nil) }
+        } else {
+            previousSpotlightApplication = nil
+            restoreMainWindowAfterSpotlight = false
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
         pendingSpotlightOpen = true
         dispatchSpotlightOpenIfReady()
     }
 
+    private func ensureSpotlightPanel() -> SpotlightPanel {
+        if let existing = spotlightPanel { return existing }
+        let panel = SpotlightPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 610),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.backgroundColor = NSColor(calibratedRed: 20 / 255, green: 22 / 255, blue: 26 / 255, alpha: 1)
+        panel.hasShadow = true
+        panel.isOpaque = true
+        panel.isReleasedWhenClosed = false
+
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let ucc = config.userContentController
+        ucc.add(self, name: "homeav")
+        if !bridgeScriptSource.isEmpty {
+            ucc.addUserScript(WKUserScript(source: bridgeScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.autoresizingMask = [.width, .height]
+        if #available(macOS 12.0, *) {
+            wv.underPageBackgroundColor = NSColor(calibratedRed: 20 / 255, green: 22 / 255, blue: 26 / 255, alpha: 1)
+        }
+        panel.contentView = wv
+        spotlightPanel = panel
+        spotlightWebView = wv
+
+        let cfg = store.read()
+        let portal = normalizedPortalUrl(cfg).trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !portal.isEmpty, let url = URL(string: portal + "/spotlight") {
+            wv.load(URLRequest(url: url))
+        }
+        return panel
+    }
+
+    private func positionSpotlightPanel(_ panel: NSPanel) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let vf = screen.visibleFrame
+        let size = panel.frame.size
+        let topInset = min(120, max(64, vf.height * 0.11))
+        panel.setFrameOrigin(NSPoint(x: vf.midX - size.width / 2, y: vf.maxY - topInset - size.height))
+    }
+
+    private func hideSpotlightPanel() {
+        spotlightPanel?.orderOut(nil)
+        pendingSpotlightOpen = false
+        let previous = previousSpotlightApplication
+        previousSpotlightApplication = nil
+        let restoreMain = restoreMainWindowAfterSpotlight
+        restoreMainWindowAfterSpotlight = false
+        if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previous.activate(options: [.activateIgnoringOtherApps])
+            if restoreMain {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.window.orderBack(nil)
+                }
+            }
+        } else if restoreMain {
+            window.orderBack(nil)
+        }
+    }
+
     private func dispatchSpotlightOpenIfReady(attempt: Int = 0) {
-        guard pendingSpotlightOpen else { return }
+        guard pendingSpotlightOpen, let target = spotlightWebView else { return }
         let js = "window.__homeavOpenSpotlight ? (window.__homeavOpenSpotlight(), true) : false"
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
+        target.evaluateJavaScript(js) { [weak self] result, _ in
             guard let self else { return }
             if (result as? Bool) == true {
                 self.pendingSpotlightOpen = false
@@ -847,6 +944,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 }
             }
             reply(id, ok: true, result: true)
+        case "hideSpotlight":
+            DispatchQueue.main.async { self.hideSpotlightPanel() }
         default:
             reply(id, ok: false, error: "未知的原生方法：\(method)")
         }
@@ -969,7 +1068,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - WKNavigationDelegate (downloads / external links)
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === self.webView {
+        if webView === self.spotlightWebView {
             dispatchSpotlightOpenIfReady()
         }
     }
@@ -1049,6 +1148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
         if isBenignNavigationError(error) { return }
         logWebViewError("didFail", error)
         if !didInitialLoad { return }
@@ -1056,6 +1156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
         if isBenignNavigationError(error) { return }
         logWebViewError("didFailProvisional", error)
         errorPage("无法连接服务器", "\(error.localizedDescription)（\(webView.url?.absoluteString ?? "")）")
