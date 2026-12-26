@@ -33,6 +33,8 @@ public class AvFileSyncService : BackgroundService
 {
     public static readonly TimeSpan Interval = TimeSpan.FromHours(2);
     private static readonly TimeSpan CloudScanTimeout = TimeSpan.FromMinutes(60);
+    private static readonly TimeSpan StartupRetryDelay = TimeSpan.FromSeconds(20);
+    private const int StartupMaxAttempts = 8;
     /// <summary>定时自动唤醒（AutoWakeOnSync 开启）时等待 Windows 主机上线的上限。</summary>
     public static readonly TimeSpan AutoWakeWaitTimeout = TimeSpan.FromMinutes(3);
     private const string ScheduledReason = "定时";
@@ -74,7 +76,7 @@ public class AvFileSyncService : BackgroundService
         _logger.LogInformation("AV 文件索引同步服务启动：启动扫描一次，之后每 {Hours} 小时一次", Interval.TotalHours);
         if (stoppingToken.IsCancellationRequested) return;
 
-        await RunCycleAsync("启动", stoppingToken);
+        await RunStartupCycleAsync(stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -104,6 +106,42 @@ public class AvFileSyncService : BackgroundService
         {
             _logger.LogWarning(ex, "AV 文件索引同步周期异常（{Reason}）", reason);
         }
+    }
+
+    private async Task RunStartupCycleAsync(CancellationToken ct)
+    {
+        try
+        {
+            // 开机时本地 SMB 挂载可能晚于引擎启动；本地来源失败时在后台有界重试，
+            // 不等待 115 扫描结束，也不覆盖任何旧索引。
+            await Task.WhenAll(
+                RunEverythingStartupWithRetryAsync(ct),
+                Run115ScanAsync("启动", ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AV 文件索引启动同步异常");
+        }
+    }
+
+    private async Task<ScanOutcome> RunEverythingStartupWithRetryAsync(CancellationToken ct)
+    {
+        ScanOutcome outcome = new() { Source = AvFileSources.Everything, Success = false };
+        for (var attempt = 1; attempt <= StartupMaxAttempts; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var reason = attempt == 1 ? "启动" : $"启动重试 {attempt}/{StartupMaxAttempts}";
+            outcome = await RunEverythingScanAsync(reason, ct);
+            if (outcome.Success || outcome.Skipped || outcome.HostOffline) return outcome;
+            if (attempt >= StartupMaxAttempts) return outcome;
+
+            _logger.LogInformation(
+                "本地索引启动扫描暂未成功，{Delay}s 后重试（{Attempt}/{MaxAttempts}）：{Message}",
+                StartupRetryDelay.TotalSeconds, attempt + 1, StartupMaxAttempts, outcome.Message);
+            await Task.Delay(StartupRetryDelay, ct);
+        }
+        return outcome;
     }
 
     /// <summary>按来源执行一次扫描（供 API 手动触发）。</summary>
