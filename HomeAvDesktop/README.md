@@ -13,7 +13,7 @@
 
 - **加载行为**：`server` 模式自动拉起 `HomeAvServerLauncher --mode server --no-open --data-dir <dataDir>` 并等待门户就绪后加载；`client` 模式加载配置的外部服务器门户地址，同时自动拉起本机文件服务 `HomeAvServerLauncher --mode client --server-url <url> --no-open --data-dir <dataDir>`（仅监听 127.0.0.1，运行 Headless 引擎的 `--client-files` 模式）。启动中显示加载页（可重试）。
 - **客户端/服务器文件管理分离（client 模式）**：客户端有独立的本机驱动器/文件夹配置（`<dataDir>/client-config/drives-config.json`，不与服务器共享/同步，也不调用服务器文件 API）；配置用于全局去重、卡片库、补封面、番号播放索引等批量扫描功能，清理/重命名/选择保留/最近播放等在各自页面自由选择任意本机文件夹即可（非 Windows 上未配置的文件夹，整理目标目录取所选文件夹的父目录，不会落到 `/`）。所有文件读写/扫描/删除/重命名/播放清单/缩略图在本机文件服务执行；DB 元数据、播放次数、番号解析等非文件信息仍从服务器获取；本机文件变更后异步通知服务器刷新其自身索引（服务器仍只扫描自己配置的盘）。本机索引可选「内置本机扫描」或「Everything HTTP」（配置中心「本机文件索引（客户端）」卡片）。**文件控制开关**：服务器配置中心的「文件控制功能（服务器）」默认关闭，只控制服务器 Web 端；客户端的「在本机客户端提供文件控制功能」默认开启（存于 `client-files.json` 的 `fileControlEnabled`），独立控制客户端，不受服务器开关影响。本机开关关闭时客户端隐藏清理/重命名/保留/去重等修改文件入口/删除按钮并由本机服务返回 403；补封面、番号播放等读取类功能不受影响。Web 门户（普通浏览器）始终使用服务器端配置与文件。
-- **原生桥**（`window.homeAvNative`）：`getConfig/saveConfig/getStatus/startService/stopService/restartService/reconnect/quit/openExternal/openLogs/reload/showWindow/prepareExtension/openChromeExtensions/deleteFiles/openLocalPlaylist/getLocalService`。`getLocalService` 返回本机文件服务 `{ok, mode, url, token, port, error}`（仅 client 模式提供），前端据此把文件类 `/api/*` 路由到本机服务。
+- **原生桥**（`window.homeAvNative`）：`getConfig/saveConfig/getStatus/startService/stopService/restartService/reconnect/quit/openExternal/openLogs/reload/showWindow/hideSpotlight/resizeSpotlight/prepareExtension/openChromeExtensions/deleteFiles/openLocalPlaylist/getLocalService`。`getLocalService` 返回本机文件服务 `{ok, mode, url, token, port, error}`（仅 client 模式提供），前端据此把文件类 `/api/*` 路由到本机服务。
 - **托盘 / 菜单栏**：显示主窗口、打开网页版、启动/重连服务、重新加载、打开日志目录、退出。
 - **关闭行为**（配置中心 `/config` 「桌面应用（WebView 壳）」区域，或 `desktop.json`）：
   - `closeBehavior = tray`（默认）：关闭窗口只隐藏到托盘（Windows）/ 菜单栏（macOS），服务继续运行；
@@ -23,7 +23,7 @@
   - `stopServiceOnExit`：退出 App 时停止由 App 拉起的服务（通过 stdin 写 `quit`，启动器优雅停止 引擎→Redis→PostgreSQL→Bark / 本机文件服务，超时才强杀）。
 - **单实例（Windows）**：`HomeAvDesktop.exe` 通过命名互斥量（`Local\HomeAvDesktop.SingleInstance`）保证同一会话只运行一个实例；开机自启或已在托盘隐藏时再次启动不会叠加第二个进程，而是通知已运行实例显示主窗口并立即退出。macOS 壳依赖 LaunchServices 的默认单实例行为。
 - **配置中心桌面区**：编辑运行模式（server/client）、外部服务器地址、桌面壳/启动器端口（portal/management/avPlayer）、关闭行为、三个开关，按钮：保存、保存并应用/重连、启动/停止/重启本机服务、打开日志目录、退出应用。
-- **Spotlight 番号快速查找**：macOS 注册全局 `⌘\``（Carbon `RegisterEventHotKey`，注册失败退回 App 内本地监听），Windows 注册全局 `Ctrl+\``（`RegisterHotKey`）；触发时只显示独立无边框浮动面板加载门户 `/spotlight`，不调用主窗口显示/激活。面板内输入番号/片段调用 `/api/spotlight/search` 做模糊匹配，最多 8 项；方向键选择并显示本地同名封面缩略图，仅 `Space` 调用现有本地播放链路，`Enter` 留给中文输入法；`Esc` 由 macOS `NSEvent` 本地监听/Windows `IMessageFilter` 在原生层捕获并隐藏面板，恢复之前的前台应用，再次按全局热键可切换隐藏。原生桥请求 id 使用随机起点，并按发起消息的 WebView 路由异步回复，保证独立面板可正常调用 `getLocalService` 读取客户端本机索引。
+- **Spotlight 番号快速查找**：macOS 注册全局 `⌘\``（Carbon `RegisterEventHotKey`，注册失败退回 App 内本地监听），Windows 注册全局 `Ctrl+\``（`RegisterHotKey`）；触发时只显示独立无边框浮动面板加载门户 `/spotlight`，不调用主窗口显示/激活。面板宽度 840px，无结果时保持单行输入框高度，有结果后通过 `resizeSpotlight` 保持顶部位置不变并向下扩展，最多 8 项完整展示不滚动。面板内输入番号/片段调用 `/api/spotlight/search` 做模糊匹配，最多 8 项；方向键选择并显示本地同名封面缩略图，仅 `Space` 调用现有本地播放链路，`Enter` 留给中文输入法；`Esc` 由 macOS `NSEvent` 本地监听/Windows `IMessageFilter` 在原生层捕获并隐藏面板，恢复之前的前台应用，再次按全局热键可切换隐藏。原生桥请求 id 使用随机起点，并按发起消息的 WebView 路由异步回复，保证独立面板可正常调用 `getLocalService` 读取客户端本机索引。
 - **配置备份 / 恢复**：备份页通过 `getLocalService` 自动识别当前端；client 模式只备份/恢复 `<dataDir>/client-config/*.json` 与客户端 `launcher.json`/`desktop.json`，server 模式只处理服务端配置。备份 manifest 带 `scope: client|server`，界面显示当前范围并拒绝跨端恢复。
 - **WebView 权限处理**：
   - 文件上传（初始化向导的 zip 选择）→ 原生文件选择器；

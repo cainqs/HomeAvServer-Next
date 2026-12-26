@@ -85,6 +85,14 @@
       } catch (e) { /* ignore */ }
       return Promise.resolve(true);
     },
+    resizeSpotlight: function (height) {
+      // 保持面板顶部不动，仅按网页内容调整底部高度。
+      try {
+        if (wk) wk.postMessage({ id: 0, method: 'resizeSpotlight', params: { height: height } });
+        else wv2.postMessage({ id: 0, method: 'resizeSpotlight', params: { height: height } });
+      } catch (e) { /* ignore */ }
+      return Promise.resolve(true);
+    },
     playLocalPath: function (path) { return send('playLocalPath', { path: path }); },
     playLocalPaths: function (paths) { return send('playLocalPaths', { paths: paths || [] }); }
   };

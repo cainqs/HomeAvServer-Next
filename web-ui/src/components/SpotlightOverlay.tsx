@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Play, Search, X } from 'lucide-react'
 import { post } from '../api/client'
 import { Cover } from './Cover'
@@ -26,6 +26,7 @@ function fileName(path: string): string {
 }
 
 export function SpotlightOverlay({ standalone = false }: { standalone?: boolean }) {
+  const nativePanel = standalone && getDesktopNative() !== null
   const [open, setOpen] = useState(standalone)
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<SpotlightMatch[]>([])
@@ -34,8 +35,33 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
   const [error, setError] = useState('')
   const [playing, setPlaying] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const sequenceRef = useRef(0)
   const selectedMatch = matches[selected] ?? null
+
+  useLayoutEffect(() => {
+    if (!nativePanel || !open || !dialogRef.current) return
+    const dialog = dialogRef.current
+    let frame = 0
+
+    const reportHeight = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const height = Math.ceil(dialog.getBoundingClientRect().height)
+        if (height > 0) {
+          try { void getDesktopNative()?.resizeSpotlight?.(height) } catch { /* ignore */ }
+        }
+      })
+    }
+
+    reportHeight()
+    const observer = new ResizeObserver(reportHeight)
+    observer.observe(dialog)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [nativePanel, open])
 
   function close() {
     sequenceRef.current++
@@ -58,6 +84,9 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
     setStatus('idle')
     setQuery('')
     setOpen(true)
+    if (nativePanel) {
+      try { void getDesktopNative()?.resizeSpotlight?.(68) } catch { /* ignore */ }
+    }
     requestAnimationFrame(() => {
       inputRef.current?.focus()
       inputRef.current?.select()
@@ -196,7 +225,7 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
     <div
       className={
         standalone
-          ? 'fixed inset-0 z-[100] flex items-start justify-center bg-[#14161a] p-2'
+          ? 'fixed inset-0 z-[100] flex items-start justify-center overflow-hidden bg-[#14161a]'
           : 'fixed inset-0 z-[100] flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-[2px]'
       }
       onMouseDown={(e) => {
@@ -204,10 +233,11 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="番号模糊查找"
-        className={`w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] ${
+        className={`w-full max-w-[840px] overflow-hidden rounded-2xl border border-white/15 bg-[var(--bg-card)] ${
           standalone ? '' : 'shadow-2xl shadow-black/40'
         }`}
       >
@@ -234,19 +264,19 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
           </button>
         </div>
 
-        {status === 'idle' && (
+        {!nativePanel && status === 'idle' && (
           <div className="px-5 py-4 text-sm text-[var(--text-muted)]">
             输入番号或片段即自动模糊查找所有本地文件，最多显示 8 个结果。
           </div>
         )}
 
-        {status === 'searching' && matches.length === 0 && (
+        {!nativePanel && status === 'searching' && matches.length === 0 && (
           <div className="flex items-center gap-2 px-5 py-4 text-sm text-[var(--text-muted)]">
             <Spinner className="h-4 w-4" /> 正在模糊搜索本地索引…
           </div>
         )}
 
-        {status === 'not-found' && (
+        {!nativePanel && status === 'not-found' && (
           <div className="px-5 py-4 text-sm text-[var(--text-muted)]">没有找到匹配的本地番号：{query.trim()}</div>
         )}
 
@@ -254,7 +284,11 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
 
         {matches.length > 0 && (
           <div className="grid min-h-0 sm:grid-cols-[minmax(0,1fr)_20rem]">
-            <div className="max-h-[52vh] space-y-1 overflow-y-auto border-b border-[var(--border)] p-2 sm:border-b-0 sm:border-r">
+            <div
+              className={`space-y-1 border-b border-[var(--border)] p-2 sm:border-b-0 sm:border-r ${
+                nativePanel ? '' : 'max-h-[52vh] overflow-y-auto'
+              }`}
+            >
               {matches.map((m, index) => {
                 const active = index === selected
                 return (
@@ -264,7 +298,7 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
                     type="button"
                     onMouseEnter={() => setSelected(index)}
                     onClick={() => void playMatch(m)}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition ${
                       active ? 'bg-[var(--accent-soft)] text-[var(--text)]' : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
@@ -310,12 +344,14 @@ export function SpotlightOverlay({ standalone = false }: { standalone?: boolean 
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
-          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">↑ ↓</kbd> 选择</span>
-          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Space</kbd> 播放</span>
-          <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Esc</kbd> 关闭</span>
-          <span className="ml-auto">最多 8 个结果</span>
-        </div>
+        {(!nativePanel || matches.length > 0) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
+            <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">↑ ↓</kbd> 选择</span>
+            <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Space</kbd> 播放</span>
+            <span><kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-sans">Esc</kbd> 关闭</span>
+            <span className="ml-auto">最多 8 个结果</span>
+          </div>
+        )}
       </div>
     </div>
   )

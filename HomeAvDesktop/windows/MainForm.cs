@@ -122,6 +122,7 @@ public sealed class MainForm : Form, IMessageFilter
             return;
         }
         var form = EnsureSpotlightWindow();
+        ResizeSpotlightWindow(68);
         PositionSpotlightWindow(form);
         form.Show();
         form.TopMost = true;
@@ -135,8 +136,8 @@ public sealed class MainForm : Form, IMessageFilter
         var form = new Form
         {
             Text = "HomeAV Spotlight",
-            Width = 900,
-            Height = 610,
+            Width = 840,
+            Height = 68,
             FormBorderStyle = FormBorderStyle.None,
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual,
@@ -200,6 +201,15 @@ public sealed class MainForm : Form, IMessageFilter
         var area = screen.WorkingArea;
         var topInset = Math.Min(120, Math.Max(64, (int)(area.Height * 0.11)));
         form.Location = new Point(area.Left + (area.Width - form.Width) / 2, area.Top + topInset);
+    }
+
+    private void ResizeSpotlightWindow(double requestedHeight)
+    {
+        if (_spotlightForm == null || _spotlightForm.IsDisposed) return;
+        var area = Screen.FromControl(_spotlightForm).WorkingArea;
+        var maxHeight = Math.Min(760, Math.Max(68, area.Bottom - _spotlightForm.Top));
+        var height = (int)Math.Ceiling(Math.Clamp(requestedHeight, 68, maxHeight));
+        _spotlightForm.SetBounds(_spotlightForm.Left, _spotlightForm.Top, _spotlightForm.Width, height);
     }
 
     private void HideSpotlightWindow()
@@ -1286,6 +1296,13 @@ public sealed class MainForm : Form, IMessageFilter
             case "hideSpotlight":
                 Ui(HideSpotlightWindow);
                 break;
+
+            case "resizeSpotlight":
+            {
+                var spotlightHeight = ParamInt(p, "height", 68);
+                Ui(() => ResizeSpotlightWindow(spotlightHeight));
+                break;
+            }
 
             case "prepareExtension":
                 Task.Run(() => PrepareExtension(id));
