@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
@@ -42,6 +43,7 @@ public sealed class MainForm : Form
     private Form _spotlightForm;
     private WebView2 _spotlightWebView;
     private bool _spotlightHotKeyRegistered;
+    private readonly ConcurrentDictionary<long, CoreWebView2> _replyTargets = new();
 
     public MainForm(EventWaitHandle showWindowEvent = null)
     {
@@ -880,6 +882,7 @@ public sealed class MainForm : Form
         var id = root["id"] is JsonValue idv && idv.TryGetValue<long>(out var li) ? li : 0;
         var method = root["method"] is JsonValue mv && mv.TryGetValue<string>(out var ms) ? ms : "";
         var p = root["params"] as JsonObject ?? new JsonObject();
+        if (id != 0 && sender is CoreWebView2 source) _replyTargets[id] = source;
         HandleBridge(id, method, p);
     }
 
@@ -889,9 +892,12 @@ public sealed class MainForm : Form
         if (ok) payload["result"] = result ?? JsonValue.Create((string)null);
         else payload["error"] = error ?? "unknown error";
         var json = payload.ToJsonString();
+        CoreWebView2 target = null;
+        if (id != 0) _replyTargets.TryRemove(id, out target);
+        target ??= _webView?.CoreWebView2;
         Ui(() =>
         {
-            try { _webView.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
+            try { target?.PostWebMessageAsJson(json); } catch { }
         });
     }
 

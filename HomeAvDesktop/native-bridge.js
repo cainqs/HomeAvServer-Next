@@ -10,7 +10,8 @@
   var wv2 = window.chrome && window.chrome.webview && window.chrome.webview.postMessage;
   if (!wk && !wv2) return;
 
-  var seq = 0;
+  // 主窗口与独立 Spotlight 面板各自注入一份桥；随机起点避免两边的请求 id 相撞。
+  var seq = Math.floor(Math.random() * 1000000000);
   var pending = new Map();
 
   function resolveReply(msg) {

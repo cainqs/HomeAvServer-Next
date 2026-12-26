@@ -38,6 +38,11 @@ private final class SpotlightPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private final class WeakWebView {
+    weak var value: WKWebView?
+    init(_ value: WKWebView) { self.value = value }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     private let store = DesktopConfigStore()
     private var service: ServiceManager!
@@ -59,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var spotlightWebView: WKWebView?
     private var previousSpotlightApplication: NSRunningApplication?
     private var restoreMainWindowAfterSpotlight = false
+    private let replyTargetsLock = NSLock()
+    private var replyTargets: [Int: WeakWebView] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         service = ServiceManager(store: store)
@@ -695,16 +702,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let id = (body["id"] as? NSNumber)?.intValue ?? 0
         let method = body["method"] as? String ?? ""
         let params = body["params"] as? [String: Any] ?? [:]
+        if id != 0, let source = message.webView {
+            replyTargetsLock.lock()
+            replyTargets[id] = WeakWebView(source)
+            replyTargetsLock.unlock()
+        }
         handleBridge(id: id, method: method, params: params)
     }
 
     private func reply(_ id: Int, ok: Bool, result: Any? = nil, error: String? = nil) {
+        replyTargetsLock.lock()
+        let target = replyTargets.removeValue(forKey: id)?.value ?? webView
+        replyTargetsLock.unlock()
         let dispatch = {
             var payload: [String: Any] = ["id": id, "ok": ok]
             if ok { payload["result"] = result ?? NSNull() } else { payload["error"] = error ?? "unknown error" }
             guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
                   let json = String(data: data, encoding: .utf8) else { return }
-            self.webView.evaluateJavaScript("window.__homeavNativeReply(\(json));", completionHandler: nil)
+            target?.evaluateJavaScript("window.__homeavNativeReply(\(json));", completionHandler: nil)
         }
         if Thread.isMainThread { dispatch() } else { DispatchQueue.main.async(execute: dispatch) }
     }
