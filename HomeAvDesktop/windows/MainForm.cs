@@ -39,6 +39,8 @@ public sealed class MainForm : Form
     private CoreWebView2Environment _webViewEnv;
     private Form _detailForm;
     private WebView2 _detailWebView;
+    private Form _spotlightForm;
+    private WebView2 _spotlightWebView;
     private bool _spotlightHotKeyRegistered;
 
     public MainForm(EventWaitHandle showWindowEvent = null)
@@ -96,24 +98,115 @@ public sealed class MainForm : Form
         base.WndProc(ref m);
     }
 
-    private async void OpenSpotlightFromHotKey()
+    private void OpenSpotlightFromHotKey()
     {
-        ShowMainWindow();
-        for (var attempt = 0; attempt < 30 && !IsDisposed; attempt++)
+        if (_spotlightForm != null && !_spotlightForm.IsDisposed && _spotlightForm.Visible)
         {
-            var core = _webView?.CoreWebView2;
-            if (core != null)
-            {
-                try
-                {
-                    var result = await core.ExecuteScriptAsync(
-                        "window.__homeavOpenSpotlight ? (window.__homeavOpenSpotlight(), true) : false");
-                    if (string.Equals(result, "true", StringComparison.OrdinalIgnoreCase)) return;
-                }
-                catch { }
-            }
-            await Task.Delay(200);
+            HideSpotlightWindow();
+            return;
         }
+        var form = EnsureSpotlightWindow();
+        PositionSpotlightWindow(form);
+        form.Show();
+        form.TopMost = true;
+        form.Activate();
+        _ = OpenSpotlightInPanelAsync();
+    }
+
+    private Form EnsureSpotlightWindow()
+    {
+        if (_spotlightForm != null && !_spotlightForm.IsDisposed) return _spotlightForm;
+        var form = new Form
+        {
+            Text = "HomeAV Spotlight",
+            Width = 900,
+            Height = 610,
+            FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual,
+            TopMost = true,
+            BackColor = Color.FromArgb(20, 22, 26),
+            KeyPreview = true
+        };
+        var wv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 26) };
+        form.Controls.Add(wv);
+        _spotlightForm = form;
+        _spotlightWebView = wv;
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                await wv.EnsureCoreWebView2Async(_webViewEnv);
+                var core = wv.CoreWebView2;
+                if (core == null) return;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = true;
+                core.Settings.AreDevToolsEnabled = true;
+                core.Settings.IsSwipeNavigationEnabled = false;
+                if (!string.IsNullOrEmpty(_bridgeScript))
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync(_bridgeScript);
+                core.WebMessageReceived += OnWebMessageReceived;
+                core.NavigationStarting += (_, ev) =>
+                {
+                    if (Uri.TryCreate(ev.Uri, UriKind.Absolute, out var uri))
+                    {
+                        var scheme = uri.Scheme.ToLowerInvariant();
+                        if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob")
+                        {
+                            if (new[] { "iina", "potplayer", "vlc", "magnet", "file" }.Contains(scheme))
+                            {
+                                ev.Cancel = true;
+                                OpenProtocol(ev.Uri);
+                            }
+                        }
+                    }
+                };
+                var cfg = _store.Read();
+                var portal = DesktopConfigStore.NormalizePortalUrl(cfg).Trim().TrimEnd('/');
+                if (!string.IsNullOrEmpty(portal)) core.Navigate(portal + "/spotlight");
+            }
+            catch { HideSpotlightWindow(); }
+        };
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_spotlightForm, form))
+            {
+                _spotlightForm = null;
+                _spotlightWebView = null;
+            }
+        };
+        return form;
+    }
+
+    private void PositionSpotlightWindow(Form form)
+    {
+        var screen = Screen.FromPoint(Cursor.Position);
+        var area = screen.WorkingArea;
+        var topInset = Math.Min(120, Math.Max(64, (int)(area.Height * 0.11)));
+        form.Location = new Point(area.Left + (area.Width - form.Width) / 2, area.Top + topInset);
+    }
+
+    private void HideSpotlightWindow()
+    {
+        if (_spotlightForm == null || _spotlightForm.IsDisposed) return;
+        _spotlightForm.Hide();
+    }
+
+    private async Task<bool> OpenSpotlightInPanelAsync()
+    {
+        if (_spotlightWebView?.CoreWebView2 == null) return false;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            try
+            {
+                var result = await _spotlightWebView.CoreWebView2.ExecuteScriptAsync(
+                    "window.__homeavOpenSpotlight ? (window.__homeavOpenSpotlight(), true) : false");
+                if (string.Equals(result, "true", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            catch { }
+            await Task.Delay(150);
+        }
+        return false;
     }
 
     private void StartSingleInstanceListener(EventWaitHandle showWindowEvent)
@@ -1168,6 +1261,10 @@ public sealed class MainForm : Form
                     catch { }
                 });
                 Reply(id, true, JsonValue.Create(true));
+                break;
+
+            case "hideSpotlight":
+                Ui(HideSpotlightWindow);
                 break;
 
             case "prepareExtension":

@@ -23,7 +23,7 @@
   - `stopServiceOnExit`：退出 App 时停止由 App 拉起的服务（通过 stdin 写 `quit`，启动器优雅停止 引擎→Redis→PostgreSQL→Bark / 本机文件服务，超时才强杀）。
 - **单实例（Windows）**：`HomeAvDesktop.exe` 通过命名互斥量（`Local\HomeAvDesktop.SingleInstance`）保证同一会话只运行一个实例；开机自启或已在托盘隐藏时再次启动不会叠加第二个进程，而是通知已运行实例显示主窗口并立即退出。macOS 壳依赖 LaunchServices 的默认单实例行为。
 - **配置中心桌面区**：编辑运行模式（server/client）、外部服务器地址、桌面壳/启动器端口（portal/management/avPlayer）、关闭行为、三个开关，按钮：保存、保存并应用/重连、启动/停止/重启本机服务、打开日志目录、退出应用。
-- **Spotlight 番号快速查找**：macOS 注册全局 `⌘\``（Carbon `RegisterEventHotKey`，注册失败退回 App 内本地监听），Windows 注册全局 `Ctrl+\``（`RegisterHotKey`）；触发时显示并激活主窗口，再调用网页端 `window.__homeavOpenSpotlight()` 打开悬浮输入框。输入番号/片段调用 `/api/spotlight/search` 做模糊匹配，最多 8 项；方向键选择并显示本地同名封面缩略图，`Space`/`Enter` 调用现有本地播放链路，`Esc` 关闭。
+- **Spotlight 番号快速查找**：macOS 注册全局 `⌘\``（Carbon `RegisterEventHotKey`，注册失败退回 App 内本地监听），Windows 注册全局 `Ctrl+\``（`RegisterHotKey`）；触发时只显示独立无边框浮动面板加载门户 `/spotlight`，不调用主窗口显示/激活。面板内输入番号/片段调用 `/api/spotlight/search` 做模糊匹配，最多 8 项；方向键选择并显示本地同名封面缩略图，`Space`/`Enter` 调用现有本地播放链路；`Esc` 通过原生 `hideSpotlight` 隐藏面板并恢复之前的前台应用，再次按全局热键可切换隐藏。
 - **配置备份 / 恢复**：备份页通过 `getLocalService` 自动识别当前端；client 模式只备份/恢复 `<dataDir>/client-config/*.json` 与客户端 `launcher.json`/`desktop.json`，server 模式只处理服务端配置。备份 manifest 带 `scope: client|server`，界面显示当前范围并拒绝跨端恢复。
 - **WebView 权限处理**：
   - 文件上传（初始化向导的 zip 选择）→ 原生文件选择器；

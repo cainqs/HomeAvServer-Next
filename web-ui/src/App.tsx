@@ -34,6 +34,18 @@ function FileControlDisabledPage() {
 }
 
 export default function App() {
+  const { pathname } = useLocation()
+  if (pathname === '/spotlight') {
+    return (
+      <div className="h-screen w-screen overflow-hidden bg-[#14161a]">
+        <SpotlightOverlay standalone />
+      </div>
+    )
+  }
+  return <MainApp />
+}
+
+function MainApp() {
   const fileControl = useFileControlEnabled()
   const { pathname } = useLocation()
   const onTaskWindow = pathname === '/crawler/tasks-window' || pathname.startsWith('/crawler/tasks-window/')
