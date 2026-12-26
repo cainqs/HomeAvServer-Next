@@ -486,6 +486,46 @@ public class JavLibraryService : ISourceFetcher
     }
 
     /// <summary>
+    /// URL 任务入口：抓取一次 HTML，按页面结构自动区分详情页和列表页。
+    /// 详情页直接解析并入库；列表页只返回本页基础条目和页面自身的下一页地址。
+    /// </summary>
+    public async Task<CrawlUrlPageResult> GetUrlPageAsync(string url, CancellationToken ct = default, int taskId = 0)
+    {
+        url = CrawlUrlHelper.NormalizeAbsoluteUrl(url);
+        if (url.Length == 0) return new CrawlUrlPageResult();
+
+        var (html, _, _) = await FetchUrl(url, ct);
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+
+        if (CrawlUrlHelper.IsJavLibraryDetailDocument(doc))
+        {
+            var video = ParseVideoDetail(html, url);
+            if (video != null) await _databaseService.UpsertVideo(video);
+            return new CrawlUrlPageResult
+            {
+                Kind = video == null ? "unknown" : "detail",
+                Video = video,
+                CurrentPage = 1
+            };
+        }
+
+        var page = CrawlUrlHelper.GetPageNumber(url, SourceKey);
+        var list = ParseVideoList(html, page);
+        var next = CrawlUrlHelper.GetJavLibraryNextPageUrl(doc, url);
+        _logger.LogInformation("JavLibrary URL page {Url}: list page {Page}, {Count} items, totalPages={Total}, hasNext={HasNext}",
+            url, page, list.Videos.Count, list.TotalPages, next.Length > 0);
+        return new CrawlUrlPageResult
+        {
+            Kind = list.Videos.Count > 0 || next.Length > 0 ? "list" : "unknown",
+            Videos = list.Videos,
+            CurrentPage = page,
+            TotalPages = list.TotalPages,
+            NextPageUrl = next
+        };
+    }
+
+    /// <summary>
     /// 获取最新更新的第一页
     /// </summary>
     public async Task<VideoPageResult> GetLatestUpdates()

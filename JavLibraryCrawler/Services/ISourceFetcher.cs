@@ -29,6 +29,23 @@ public interface ISourceFetcher
     /// <summary>按详情页 URL 抓取并返回完整视频信息。</summary>
     Task<Video?> GetVideoByUrl(string url, CancellationToken ct = default);
 
+    /// <summary>
+    /// 按用户提供的 JavLibrary / JavBus URL 抓取一页：自动区分详情页或列表页。
+    /// 详情页返回已入库的 Video；列表页返回基础条目与页面自身的下一页 URL。
+    /// </summary>
+    Task<CrawlUrlPageResult> GetUrlPageAsync(string url, CancellationToken ct = default, int taskId = 0);
+
     /// <summary>按番号搜索（返回 0..N 个匹配视频；调用方负责写入 site 后再入库）。</summary>
     Task<List<Video>> SearchByCode(string code);
+}
+
+/// <summary>URL 任务抓取一页后的结果（detail / list / unknown）。</summary>
+public class CrawlUrlPageResult
+{
+    public string Kind { get; set; } = "unknown";
+    public Video? Video { get; set; }
+    public List<Video> Videos { get; set; } = new();
+    public int CurrentPage { get; set; } = 1;
+    public int TotalPages { get; set; }
+    public string NextPageUrl { get; set; } = "";
 }

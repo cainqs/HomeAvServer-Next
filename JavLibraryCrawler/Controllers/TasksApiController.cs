@@ -290,9 +290,9 @@ public class TasksController : ControllerBase
     }
 
     /// <summary>
-    /// 从 Chrome 打开的标签页 / 粘贴的 URL 发起按番号抓取任务（异步执行）。
-    /// 入参每项含 source（javlibrary/javbus，可为空则由 URL host 推断）与 origin 详情页 URL。
-    /// 服务端对每个番号抓详情入库 + 搜 sukebei 磁力取前 5 条，任务复用现有列表/详情/复制 UI。
+    /// 粘贴的 JavLibrary / JavBus URL 发起任务（异步执行）。每项可为详情页或列表页：
+    /// 详情页抓当前 AV；列表页跟随站点下一页链接，maxPages 为空翻到末页，有值则限制最高页数。
+    /// 非目标域名/非法 URL 在创建前跳过；单个链接失败只记录并继续，不影响整个任务。
     /// </summary>
     [HttpPost("crawl/tabs")]
     public async Task<ActionResult> StartTabsCrawl([FromBody] Models.TabsCrawlRequest request)
@@ -301,30 +301,33 @@ public class TasksController : ControllerBase
         {
             return BadRequest(new { error = "items 不能为空" });
         }
+        if (request.MaxPages.HasValue && (request.MaxPages.Value < 1 || request.MaxPages.Value > 2000))
+        {
+            return BadRequest(new { error = "列表最高抓取页数必须在 1–2000 之间；留空表示翻完所有页" });
+        }
 
-        // 只保留能识别来源的项；source 为空时按 URL host 推断
+        // 只保留严格的 javlibrary.com / javbus.com URL；无效项静默跳过并去重。
         var items = new List<Models.TabItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in request.Items)
         {
-            var source = item.Source.Trim().ToLowerInvariant();
-            if (source != "javbus" && source != "javlibrary")
-            {
-                if (item.Url.Contains("javbus", StringComparison.OrdinalIgnoreCase)) source = "javbus";
-                else if (item.Url.Contains("javlibrary", StringComparison.OrdinalIgnoreCase)) source = "javlibrary";
-                else continue; // 既非 javlibrary 也非 javbus，跳过
-            }
             if (string.IsNullOrWhiteSpace(item.Url)) continue;
+            if (!CrawlUrlHelper.TryClassifySource(item.Url, out var source, out _)) continue;
+            var normalized = CrawlUrlHelper.NormalizeAbsoluteUrl(item.Url);
+            if (normalized.Length == 0) continue;
+            var dedupeKey = normalized.TrimEnd('/');
+            if (!seen.Add(dedupeKey)) continue;
 
-            items.Add(new Models.TabItem { Source = source, Url = item.Url.Trim() });
+            items.Add(new Models.TabItem { Source = source, Url = normalized });
         }
 
         if (items.Count == 0)
         {
-            return BadRequest(new { error = "没有可识别的 javlibrary/javbus 标签页 URL" });
+            return BadRequest(new { error = "没有有效的 javlibrary.com / javbus.com 链接；其他链接已跳过" });
         }
 
-        _logger.LogInformation("StartTabsCrawl called: {Count} items", items.Count);
-        return await LaunchTabsTaskAsync(items);
+        _logger.LogInformation("StartTabsCrawl called: {Count} items, maxPages={MaxPages}", items.Count, request.MaxPages);
+        return await LaunchTabsTaskAsync(items, request.MaxPages, allowListPages: true);
     }
 
     /// <summary>
@@ -348,13 +351,9 @@ public class TasksController : ControllerBase
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var raw in urls)
         {
-            var url = raw.Trim();
+            if (!CrawlUrlHelper.TryClassifySource(raw, out var source, out _)) continue;
+            var url = CrawlUrlHelper.NormalizeAbsoluteUrl(raw);
             if (url.Length == 0 || !seen.Add(url.TrimEnd('/'))) continue;
-
-            string? source = url.Contains("javbus", StringComparison.OrdinalIgnoreCase) ? "javbus"
-                : url.Contains("javlibrary", StringComparison.OrdinalIgnoreCase) ? "javlibrary" : null;
-            if (source == null) continue;
-
             items.Add(new Models.TabItem { Source = source, Url = url });
         }
 
@@ -364,7 +363,8 @@ public class TasksController : ControllerBase
         }
 
         _logger.LogInformation("StartTabsFromChrome found {Count} items", items.Count);
-        return await LaunchTabsTaskAsync(items);
+        // Chrome 标签导入保持旧语义：仅处理详情页，避免把首页/演员列表页误展开成全量任务。
+        return await LaunchTabsTaskAsync(items, maxPages: null, allowListPages: false);
     }
 
     /// <summary>枚举 Google Chrome 全部标签 URL；无法访问（未授权/超时）时返回 null。</summary>
@@ -424,8 +424,8 @@ public class TasksController : ControllerBase
         }
     }
 
-    /// <summary>按 items 列表创建 TABS 任务并异步执行（StartTabsCrawl / StartTabsFromChrome 共用）。</summary>
-    private async Task<ActionResult> LaunchTabsTaskAsync(List<Models.TabItem> items)
+    /// <summary>按 items 列表创建 TABS 任务并异步执行（粘贴 URL / Chrome 标签共用）。</summary>
+    private async Task<ActionResult> LaunchTabsTaskAsync(List<Models.TabItem> items, int? maxPages, bool allowListPages)
     {
         var startTime = DateTime.Now;
         var taskName = $"TABS_{startTime:yyyyMMdd_HHmmss}";
@@ -441,7 +441,7 @@ public class TasksController : ControllerBase
             var ct = CrawlCancellationService.Register(taskId);
             try
             {
-                await crawlService.RunTabsCrawlAsync(items, ct, taskId);
+                await crawlService.RunTabsCrawlAsync(items, ct, taskId, maxPages, allowListPages);
             }
             catch (Exception ex)
             {
@@ -453,7 +453,7 @@ public class TasksController : ControllerBase
             }
         });
 
-        return Ok(new { taskId, taskName, message = "任务已创建" });
+        return Ok(new { taskId, taskName, maxPages, allowListPages, message = "任务已创建" });
     }
 
     /// <summary>

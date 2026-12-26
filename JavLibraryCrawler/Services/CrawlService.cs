@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using JavLibraryCrawler.Models;
 
 namespace JavLibraryCrawler.Services;
@@ -318,103 +319,176 @@ public class CrawlService
         }
     }
 
+    private sealed class TabsCrawlCounters
+    {
+        public int Processed;
+        public int VideosWithMagnets;
+        public int TotalMagnets;
+    }
+
     /// <summary>
-    /// 按「具体 URL / 番号」抓取任务：入参是用户在 Chrome 打开的 javlibrary / javbus 详情页 URL
-    /// （该 URL 由 StartTabsCrawl 预建任务行后传入）。对每个番号：按 URL 归属来源抓详情入库，
-    /// 再搜 sukebei 磁力取前 5 条落库，任务可被列表/详情页复用。
+    /// URL 任务：每个输入 URL 独立处理并容错。详情页抓该 AV；列表页逐页跟随站点 next 链接，
+    /// 默认翻到末页，maxPages 有值时到上限停止。每个 AV 仍取按大小排序的前 5 条磁力。
     /// </summary>
-    public async Task<CrawlResult> RunTabsCrawlAsync(List<TabItem> items, CancellationToken ct, int existingTaskId)
+    public async Task<CrawlResult> RunTabsCrawlAsync(
+        List<TabItem> items,
+        CancellationToken ct,
+        int existingTaskId,
+        int? maxPages = null,
+        bool allowListPages = true)
     {
         var taskId = existingTaskId;
         var taskName = $"TABS_{DateTime.Now:yyyyMMdd_HHmmss}";
         var startTime = DateTime.Now;
-        var processed = 0;
-        var videosWithMagnets = 0;
-        var totalMagnets = 0;
+        var counters = new TabsCrawlCounters();
+        var seenCodes = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        using var detailSemaphore = new SemaphoreSlim(Math.Max(1, CrawlerSetting.BuiltinBrowserConcurrency));
+        using var magnetSemaphore = new SemaphoreSlim(Math.Max(1, CrawlerSetting.MagnetSearchConcurrency));
+        var magnetDelayMs = Math.Max(0, CrawlerSetting.MagnetSearchDelayMs);
 
-        _logger.LogInformation("Started tabs crawl task: {TaskName}, items: {Count}", taskName, items.Count);
-        CrawlTaskLog.Add(taskId, $"开始按标签抓取任务，共 {items.Count} 个番号");
+        _logger.LogInformation("Started URL crawl task: {TaskName}, items: {Count}, maxPages: {MaxPages}, allowLists: {AllowLists}",
+            taskName, items.Count, maxPages, allowListPages);
+        CrawlTaskLog.Add(taskId,
+            $"开始 URL 任务，共 {items.Count} 个链接；列表页上限：{(maxPages.HasValue ? maxPages.Value + " 页" : "翻完所有页")}");
 
         try
         {
-            var magnetDelayMs = Math.Max(0, CrawlerSetting.MagnetSearchDelayMs);
-
             for (var i = 0; i < items.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
 
                 var item = items[i];
-                CrawlTaskLog.Add(taskId, $"[{i + 1}/{items.Count}] {item.Source}: {item.Url} 开始处理");
+                var indexLabel = $"[{i + 1}/{items.Count}]";
+                CrawlTaskLog.Add(taskId, $"{indexLabel} {item.Source}: {item.Url} 开始处理");
 
+                var src = _sources.TryGet(item.Source) ?? ResolveByHost(item.Url);
+                var currentUrl = CrawlUrlHelper.NormalizeAbsoluteUrl(item.Url);
+                if (src == null || currentUrl.Length == 0)
+                {
+                    CrawlTaskLog.Add(taskId, $"{indexLabel} 跳过：不是有效的 JavLibrary / JavBus URL");
+                    continue;
+                }
+
+                var visitedPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var pagesProcessed = 0;
                 try
                 {
-                    // 按 URL 归属来源抓详情并入库（GetVideoByUrl 内部已 UpsertVideo），返回的 Video 带 Code/URL
-                    var src = _sources.TryGet(item.Source) ?? ResolveByHost(item.Url);
-                    if (src == null)
+                    while (currentUrl.Length > 0 && visitedPages.Add(currentUrl))
                     {
-                        CrawlTaskLog.Add(taskId, "跳过：无法识别来源 URL");
-                        continue;
-                    }
+                        ct.ThrowIfCancellationRequested();
+                        var page = await src.GetUrlPageAsync(currentUrl, ct, taskId);
 
-                    var video = await src.GetVideoByUrl(item.Url, ct);
+                        if (string.Equals(page.Kind, "detail", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (page.Video == null)
+                            {
+                                CrawlTaskLog.Add(taskId, $"{indexLabel} 跳过：详情页无法解析 AV（{currentUrl}）");
+                            }
+                            else
+                            {
+                                CrawlTaskLog.Add(taskId, $"{indexLabel} 详情页识别为 {page.Video.Code}，开始入库并查找磁力");
+                                await ProcessUrlTaskVideoAsync(
+                                    page.Video, taskId, seenCodes, counters, magnetSemaphore, magnetDelayMs, ct);
+                            }
+                            break;
+                        }
 
-                    if (video == null || string.IsNullOrWhiteSpace(video.Code))
-                    {
-                        CrawlTaskLog.Add(taskId, $"跳过：无法解析番号（{item.Url}）");
-                        continue;
-                    }
+                        if (!string.Equals(page.Kind, "list", StringComparison.OrdinalIgnoreCase))
+                        {
+                            CrawlTaskLog.Add(taskId, $"{indexLabel} 跳过：页面不是可识别的详情页或列表页（{currentUrl}）");
+                            break;
+                        }
 
-                    var code = video.Code.ToUpperInvariant();
+                        if (!allowListPages)
+                        {
+                            CrawlTaskLog.Add(taskId, $"{indexLabel} 跳过列表页：当前只处理详情页（{currentUrl}）");
+                            break;
+                        }
 
-                    var videoId = await _databaseService.FindVideoId(video);
-                    if (videoId == null)
-                    {
-                        CrawlTaskLog.Add(taskId, $"{code}: 入库失败，跳过");
-                        continue;
-                    }
+                        pagesProcessed++;
+                        CrawlTaskLog.Add(taskId,
+                            $"{indexLabel} {item.Source} 列表第 {pagesProcessed} 页：发现 {page.Videos.Count} 个 AV（{currentUrl}）");
 
-                    CrawlTaskLog.Add(taskId, $"{code}: 元数据已入库");
-                    await _databaseService.AddVideoToTask(taskId, videoId.Value);
-                    processed++;
+                        var itemTasks = page.Videos.Select(async basic =>
+                        {
+                            await detailSemaphore.WaitAsync(ct);
+                            try
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                Video? detail = null;
+                                if (!string.IsNullOrWhiteSpace(basic.Url))
+                                {
+                                    try
+                                    {
+                                        detail = await src.GetVideoByUrl(basic.Url, ct);
+                                    }
+                                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                                    {
+                                        throw;
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        _logger.LogWarning(ex, "List item detail failed: {Url}", basic.Url);
+                                        CrawlTaskLog.Add(taskId, $"{basic.Code}: 详情抓取失败，尝试使用列表页信息");
+                                    }
+                                }
 
-                    if (magnetDelayMs > 0)
-                    {
-                        await Task.Delay(magnetDelayMs, ct);
-                    }
+                                var video = detail ?? basic;
+                                if (video != null && string.IsNullOrWhiteSpace(video.Code) && !string.IsNullOrWhiteSpace(basic.Code))
+                                    video.Code = basic.Code;
+                                await ProcessUrlTaskVideoAsync(
+                                    video, taskId, seenCodes, counters, magnetSemaphore, magnetDelayMs, ct);
+                            }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogWarning(ex, "Failed to process list item {Code} / {Url}", basic.Code, basic.Url);
+                                CrawlTaskLog.Add(taskId, $"跳过条目（{basic.Code ?? basic.Url}）：{ex.Message}");
+                            }
+                            finally
+                            {
+                                detailSemaphore.Release();
+                            }
+                        });
+                        await Task.WhenAll(itemTasks);
 
-                    CrawlTaskLog.Add(taskId, $"{code}: 开始搜索磁力");
-                    var magnets = await _magnetSearchService.SearchMagnets(code, ct);
+                        if (page.Videos.Count == 0)
+                        {
+                            CrawlTaskLog.Add(taskId, $"{indexLabel} 当前列表页没有视频，停止该链接");
+                            break;
+                        }
 
-                    // 取文件大小可解析、值非零的，按大小倒序取前 5 条
-                    var top5 = magnets
-                        .Where(m => !string.IsNullOrWhiteSpace(m.MagnetUrl))
-                        .Where(m => FileSizeParser.ParseToBytes(m.FileSize) > 0)
-                        .OrderByDescending(m => FileSizeParser.ParseToBytes(m.FileSize))
-                        .Take(5)
-                        .ToList();
+                        if (maxPages.HasValue && pagesProcessed >= maxPages.Value)
+                        {
+                            CrawlTaskLog.Add(taskId, $"{indexLabel} 已达到最高抓取页数 {maxPages.Value}，停止该列表");
+                            break;
+                        }
 
-                    if (top5.Count > 0)
-                    {
-                        Interlocked.Increment(ref videosWithMagnets);
-                        Interlocked.Add(ref totalMagnets, top5.Count);
-                    }
-
-                    CrawlTaskLog.Add(taskId, $"{code}: 磁力 {top5.Count} 条（按大小取前 5）");
-
-                    foreach (var magnet in top5)
-                    {
-                        await _databaseService.AddMagnet(taskId, videoId.Value, magnet.MagnetUrl, magnet.FileSize);
+                        var nextUrl = CrawlUrlHelper.NormalizeAbsoluteUrl(page.NextPageUrl);
+                        if (nextUrl.Length == 0)
+                        {
+                            CrawlTaskLog.Add(taskId, $"{indexLabel} 已到列表末页（共处理 {pagesProcessed} 页）");
+                            break;
+                        }
+                        if (visitedPages.Contains(nextUrl))
+                        {
+                            CrawlTaskLog.Add(taskId, $"{indexLabel} 下一页地址重复，停止该列表（{nextUrl}）");
+                            break;
+                        }
+                        currentUrl = nextUrl;
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    // 用户停止：取消必须透传，不能被下面的宽 catch 吞掉
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to process tab item {Url}", item.Url);
-                    CrawlTaskLog.Add(taskId, $"处理失败，跳过（{item.Url}）：{ex.Message}");
+                    _logger.LogWarning(ex, "Failed to process URL item {Url}", item.Url);
+                    CrawlTaskLog.Add(taskId, $"{indexLabel} 处理失败，跳过该链接（{item.Url}）：{ex.Message}");
                 }
             }
 
@@ -422,20 +496,21 @@ public class CrawlService
 
             var duration = DateTime.Now - startTime;
             await _databaseService.EndCrawlTask(taskId, "completed");
-            _logger.LogInformation("Completed tabs crawl task: {TaskName}", taskName);
-            CrawlTaskLog.Add(taskId, $"完成: 处理 {processed} 个 / {videosWithMagnets} 个有磁力 / 共 {totalMagnets} 条磁力，耗时 {duration.TotalMinutes:F1} 分钟");
+            _logger.LogInformation("Completed URL crawl task: {TaskName}", taskName);
+            CrawlTaskLog.Add(taskId,
+                $"完成: 处理 {counters.Processed} 个唯一 AV / {counters.VideosWithMagnets} 个有磁力 / 共 {counters.TotalMagnets} 条磁力，耗时 {duration.TotalMinutes:F1} 分钟");
 
             _redisCacheService.ClearVideosCache();
-            await _barkPushService.PushCrawlCompleted(duration, processed, videosWithMagnets, totalMagnets);
+            await _barkPushService.PushCrawlCompleted(duration, counters.Processed, counters.VideosWithMagnets, counters.TotalMagnets);
 
             return new CrawlResult
             {
                 TaskId = taskId,
                 TaskName = taskName,
                 Source = "tabs",
-                VideosUpdated = processed,
-                VideosWithMagnets = videosWithMagnets,
-                TotalMagnets = totalMagnets,
+                VideosUpdated = counters.Processed,
+                VideosWithMagnets = counters.VideosWithMagnets,
+                TotalMagnets = counters.TotalMagnets,
                 Duration = duration,
                 Status = "completed"
             };
@@ -444,28 +519,96 @@ public class CrawlService
         {
             if (ct.IsCancellationRequested)
             {
-                _logger.LogInformation("Tabs crawl task cancelled by user: {TaskName}", taskName);
+                _logger.LogInformation("URL crawl task cancelled by user: {TaskName}", taskName);
                 await _databaseService.EndCrawlTask(taskId, "stopped");
                 CrawlTaskLog.Add(taskId, "任务被用户停止");
                 return new CrawlResult { TaskId = taskId, TaskName = taskName, Source = "tabs", Status = "stopped" };
             }
 
-            _logger.LogError(ex, "Tabs crawl task failed: {TaskName}", taskName);
+            _logger.LogError(ex, "URL crawl task failed: {TaskName}", taskName);
             await _databaseService.EndCrawlTask(taskId, "failed");
             CrawlTaskLog.Add(taskId, $"任务失败: {ex.Message}");
             return new CrawlResult { TaskId = taskId, TaskName = taskName, Source = "tabs", Status = "failed" };
         }
     }
 
-    /// <summary>按 URL host 判断归属来源（匹配 SourceKey 子串，如 javbus/javlibrary）。</summary>
+    private async Task ProcessUrlTaskVideoAsync(
+        Video? video,
+        int taskId,
+        ConcurrentDictionary<string, byte> seenCodes,
+        TabsCrawlCounters counters,
+        SemaphoreSlim magnetSemaphore,
+        int magnetDelayMs,
+        CancellationToken ct)
+    {
+        if (video == null || string.IsNullOrWhiteSpace(video.Code))
+        {
+            CrawlTaskLog.Add(taskId, $"跳过：无法解析番号（{video?.Url ?? ""}）");
+            return;
+        }
+
+        var code = video.Code.Trim().ToUpperInvariant();
+        if (!seenCodes.TryAdd(code, 0))
+        {
+            CrawlTaskLog.Add(taskId, $"{code}: 本次任务已处理，跳过重复项");
+            return;
+        }
+
+        try
+        {
+            await _databaseService.UpsertVideo(video);
+            var videoId = await _databaseService.FindVideoId(video);
+            if (videoId == null)
+            {
+                seenCodes.TryRemove(code, out _);
+                CrawlTaskLog.Add(taskId, $"{code}: 入库失败，跳过");
+                return;
+            }
+
+            CrawlTaskLog.Add(taskId, $"{code}: 元数据已入库");
+            await _databaseService.AddVideoToTask(taskId, videoId.Value);
+            Interlocked.Increment(ref counters.Processed);
+
+            CrawlTaskLog.Add(taskId, $"{code}: 开始搜索磁力");
+            await magnetSemaphore.WaitAsync(ct);
+            try
+            {
+                if (magnetDelayMs > 0) await Task.Delay(magnetDelayMs, ct);
+                var magnets = await _magnetSearchService.SearchMagnets(code, ct);
+                var top5 = magnets
+                    .Where(m => !string.IsNullOrWhiteSpace(m.MagnetUrl))
+                    .Where(m => FileSizeParser.ParseToBytes(m.FileSize) > 0)
+                    .OrderByDescending(m => FileSizeParser.ParseToBytes(m.FileSize))
+                    .Take(5)
+                    .ToList();
+
+                if (top5.Count > 0)
+                {
+                    Interlocked.Increment(ref counters.VideosWithMagnets);
+                    Interlocked.Add(ref counters.TotalMagnets, top5.Count);
+                }
+                CrawlTaskLog.Add(taskId, $"{code}: 磁力 {top5.Count} 条（按大小取前 5）");
+                foreach (var magnet in top5)
+                {
+                    await _databaseService.AddMagnet(taskId, videoId.Value, magnet.MagnetUrl, magnet.FileSize);
+                }
+            }
+            finally
+            {
+                magnetSemaphore.Release();
+            }
+        }
+        catch
+        {
+            seenCodes.TryRemove(code, out _);
+            throw;
+        }
+    }
+
+    /// <summary>按 URL 的严格域名判断归属来源（只接受 javlibrary.com / javbus.com 及其子域）。</summary>
     private ISourceFetcher? ResolveByHost(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url)) return null;
-        var u = url.ToLowerInvariant();
-        foreach (var src in _sources.Ordered())
-        {
-            if (u.Contains(src.SourceKey.ToLowerInvariant())) return src;
-        }
-        return null;
+        if (!CrawlUrlHelper.TryClassifySource(url, out var source, out _)) return null;
+        return _sources.TryGet(source);
     }
 }
