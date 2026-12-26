@@ -13,7 +13,7 @@ using System.Text.Json.Nodes;
 
 namespace HomeAvDesktop;
 
-public sealed class MainForm : Form
+public sealed class MainForm : Form, IMessageFilter
 {
     private const int SpotlightHotKeyId = 0x484156;
     private const int WmHotKey = 0x0312;
@@ -64,13 +64,27 @@ public sealed class MainForm : Form
         Controls.Add(_webView);
 
         SetupTray();
+        Application.AddMessageFilter(this);
         if (showWindowEvent != null) StartSingleInstanceListener(showWindowEvent);
         Shown += OnShownAsync;
         FormClosing += OnFormClosing;
         FormClosed += (_, _) =>
         {
+            Application.RemoveMessageFilter(this);
             try { _tray.Visible = false; } catch { }
         };
+    }
+
+    public bool PreFilterMessage(ref Message m)
+    {
+        if ((m.Msg == 0x0100 || m.Msg == 0x0104) && m.WParam.ToInt32() == 0x1B &&
+            _spotlightForm != null && !_spotlightForm.IsDisposed && _spotlightForm.Visible &&
+            Form.ActiveForm == _spotlightForm)
+        {
+            HideSpotlightWindow();
+            return true;
+        }
+        return false;
     }
 
     protected override void OnHandleCreated(EventArgs e)
