@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -13,6 +14,18 @@ namespace HomeAvDesktop;
 
 public sealed class MainForm : Form
 {
+    private const int SpotlightHotKeyId = 0x484156;
+    private const int WmHotKey = 0x0312;
+    private const uint ModControl = 0x0002;
+    private const uint ModNoRepeat = 0x4000;
+    private const uint VkOemTilde = 0xC0;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
     private readonly DesktopConfigStore _store = new();
     private readonly ServiceManager _service;
     private WebView2 _webView;
@@ -26,6 +39,7 @@ public sealed class MainForm : Form
     private CoreWebView2Environment _webViewEnv;
     private Form _detailForm;
     private WebView2 _detailWebView;
+    private bool _spotlightHotKeyRegistered;
 
     public MainForm(EventWaitHandle showWindowEvent = null)
     {
@@ -53,6 +67,53 @@ public sealed class MainForm : Form
         {
             try { _tray.Visible = false; } catch { }
         };
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        _spotlightHotKeyRegistered = RegisterHotKey(Handle, SpotlightHotKeyId, ModControl | ModNoRepeat, VkOemTilde);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (_spotlightHotKeyRegistered)
+        {
+            UnregisterHotKey(Handle, SpotlightHotKeyId);
+            _spotlightHotKeyRegistered = false;
+        }
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmHotKey && m.WParam.ToInt32() == SpotlightHotKeyId)
+        {
+            Ui(OpenSpotlightFromHotKey);
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private async void OpenSpotlightFromHotKey()
+    {
+        ShowMainWindow();
+        for (var attempt = 0; attempt < 30 && !IsDisposed; attempt++)
+        {
+            var core = _webView?.CoreWebView2;
+            if (core != null)
+            {
+                try
+                {
+                    var result = await core.ExecuteScriptAsync(
+                        "window.__homeavOpenSpotlight ? (window.__homeavOpenSpotlight(), true) : false");
+                    if (string.Equals(result, "true", StringComparison.OrdinalIgnoreCase)) return;
+                }
+                catch { }
+            }
+            await Task.Delay(200);
+        }
     }
 
     private void StartSingleInstanceListener(EventWaitHandle showWindowEvent)

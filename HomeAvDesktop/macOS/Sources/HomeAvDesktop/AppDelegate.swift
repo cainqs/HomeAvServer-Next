@@ -1,5 +1,37 @@
 import AppKit
+import Carbon.HIToolbox
 import WebKit
+
+private let homeAvSpotlightHotKeySignature: OSType = 0x48415653
+private let homeAvSpotlightHotKeyId: UInt32 = 1
+
+private func homeAvSpotlightHotKeyHandler(
+    _ nextHandler: EventHandlerCallRef?,
+    _ event: EventRef?,
+    _ userData: UnsafeMutableRawPointer?
+) -> OSStatus {
+    guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+    var hotKeyID = EventHotKeyID()
+    let status = GetEventParameter(
+        event,
+        EventParamName(kEventParamDirectObject),
+        EventParamType(typeEventHotKeyID),
+        nil,
+        MemoryLayout<EventHotKeyID>.size,
+        nil,
+        &hotKeyID
+    )
+    guard status == noErr,
+          hotKeyID.signature == homeAvSpotlightHotKeySignature,
+          hotKeyID.id == homeAvSpotlightHotKeyId else {
+        return OSStatus(eventNotHandledErr)
+    }
+    let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+    DispatchQueue.main.async {
+        delegate.openSpotlightFromHotKey()
+    }
+    return noErr
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     private let store = DesktopConfigStore()
@@ -13,6 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var childWindows: [NSWindow] = []
     private var detailWindow: NSWindow?
     private var detailWebView: WKWebView?
+    private var spotlightHotKeyRef: EventHotKeyRef?
+    private var spotlightEventHandlerRef: EventHandlerRef?
+    private var spotlightLocalMonitor: Any?
+    private var spotlightGlobalHotKeyRegistered = false
+    private var pendingSpotlightOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         service = ServiceManager(store: store)
@@ -20,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         setupMenu()
         setupWindow()
         setupStatusItem()
+        setupSpotlightHotKey()
         showLoadingPage("正在启动并连接 HomeAvServer…")
 
         let cfg = store.read()
@@ -170,9 +208,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         window.makeKeyAndOrderFront(nil)
     }
 
+    // MARK: - Spotlight-style code lookup
+
+    private func setupSpotlightHotKey() {
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let installStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            homeAvSpotlightHotKeyHandler,
+            1,
+            &eventType,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &spotlightEventHandlerRef
+        )
+        if installStatus == noErr {
+            let hotKeyID = EventHotKeyID(signature: homeAvSpotlightHotKeySignature, id: homeAvSpotlightHotKeyId)
+            let registerStatus = RegisterEventHotKey(
+                UInt32(kVK_ANSI_Grave),
+                UInt32(cmdKey),
+                hotKeyID,
+                GetApplicationEventTarget(),
+                0,
+                &spotlightHotKeyRef
+            )
+            spotlightGlobalHotKeyRegistered = registerStatus == noErr
+        }
+
+        // 全局注册失败时（或被系统占用），至少保证 App 激活时 ⌘` 可用。
+        if !spotlightGlobalHotKeyRegistered {
+            spotlightLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                if event.keyCode == UInt16(kVK_ANSI_Grave) && mods == [.command] {
+                    self?.openSpotlightFromHotKey()
+                    return nil
+                }
+                return event
+            }
+        }
+    }
+
+    fileprivate func openSpotlightFromHotKey() {
+        showWindow()
+        pendingSpotlightOpen = true
+        dispatchSpotlightOpenIfReady()
+    }
+
+    private func dispatchSpotlightOpenIfReady(attempt: Int = 0) {
+        guard pendingSpotlightOpen else { return }
+        let js = "window.__homeavOpenSpotlight ? (window.__homeavOpenSpotlight(), true) : false"
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let self else { return }
+            if (result as? Bool) == true {
+                self.pendingSpotlightOpen = false
+            } else if attempt < 30 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    self.dispatchSpotlightOpenIfReady(attempt: attempt + 1)
+                }
+            }
+        }
+    }
+
     private func hideToTray() {
         window.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let ref = spotlightHotKeyRef {
+            UnregisterEventHotKey(ref)
+        }
+        if let handler = spotlightEventHandlerRef {
+            RemoveEventHandler(handler)
+        }
+        if let monitor = spotlightLocalMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
     }
 
     private func setupStatusItem() {
@@ -855,6 +967,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     // MARK: - WKNavigationDelegate (downloads / external links)
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === self.webView {
+            dispatchSpotlightOpenIfReady()
+        }
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if navigationAction.shouldPerformDownload {
