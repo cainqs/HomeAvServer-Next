@@ -5,7 +5,10 @@ namespace JavLibraryCrawler.Services;
 
 public class RedisCacheService
 {
-    private const int CookieExpiryMinutes = 15;
+    // JavLibrary 的 Cloudflare cf_clearance 有效期较长；两次定时抓取间隔 12h，
+    // 15 分钟会在任务结束后很快丢失，导致下一次直连退化为 FlareSolverr。保留 7 天，
+    // 真正的失效仍由直连命中 challenge 时 ClearCache 清理。
+    private const int CookieExpiryMinutes = 7 * 24 * 60;
     private const string VideosCacheKey = "videos:all";
     private static readonly TimeSpan VideosCacheExpiry = TimeSpan.FromHours(24);
 
