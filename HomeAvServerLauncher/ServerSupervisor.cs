@@ -149,6 +149,7 @@ public sealed class ServerSupervisor
 
         _pgData = string.IsNullOrWhiteSpace(_config.Postgres.DataDir) ? Path.Combine(_dataDir, "data", "postgres") : _config.Postgres.DataDir;
         Directory.CreateDirectory(_pgData);
+        CleanupStalePostgresLocks(_pgData, port);
 
         var user = string.IsNullOrWhiteSpace(_config.Postgres.User) ? "homeav" : _config.Postgres.User;
         var password = _config.Postgres.Password ?? "";
@@ -191,6 +192,86 @@ public sealed class ServerSupervisor
         }
         await EnsureDatabaseAsync(bin);
         LauncherLog.Info($"PostgreSQL 已就绪：127.0.0.1:{port}/{_config.Postgres.Database}");
+    }
+
+    /// <summary>
+    /// PostgreSQL 只依据 postmaster.pid 中的 PID 判断实例是否存活。系统休眠/异常退出后，
+    /// 这个 PID 可能被无关进程复用，导致 PostgreSQL 永远拒绝启动；端口已确认未监听时，
+    /// 若锁里的进程不存在或不是 postgres，就把 pid/socket 锁备份后清理。只改名，不删除。
+    /// </summary>
+    private static void CleanupStalePostgresLocks(string dataDir, int port)
+    {
+        var pidFile = Path.Combine(dataDir, "postmaster.pid");
+        var socketFile = Path.Combine(dataDir, $".s.PGSQL.{port}");
+        var socketLockFile = socketFile + ".lock";
+        var lockFiles = new[] { pidFile, socketLockFile, socketFile };
+        var existingLocks = lockFiles.Where(Path.Exists).ToArray();
+        if (existingLocks.Length == 0) return;
+
+        var lockPids = new[] { pidFile, socketLockFile }
+            .Where(Path.Exists)
+            .Select(ReadPidFile)
+            .Where(pid => pid.HasValue)
+            .Select(pid => pid!.Value)
+            .Distinct()
+            .ToArray();
+        if (lockPids.Length > 0 && lockPids.Any(IsPostgresProcessAlive))
+        {
+            LauncherLog.Warn($"PostgreSQL 端口 {port} 未就绪，但锁文件对应的 PID {string.Join("/", lockPids)} 仍是 postgres 进程；保留锁文件");
+            return;
+        }
+
+        var reason = lockPids.Length == 0
+            ? "无法读取锁中的 PID"
+            : $"PID {string.Join("/", lockPids)} 已不存在或已被其他进程复用";
+        foreach (var path in existingLocks)
+        {
+            try
+            {
+                var backup = $"{path}.stale-{DateTime.Now:yyyyMMdd-HHmmss}";
+                for (var suffix = 2; Path.Exists(backup); suffix++)
+                    backup = $"{path}.stale-{DateTime.Now:yyyyMMdd-HHmmss}-{suffix}";
+                File.Move(path, backup);
+                LauncherLog.Warn($"清理陈旧 PostgreSQL 锁（{reason}）：{Path.GetFileName(path)} → {Path.GetFileName(backup)}");
+            }
+            catch (Exception ex)
+            {
+                LauncherLog.Warn($"清理陈旧 PostgreSQL 锁失败：{path}：{ex.Message}");
+            }
+        }
+    }
+
+    private static int? ReadPidFile(string path)
+    {
+        try
+        {
+            var first = File.ReadLines(path).FirstOrDefault()?.Trim();
+            return int.TryParse(first, out var pid) && pid > 0 ? pid : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsPostgresProcessAlive(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            var name = process.ProcessName;
+            return name.Equals("postgres", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("postmaster", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch
+        {
+            // 无法读取进程信息时保守处理，避免误删可能仍在运行的数据库锁
+            return true;
+        }
     }
 
     private async Task EnsureDatabaseAsync(string bin)
