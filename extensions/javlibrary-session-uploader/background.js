@@ -14,7 +14,8 @@ const DEFAULTS = {
   lastAt: '',
 };
 
-const ALARM = 'javlibrary-session';
+const UPLOAD_ALARM = 'javlibrary-session-upload';
+const CHECK_ALARM = 'javlibrary-session-check';
 const JAVLIB_URL = 'https://www.javlibrary.com/cn/';
 const JAVLIB_COOKIE_URLS = [
   'https://www.javlibrary.com/',
@@ -183,9 +184,13 @@ async function getServerStatus() {
 async function scheduleAlarm() {
   const settings = await getSettings();
   const minutes = Math.max(1, Number(settings.intervalMinutes) || 5);
-  await chrome.alarms.clear(ALARM);
-  await chrome.alarms.create(ALARM, { periodInMinutes: minutes, delayInMinutes: 1 });
-  await chrome.storage.local.set({ nextAlarmMinutes: minutes });
+  await chrome.alarms.clear(UPLOAD_ALARM);
+  await chrome.alarms.clear(CHECK_ALARM);
+  await chrome.alarms.create(UPLOAD_ALARM, { periodInMinutes: minutes, delayInMinutes: Math.min(1, minutes) });
+  // Chrome 120+ 未打包扩展允许 30 秒闹钟；这里只轻量 GET 服务端状态，
+  // 发现 refreshRequested 才后台刷新，不把 Cookie 每 30 秒重传一遍。
+  await chrome.alarms.create(CHECK_ALARM, { periodInMinutes: 0.5, delayInMinutes: 0.5 });
+  await chrome.storage.local.set({ nextAlarmMinutes: minutes, checkIntervalSeconds: 30 });
 }
 
 async function getManagedTab() {
@@ -299,6 +304,22 @@ async function syncCycle(reason) {
   return upload;
 }
 
+async function checkServerRefreshRequest() {
+  const settings = await getSettings();
+  if (!settings.enabled || !settings.autoRefresh) {
+    return { ok: false, skipped: true, msg: '自动检查/刷新已关闭' };
+  }
+  const server = await getServerStatus();
+  if (!server || !server.ok) return { ok: false, msg: server?.msg || '服务端不可达' };
+  if (server.refreshRequested) return refreshBackground('server-request');
+  if (server.needsRefresh) {
+    const local = await collectCookies();
+    if (local.cf) return uploadSession('server-empty');
+    return refreshBackground('missing-cookie');
+  }
+  return { ok: true, skipped: true };
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   scheduleAlarm();
   uploadSession('installed');
@@ -310,7 +331,8 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === ALARM) syncCycle('alarm');
+  if (alarm.name === UPLOAD_ALARM) syncCycle('alarm');
+  if (alarm.name === CHECK_ALARM) checkServerRefreshRequest();
 });
 
 chrome.cookies.onChanged.addListener((changeInfo) => {

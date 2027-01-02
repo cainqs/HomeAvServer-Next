@@ -269,7 +269,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 - 配置中心「抓取与爬虫」只在 server 模式显示扩展区，可下载 `javlibrary-session-uploader.zip`，或点击「解压到服务端数据目录」。默认服务器地址随下载/解压时的 server 地址与端口写入；如启用访问令牌，在扩展选项填同一 `X-Auth-Token`。
 - 安装：打开 `chrome://extensions/` → 开发者模式 → 加载已解压的扩展程序 → 选择 `javlibrary-session-uploader`。
-- 扩展监听 `.javlibrary.com` 的 `cf_clearance` 变化并立即上传，另默认每 5 分钟同步；同时查询普通 Cookie 与 Chrome CHIPS 分区 Cookie（`topLevelSite` 为 `https://javlibrary.com` / `https://www.javlibrary.com`）。Chrome 关闭后服务端继续使用 Redis 中尚未过期的会话，过期后等 Chrome 再次运行并同步/刷新。
+- 扩展监听 `.javlibrary.com` 的 `cf_clearance` 变化并立即上传，默认每 5 分钟常规同步；另每 30 秒轻量查询服务端 `refreshRequested`，HomeAV 直连 403/Challenge 后可较快触发后台刷新。同时查询普通 Cookie 与 Chrome CHIPS 分区 Cookie（`topLevelSite` 为 `https://javlibrary.com` / `https://www.javlibrary.com`）。Chrome 关闭后服务端继续使用 Redis 中尚未过期的会话，过期后等 Chrome 再次运行并同步/刷新。
 - 失效刷新：扩展检测到当前 Chrome 无有效 Cookie 时，可手动或按设置后台创建 `active:false` 的 JavLibrary 标签；正常 Chrome 完成 Cloudflare 且页面不再是挑战页后才上传新会话，默认成功后关闭。不会切换当前标签或抢焦点。Cloudflare 返回 `Access denied` 或要求人工验证时停止并提示。
 - 服务端 JavLibrary 直连策略建议 `直连 → 失败 → 失败`；403/挑战时清 Redis，让扩展下一次检查重新上传。HomeAV 与 Chrome 必须使用相同出口（同一 OpenClash 节点）和扩展上传的实际 UA。
 - 仪表盘「JavLibrary Cookie」卡片与 `/api/dashboard/status` 的 `javlibrary.session` 实时显示同一状态：可用时显示同步/到期/来源；403/挑战后会显示「已失效，等待扩展刷新」；无会话时提示去配置中心安装扩展。接口和卡片都不返回 Cookie/UA 明文。
