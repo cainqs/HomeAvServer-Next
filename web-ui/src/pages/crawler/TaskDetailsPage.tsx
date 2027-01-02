@@ -34,9 +34,9 @@ export function TaskDetailsPage({ taskId: propTaskId, taskIds: propTaskIds, embe
   const isMerged = normalizedTaskIds.length > 1
   const navigate = useNavigate()
   const [videos, setVideos] = useState<VideoWithMagnets[]>([])
-  const [filter, setFilter] = useState<Filter>('all')
+  const [filter, setFilter] = useState<Filter>('remote')
   // 独立复选开关：选中后隐藏番号含 VR 的 AV（可与去115及 filter 分组同时生效）
-  const [hideVr, setHideVr] = useState(false)
+  const [hideVr, setHideVr] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState<number | null>(null)
@@ -50,7 +50,7 @@ export function TaskDetailsPage({ taskId: propTaskId, taskIds: propTaskIds, embe
   const [sharedHasText, setSharedHasText] = useState(false)
   // 「去115」：页面加载后读取 Redis 中的 115 索引（后端后台定时扫描，不实时查 115）；
   // 开关只做过滤、即时生效，不再每次切换都联网重查
-  const [hideIn115, setHideIn115] = useState(false)
+  const [hideIn115, setHideIn115] = useState(true)
   const [in115Codes, setIn115Codes] = useState<Set<string>>(new Set())
   const [d115Checking, setD115Checking] = useState(false)
   const [page, setPage] = useState(1)
