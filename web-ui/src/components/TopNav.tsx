@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Bug, Clapperboard, LayoutGrid, EyeOff, Monitor, X } from 'lucide-react'
 import { cn } from '../lib/utils'
 import { useCoverMosaic } from '../lib/mosaic'
-import { activateTaskTab, closeTaskTab, taskTabLabel, taskTabTone, useTaskTabs } from '../lib/taskTabs'
+import { activateTaskTab, closeTaskTab, taskTabLabel, taskTabTaskIds, taskTabTone, useTaskTabs } from '../lib/taskTabs'
 import { get } from '../api/client'
 import { switchMonitorInput } from '../lib/monitorSwitch'
 import { useHotkeys } from '../lib/useHotkeys'
@@ -175,13 +175,14 @@ export function TopNav() {
           {taskTabs.map((tab) => {
             const active = onTaskWindow && tab.id === activeTaskTabId
             const label = taskTabLabel(tab)
+            const taskIds = taskTabTaskIds(tab)
             return (
               <div
                 key={tab.id}
                 role="tab"
                 aria-selected={active}
                 onClick={() => openTaskTab(tab.id)}
-                title={tab.name || `任务 #${tab.id}`}
+                title={taskIds.length > 1 ? `合并任务：${taskIds.map((id) => `#${id}`).join('、')}` : (tab.name || `任务 #${tab.id}`)}
                 className={cn(
                   'group flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors md:h-7',
                   active
@@ -191,6 +192,9 @@ export function TopNav() {
               >
                 <span className={cn('rounded px-1 py-0.5 text-[10px] font-semibold', taskTabTone(label))}>{label}</span>
                 <span>#{tab.id}</span>
+                {taskIds.length > 1 && (
+                  <span className="rounded bg-[var(--bg-hover)] px-1 text-[10px] text-[var(--text-muted)]">+{taskIds.length - 1}</span>
+                )}
                 <button
                   type="button"
                   className="ml-0.5 rounded p-1 opacity-60 hover:bg-[var(--border)] hover:opacity-100 md:p-0.5"

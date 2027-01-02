@@ -48,6 +48,7 @@ export function TaskDetailWindowPage() {
             <div key={tab.id} className={cn('h-full overflow-y-auto overscroll-y-contain pb-[env(safe-area-inset-bottom)]', !active && 'hidden')}>
               <TaskDetailsPage
                 taskId={String(tab.id)}
+                taskIds={tab.taskIds}
                 embedded
                 active={active}
                 onDeleted={() => {

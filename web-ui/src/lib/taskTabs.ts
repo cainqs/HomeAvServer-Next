@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 /** 爬虫任务详情标签页（显示在主界面顶部标题栏「脱敏」之后）。 */
 export interface TaskTab {
   id: number
+  /** 同一网站标签合并的所有任务；首个版本没有该字段时由 id 补出。 */
+  taskIds: number[]
   name?: string
   source?: string
 }
@@ -13,11 +15,18 @@ const EVENT_NAME = 'homeav:task-tabs-changed'
 function sanitize(arr: unknown): TaskTab[] {
   if (!Array.isArray(arr)) return []
   return arr
-    .map((x: any) => ({
-      id: Number(x?.id),
-      name: x?.name ? String(x.name) : undefined,
-      source: x?.source ? String(x.source) : undefined,
-    }))
+    .map((x: any) => {
+      const id = Number(x?.id)
+      const rawIds = Array.isArray(x?.taskIds) ? x.taskIds : []
+      const taskIds = Array.from(new Set([id, ...rawIds.map(Number)]))
+        .filter((n) => Number.isInteger(n) && n > 0)
+      return {
+        id,
+        taskIds: taskIds.length > 0 ? taskIds : [id],
+        name: x?.name ? String(x.name) : undefined,
+        source: x?.source ? String(x.source) : undefined,
+      }
+    })
     .filter((x) => Number.isInteger(x.id) && x.id > 0)
 }
 
@@ -41,7 +50,11 @@ function notify() {
 
 function syncFromStorage() {
   const fresh = readTabs()
-  const same = fresh.length === tabs.length && fresh.every((t, i) => t.id === tabs[i].id && t.name === tabs[i].name && t.source === tabs[i].source)
+  const same = fresh.length === tabs.length && fresh.every((t, i) =>
+    t.id === tabs[i].id &&
+    t.name === tabs[i].name &&
+    t.source === tabs[i].source &&
+    t.taskIds.join(',') === tabs[i].taskIds.join(','))
   if (!same) {
     tabs = fresh
     if (activeId != null && !tabs.some((t) => t.id === activeId)) activeId = tabs[0]?.id ?? null
@@ -52,17 +65,66 @@ function syncFromStorage() {
 export function getTaskTabs(): TaskTab[] { return tabs }
 export function getActiveTaskTabId(): number | null { return activeId }
 
-export function addTaskTab(tab: TaskTab): void {
+export function addTaskTab(tab: Omit<TaskTab, 'taskIds'> & { taskIds?: number[] }): void {
   const id = Number(tab.id)
   if (!Number.isInteger(id) || id <= 0) return
   syncFromStorage()
-  const exists = tabs.some((t) => t.id === id)
-  tabs = exists
-    ? tabs.map((t) => (t.id === id ? { ...t, name: t.name || tab.name, source: t.source || tab.source } : t))
-    : [...tabs, { id, name: tab.name, source: tab.source }]
-  activeId = id
+  const ids = Array.from(new Set([id, ...(tab.taskIds ?? []).map(Number)]))
+    .filter((n) => Number.isInteger(n) && n > 0)
+  const existing = tabs.find((t) => t.taskIds.includes(id))
+  tabs = existing
+    ? tabs.map((t) => (t.id === existing.id
+        ? { ...t, name: t.name || tab.name, source: t.source || tab.source, taskIds: Array.from(new Set([...t.taskIds, ...ids])) }
+        : t))
+    : [...tabs, { id, taskIds: ids, name: tab.name, source: tab.source }]
+  activeId = existing ? existing.id : id
   persist()
   notify()
+}
+
+/**
+ * Shift+点击任务：按网站归并。
+ * - 没有同网站标签：创建一个；
+ * - 已有同网站标签：把任务并入 taskIds，并合并重复的同网站标签。
+ */
+export function mergeTaskIntoTab(tab: Omit<TaskTab, 'taskIds'> & { taskIds?: number[] }): number | null {
+  const id = Number(tab.id)
+  if (!Number.isInteger(id) || id <= 0) return null
+  syncFromStorage()
+
+  const site = taskTabLabel({ id, taskIds: [id], name: tab.name, source: tab.source }).toLowerCase()
+  const matches = tabs.filter((t) => taskTabLabel(t).toLowerCase() === site)
+  if (matches.length === 0) {
+    tabs = [...tabs, { id, taskIds: [id], name: tab.name, source: tab.source }]
+    activeId = id
+    persist()
+    notify()
+    return id
+  }
+
+  const target = matches.find((t) => t.taskIds.includes(id)) ?? matches[0]
+  const mergedIds = Array.from(new Set([
+    ...matches.flatMap((t) => t.taskIds),
+    ...(tab.taskIds ?? []).map(Number),
+    id,
+  ])).filter((n) => Number.isInteger(n) && n > 0)
+  const merged: TaskTab = {
+    ...target,
+    taskIds: mergedIds,
+    name: target.name || tab.name,
+    source: target.source || tab.source,
+  }
+  const matchIds = new Set(matches.map((t) => t.id))
+  const next: TaskTab[] = []
+  for (const t of tabs) {
+    if (t.id === target.id) next.push(merged)
+    else if (!matchIds.has(t.id)) next.push(t)
+  }
+  tabs = next
+  activeId = target.id
+  persist()
+  notify()
+  return target.id
 }
 
 export function setTaskTabMeta(id: number, patch: { name?: string; source?: string }): void {
@@ -102,6 +164,10 @@ export function taskTabLabel(tab: TaskTab): string {
   if (raw.includes('javlibrary')) return 'JavLibrary'
   if (raw.includes('tabs')) return '多源'
   return tab.source ? tab.source : '任务'
+}
+
+export function taskTabTaskIds(tab: TaskTab): number[] {
+  return tab.taskIds?.length ? tab.taskIds : [tab.id]
 }
 
 export function taskTabTone(label: string): string {

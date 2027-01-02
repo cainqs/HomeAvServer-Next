@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Check, Copy, Plus, Trash2 } from 'lucide-react'
-import { get, post } from '../../api/client'
+import { get, post, put } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { Spinner } from '../../components/ui/spinner'
 import { Pill } from '../../components/ui/pill'
@@ -12,24 +12,7 @@ import { confirmDialog } from '../../lib/confirm'
 import { useHotkeys } from '../../lib/useHotkeys'
 import { scrollPageToTop } from '../../lib/scrollTop'
 import { showGlobalToast } from '../../lib/toast'
-
-interface MagnetInfo {
-  id: number
-  magnetUrl: string
-  fileSize: string | null
-  fileSizeBytes: number
-}
-
-interface VideoWithMagnets {
-  videoId: number
-  code: string
-  title: string
-  actors: string[]
-  coverImage: string | null
-  magnets: MagnetInfo[]
-  hasLocalFile: boolean
-  site?: number | null
-}
+import { mergeTaskVideoLists, type MagnetInfo, type VideoWithMagnets } from '../../lib/taskMerge'
 
 type Filter = 'all' | 'local' | 'remote'
 
@@ -39,9 +22,16 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: 'remote', label: '本地没有' },
 ]
 
-export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDeleted, active = true }: { taskId?: string; embedded?: boolean; onDeleted?: () => void; active?: boolean } = {}) {
+export function TaskDetailsPage({ taskId: propTaskId, taskIds: propTaskIds, embedded = false, onDeleted, active = true }: { taskId?: string; taskIds?: number[]; embedded?: boolean; onDeleted?: () => void; active?: boolean } = {}) {
   const params = useParams()
   const taskId = propTaskId ?? params.taskId
+  const normalizedTaskIds = Array.from(new Set(
+    (propTaskIds?.length ? propTaskIds : [Number(taskId)])
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0),
+  ))
+  const taskIdsKey = normalizedTaskIds.join(',')
+  const isMerged = normalizedTaskIds.length > 1
   const navigate = useNavigate()
   const [videos, setVideos] = useState<VideoWithMagnets[]>([])
   const [filter, setFilter] = useState<Filter>('all')
@@ -57,6 +47,7 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   const [bulkCopiedAt, setBulkCopiedAt] = useState(0)
   // 「追加115」成功反馈
   const [bulkAppendedAt, setBulkAppendedAt] = useState(0)
+  const [sharedHasText, setSharedHasText] = useState(false)
   // 「去115」：页面加载后读取 Redis 中的 115 索引（后端后台定时扫描，不实时查 115）；
   // 开关只做过滤、即时生效，不再每次切换都联网重查
   const [hideIn115, setHideIn115] = useState(false)
@@ -65,6 +56,21 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   const [page, setPage] = useState(1)
   const PAGE_SIZE = 60
   const topRef = useRef<HTMLDivElement>(null)
+
+  async function refreshSharedHasText() {
+    try {
+      const r = await get<{ ok?: boolean; text?: string }>('/api/shared/clipboard')
+      setSharedHasText(!!r?.text?.trim())
+    } catch {
+      // 共享输入框接口不可用时不显示清理按钮
+    }
+  }
+
+  // 只在标签激活时读取一次共享输入框是否有内容；追加/清除后本页立即更新
+  useEffect(() => {
+    if (active) void refreshSharedHasText()
+  }, [active, taskIdsKey])
+
   // 115 已有核查：视频到位后后台预取一次（不再依赖 hideIn115），切开关保持结果
   useEffect(() => {
     let alive = true
@@ -123,12 +129,20 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
   useEffect(() => {
     let alive = true
     setLoading(true)
-    get<VideoWithMagnets[]>(`/api/tasks/${taskId}/videos`)
-      .then((data) => {
-        if (alive) setVideos(data ?? [])
-      })
-      .catch((e) => {
-        if (alive) setError((e as Error).message)
+    setError('')
+    Promise.allSettled(normalizedTaskIds.map((id) =>
+      get<VideoWithMagnets[]>(`/api/tasks/${id}/videos`)))
+      .then((results) => {
+        if (!alive) return
+        const lists: VideoWithMagnets[][] = []
+        const errors: string[] = []
+        results.forEach((r, idx) => {
+          if (r.status === 'fulfilled') lists.push(r.value ?? [])
+          else errors.push(`任务 #${normalizedTaskIds[idx]}：${(r.reason as Error)?.message || '加载失败'}`)
+        })
+        setVideos(mergeTaskVideoLists(lists))
+        if (lists.length === 0 && errors.length > 0) setError(errors.join('；'))
+        else if (errors.length > 0) setError(`${errors.join('；')}（其余任务已正常合并）`)
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -136,10 +150,10 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
     return () => {
       alive = false
     }
-  }, [taskId])
+  }, [taskIdsKey])
 
   async function removeTask() {
-    if (!taskId) return
+    if (!taskId || isMerged) return
     if (!(await confirmDialog(`确认删除任务 #${taskId}？`))) return
     setDeleting(true)
     setError('')
@@ -226,14 +240,44 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
     try {
       const r = await post<{ ok: boolean; msg?: string }>('/api/shared/clipboard/append', {
         text: urls.join('\n\n'),
-        updatedBy: `task:${taskId}`,
+        updatedBy: isMerged ? `tasks:${taskIdsKey}` : `task:${taskId}`,
       })
       if (!r?.ok) throw new Error(r?.msg || '追加失败')
+      setSharedHasText(true)
       setBulkAppendedAt(Date.now())
       window.setTimeout(() => setBulkAppendedAt(0), 1500)
       showGlobalToast(`已追加 ${urls.length} 条磁力到 115 共享输入框`)
     } catch (e) {
       showGlobalToast(`追加 115 失败：${(e as Error).message}`, false)
+    }
+  }
+
+  async function onClear115() {
+    if (!sharedHasText) return
+    const first = await confirmDialog('确认清除 115 共享输入框中的全部内容？', {
+      title: '清除 115 共享输入框',
+      confirmText: '继续',
+      cancelText: '取消',
+      danger: true,
+    })
+    if (!first) return
+    const second = await confirmDialog('再次确认：清除后服务端与其它已连接页面中的共享文本都会立即变为空，且无法撤销。', {
+      title: '二次确认清除',
+      confirmText: '确认清除',
+      cancelText: '取消',
+      danger: true,
+    })
+    if (!second) return
+    try {
+      const r = await put<{ ok?: boolean; msg?: string }>('/api/shared/clipboard', {
+        text: '',
+        updatedBy: isMerged ? `tasks:${taskIdsKey}` : `task:${taskId}`,
+      })
+      if (!r?.ok) throw new Error(r?.msg || '清除失败')
+      setSharedHasText(false)
+      showGlobalToast('已清除 115 共享输入框')
+    } catch (e) {
+      showGlobalToast(`清除 115 失败：${(e as Error).message}`, false)
     }
   }
 
@@ -253,11 +297,24 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
               <ArrowLeft size={15} /> 返回
             </Button>
           )}
-          <h1 className="text-xl font-semibold">任务 #{taskId}</h1>
+          <h1 className="text-xl font-semibold">
+            {isMerged ? `同站合并视图 · ${normalizedTaskIds.length} 个任务` : `任务 #${taskId}`}
+          </h1>
+          {isMerged && (
+            <div className="flex flex-wrap items-center gap-1">
+              {normalizedTaskIds.map((id) => (
+                <span key={id} className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
+                  #{id}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
-        <Button variant="ghost" size="sm" onClick={removeTask} disabled={deleting} title="删除任务">
-          <Trash2 size={15} className="text-[var(--danger)]" /> {deleting ? '删除中…' : '删除任务'}
-        </Button>
+        {!isMerged && (
+          <Button variant="ghost" size="sm" onClick={removeTask} disabled={deleting} title="删除任务">
+            <Trash2 size={15} className="text-[var(--danger)]" /> {deleting ? '删除中…' : '删除任务'}
+          </Button>
+        )}
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -348,27 +405,41 @@ export function TaskDetailsPage({ taskId: propTaskId, embedded = false, onDelete
         </div>
       )}
 
-      {/* 悬浮按钮组：仅在有选中磁力时显示 */}
-      {selectedCount > 0 && (
+      {/* 悬浮按钮组：有选中磁力时显示复制/追加；115 共享文本非空时始终提供清除按钮 */}
+      {(selectedCount > 0 || sharedHasText) && (
         <div className="fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-40 flex flex-wrap items-center justify-end gap-2 sm:inset-x-auto sm:bottom-auto sm:right-6 sm:top-20">
-          <button
-            type="button"
-            onClick={onCopySelected}
-            className="flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white shadow-lg transition-opacity hover:opacity-90"
-            title="复制所有选中磁力到剪贴板"
-          >
-            {bulkCopiedAt > 0 ? <Check size={14} /> : <Copy size={14} />}
-            {bulkCopiedAt > 0 ? `已复制 ${selectedCount}` : `复制选中（${selectedCount}）`}
-          </button>
-          <button
-            type="button"
-            onClick={onAppend115}
-            className="flex items-center gap-1.5 rounded-full border border-[var(--accent)]/60 bg-[var(--bg-card)] px-4 py-2 text-sm font-medium text-[var(--accent)] shadow-lg transition-opacity hover:bg-[var(--accent-soft)]"
-            title="把选中的磁力链接追加到 115 网盘页的共享输入框（保留原内容，追加时多空一行）"
-          >
-            {bulkAppendedAt > 0 ? <Check size={14} /> : <Plus size={14} />}
-            {bulkAppendedAt > 0 ? `已追加 ${selectedCount}` : '追加115'}
-          </button>
+          {selectedCount > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={onCopySelected}
+                className="flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white shadow-lg transition-opacity hover:opacity-90"
+                title="复制所有选中磁力到剪贴板"
+              >
+                {bulkCopiedAt > 0 ? <Check size={14} /> : <Copy size={14} />}
+                {bulkCopiedAt > 0 ? `已复制 ${selectedCount}` : `复制选中（${selectedCount}）`}
+              </button>
+              <button
+                type="button"
+                onClick={onAppend115}
+                className="flex items-center gap-1.5 rounded-full border border-[var(--accent)]/60 bg-[var(--bg-card)] px-4 py-2 text-sm font-medium text-[var(--accent)] shadow-lg transition-opacity hover:bg-[var(--accent-soft)]"
+                title="把选中的磁力链接追加到 115 网盘页的共享输入框（保留原内容，追加时多空一行）"
+              >
+                {bulkAppendedAt > 0 ? <Check size={14} /> : <Plus size={14} />}
+                {bulkAppendedAt > 0 ? `已追加 ${selectedCount}` : '追加115'}
+              </button>
+            </>
+          )}
+          {sharedHasText && (
+            <button
+              type="button"
+              onClick={() => void onClear115()}
+              className="flex items-center gap-1.5 rounded-full border border-[var(--danger)]/60 bg-[var(--bg-card)] px-4 py-2 text-sm font-medium text-[var(--danger)] shadow-lg transition-colors hover:bg-[var(--danger)]/10"
+              title="清除 115 共享输入框中的全部文本（需要两次确认）"
+            >
+              <Trash2 size={14} /> 清除115
+            </button>
+          )}
         </div>
       )}
       {!loading && (

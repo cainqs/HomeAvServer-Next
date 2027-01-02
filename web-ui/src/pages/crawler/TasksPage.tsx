@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RefreshCw, ScrollText, Square, Trash2, X } from 'lucide-react'
-import { addTaskTab } from '../../lib/taskTabs'
+import { addTaskTab, mergeTaskIntoTab } from '../../lib/taskTabs'
 import { get, post } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
@@ -233,10 +233,15 @@ export function TasksPage() {
                 key={t.id}
                 href={`/crawler/tasks-window?add=${t.id}&source=${encodeURIComponent(t.source || '')}&name=${encodeURIComponent(t.name || '')}`}
                 className="block"
-                title="在顶部标题栏的标签页中打开任务详情（当前留在任务列表页）"
+                title="点击在顶部打开任务详情；Shift+点击按网站合并到已打开的详情标签"
                 onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+                  if (e.metaKey || e.ctrlKey || e.altKey || e.button !== 0) return
                   e.preventDefault()
+                  if (e.shiftKey) {
+                    // 同一网站只保留一个详情标签；把当前任务并入该网站的 taskIds
+                    mergeTaskIntoTab({ id: t.id, source: t.source || undefined, name: t.name || undefined })
+                    return
+                  }
                   // 只在顶部标题栏新增/激活标签，不跳转：列表页保持显示，点击顶部标签再查看详情
                   addTaskTab({ id: t.id, source: t.source || undefined, name: t.name || undefined })
                 }}
