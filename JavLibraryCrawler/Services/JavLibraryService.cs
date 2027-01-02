@@ -20,6 +20,7 @@ public class JavLibraryService : ISourceFetcher
     private readonly ILogger<JavLibraryService> _logger;
     private readonly FlareSolverrClient _flareSolverr;
     private readonly BuiltinBrowserFetcher _builtin;
+    private DateTime _skipRefreshWaitUntilUtc = DateTime.MinValue;
 
     public JavLibraryService(RedisCacheService redisCache, DatabaseService databaseService, IHttpClientFactory httpClientFactory, ILogger<JavLibraryService> logger)
     {
@@ -77,11 +78,19 @@ public class JavLibraryService : ISourceFetcher
         _logger.LogInformation("Fetching: {Url}", url);
 
         var steps = CrawlerSetting.JavLibrarySteps ?? Array.Empty<SourceFetchStep>();
+        var directAskedForRefresh = false;
         for (var i = 0; i < steps.Length && i < 3; i++)
         {
             var step = steps[i];
             if (step == SourceFetchStep.Fail)
+            {
+                if (directAskedForRefresh)
+                {
+                    var recovered = await TryRetryAfterExtensionRefreshAsync(url, ct);
+                    if (recovered != null) return recovered.Value;
+                }
                 throw new InvalidOperationException($"JavLibrary 抓取策略优先级 {i + 1} 为「失败」，停止抓取（{url}）");
+            }
 
             try
             {
@@ -103,10 +112,58 @@ public class JavLibraryService : ISourceFetcher
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "JavLibrary 优先级 {Step}/3 失败，继续下一优先级", i + 1);
+                if (step == SourceFetchStep.Direct && _redisCache.GetJavLibrarySessionInfo().RefreshRequested)
+                    directAskedForRefresh = true;
             }
         }
 
         throw new InvalidOperationException("JavLibrary 所有抓取优先级均失败");
+    }
+
+    /// <summary>
+    /// 直连 403/Challenge 后服务端会清会话并写 refresh-requested；本地 Chrome 扩展通常会在
+    /// 30 秒内后台刷新并上传新 cf_clearance。这里等待新会话恢复并重试当前 URL，避免旧任务
+    /// 在扩展尚未刷新时把剩余页面瞬间全部判失败。若扩展未运行则最多等 45 秒并进入 5 分钟冷却。
+    /// </summary>
+    private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)?> TryRetryAfterExtensionRefreshAsync(
+        string url, CancellationToken ct)
+    {
+        if (DateTime.UtcNow < _skipRefreshWaitUntilUtc)
+        {
+            _logger.LogInformation("JavLibrary 刷新等待处于冷却期，跳过等待并快速失败：{Url}", url);
+            return null;
+        }
+
+        var deadline = DateTime.UtcNow.AddSeconds(45);
+        var retry = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            var session = _redisCache.GetJavLibrarySessionInfo();
+            if (session.HasCookie && session.HasUserAgent && !session.NeedsRefresh && !session.RefreshRequested)
+            {
+                retry++;
+                _logger.LogInformation("检测到 Chrome 扩展已上传新 JavLibrary 会话，重试当前 URL（第 {Retry} 次）：{Url}", retry, url);
+                try
+                {
+                    return await FetchDirectAsync(url, ct);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    _logger.LogWarning(ex, "新 JavLibrary 会话重试仍失败：{Url}", url);
+                    if (!_redisCache.GetJavLibrarySessionInfo().RefreshRequested)
+                        return null;
+                    // 重试再次清除会话并写 refresh-requested：若仍在总等待预算内，继续等扩展下一次刷新。
+                }
+            }
+            await Task.Delay(1000, ct);
+        }
+
+        _skipRefreshWaitUntilUtc = DateTime.UtcNow.AddMinutes(5);
+        _logger.LogWarning(
+            "等待 JavLibrary Chrome 扩展刷新会话超时（45 秒），本 URL 快速失败；5 分钟内不再逐页等待：{Url}",
+            url);
+        return null;
     }
 
     private async Task<(string html, Dictionary<string, string>? cookies, string? userAgent)> FetchDirectAsync(string url, CancellationToken ct)
