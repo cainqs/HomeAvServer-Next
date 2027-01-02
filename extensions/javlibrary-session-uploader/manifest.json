@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "HomeAvServer JavLibrary 会话助手",
+  "version": "1.0.0",
+  "description": "把正常 Chrome 中的 JavLibrary cf_clearance 和实际 User-Agent 同步给 HomeAvServer；失效时可在后台刷新一次，不切换当前标签页。",
+  "permissions": ["cookies", "alarms", "storage", "notifications", "tabs"],
+  "host_permissions": [
+    "https://javlibrary.com/*",
+    "https://*.javlibrary.com/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "JavLibrary 会话助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

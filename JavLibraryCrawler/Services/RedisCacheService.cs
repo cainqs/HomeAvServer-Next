@@ -5,9 +5,8 @@ namespace JavLibraryCrawler.Services;
 
 public class RedisCacheService
 {
-    // JavLibrary 的 Cloudflare cf_clearance 有效期较长；两次定时抓取间隔 12h，
-    // 15 分钟会在任务结束后很快丢失，导致下一次直连退化为 FlareSolverr。保留 7 天，
-    // 真正的失效仍由直连命中 challenge 时 ClearCache 清理。
+    // 扩展没有提供实际 Cookie 过期时间时的兜底 TTL。Chrome 扩展上传的 cf_clearance
+    // 会按浏览器给出的 expirationDate 精确设置；真正的失效仍由直连命中 challenge 时 ClearCache 清理。
     private const int CookieExpiryMinutes = 7 * 24 * 60;
     private const string VideosCacheKey = "videos:all";
     private static readonly TimeSpan VideosCacheExpiry = TimeSpan.FromHours(24);
@@ -73,12 +72,109 @@ public class RedisCacheService
 
     private static string GetCookieKey(string host) => $"{host}:cookie";
     private static string GetUserAgentKey(string host) => $"{host}:useragent";
+    private static string GetSessionMetaKey(string host) => $"{host}:session:meta";
+    private static string GetSessionInvalidatedKey(string host) => $"{host}:session:refresh-requested";
+
+    public sealed class JavLibrarySessionInfo
+    {
+        public bool HasCookie { get; set; }
+        public bool HasUserAgent { get; set; }
+        public int CookieLength { get; set; }
+        public int UserAgentLength { get; set; }
+        public string UpdatedAt { get; set; } = "";
+        public string ExpiresAt { get; set; } = "";
+        public string Source { get; set; } = "";
+        public long? TtlSeconds { get; set; }
+        public bool NeedsRefresh { get; set; }
+        public bool RefreshRequested { get; set; }
+    }
+
+    private sealed class JavLibrarySessionMeta
+    {
+        public DateTimeOffset UpdatedAt { get; set; }
+        public DateTimeOffset? ExpiresAt { get; set; }
+        public string Source { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 保存 Chrome 扩展上传的 JavLibrary 会话。Cookie/UA 使用同一个实际到期时间；
+    /// 不在日志中记录 Cookie 值。
+    /// </summary>
+    public void SaveJavLibrarySession(string cookie, string userAgent, DateTimeOffset? expiresAt, string? source)
+    {
+        if (_db == null) throw new InvalidOperationException("Redis 未连接");
+        if (string.IsNullOrWhiteSpace(cookie)) throw new ArgumentException("Cookie 不能为空", nameof(cookie));
+        if (string.IsNullOrWhiteSpace(userAgent)) throw new ArgumentException("User-Agent 不能为空", nameof(userAgent));
+
+        var now = DateTimeOffset.UtcNow;
+        var ttl = TimeSpan.FromMinutes(CookieExpiryMinutes);
+        if (expiresAt.HasValue)
+        {
+            ttl = expiresAt.Value.ToUniversalTime() - now;
+            if (ttl <= TimeSpan.Zero) throw new InvalidOperationException("cf_clearance 已过期");
+        }
+
+        var meta = new JavLibrarySessionMeta
+        {
+            UpdatedAt = now,
+            ExpiresAt = expiresAt?.ToUniversalTime(),
+            Source = string.IsNullOrWhiteSpace(source) ? "chrome-extension" : source.Trim()
+        };
+
+        _db.StringSet(GetCookieKey("javlibrary"), cookie, ttl);
+        _db.StringSet(GetUserAgentKey("javlibrary"), userAgent, ttl);
+        _db.StringSet(GetSessionMetaKey("javlibrary"), JsonSerializer.Serialize(meta), ttl);
+        _db.KeyDelete(GetSessionInvalidatedKey("javlibrary"));
+        _logger.LogInformation(
+            "Saved JavLibrary session from {Source}: cookieLength={CookieLength}, userAgentLength={UserAgentLength}, ttlMinutes={TtlMinutes}",
+            meta.Source, cookie.Length, userAgent.Length, Math.Max(0, ttl.TotalMinutes));
+    }
+
+    public JavLibrarySessionInfo GetJavLibrarySessionInfo()
+    {
+        if (_db == null)
+            return new JavLibrarySessionInfo { NeedsRefresh = true };
+
+        var cookie = _db.StringGet(GetCookieKey("javlibrary"));
+        var ua = _db.StringGet(GetUserAgentKey("javlibrary"));
+        var ttl = _db.KeyTimeToLive(GetCookieKey("javlibrary"));
+        JavLibrarySessionMeta? meta = null;
+        try
+        {
+            var raw = _db.StringGet(GetSessionMetaKey("javlibrary"));
+            if (raw.HasValue) meta = JsonSerializer.Deserialize<JavLibrarySessionMeta>(raw.ToString());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to parse JavLibrary session metadata");
+        }
+
+        var hasCookie = cookie.HasValue && !string.IsNullOrWhiteSpace(cookie.ToString());
+        var hasUa = ua.HasValue && !string.IsNullOrWhiteSpace(ua.ToString());
+        var expiresAt = meta?.ExpiresAt;
+        var expired = expiresAt.HasValue && expiresAt.Value <= DateTimeOffset.UtcNow;
+        var refreshRequested = _db.KeyExists(GetSessionInvalidatedKey("javlibrary"));
+        return new JavLibrarySessionInfo
+        {
+            HasCookie = hasCookie,
+            HasUserAgent = hasUa,
+            CookieLength = hasCookie ? cookie.ToString().Length : 0,
+            UserAgentLength = hasUa ? ua.ToString().Length : 0,
+            UpdatedAt = meta?.UpdatedAt.ToString("O") ?? "",
+            ExpiresAt = expiresAt?.ToString("O") ?? "",
+            Source = meta?.Source ?? "",
+            TtlSeconds = ttl.HasValue ? (long)Math.Max(0, ttl.Value.TotalSeconds) : null,
+            NeedsRefresh = !hasCookie || !hasUa || expired || refreshRequested,
+            RefreshRequested = refreshRequested
+        };
+    }
 
     public void SaveCookie(string host, string cookie)
     {
         if (_db == null) return;
         var key = GetCookieKey(host);
         _db.StringSet(key, cookie, TimeSpan.FromMinutes(CookieExpiryMinutes));
+        _db.KeyDelete(GetSessionInvalidatedKey(host));
         _logger.LogInformation("Saved cookie to Redis for {Host}, expires in {Minutes} minutes", host, CookieExpiryMinutes);
     }
 
@@ -116,11 +212,23 @@ public class RedisCacheService
         return null;
     }
 
-    public void ClearCache(string host)
+    public void ClearCache(string host, bool requestRefresh = false, string? reason = null)
     {
         if (_db == null) return;
         _db.KeyDelete(GetCookieKey(host));
         _db.KeyDelete(GetUserAgentKey(host));
+        _db.KeyDelete(GetSessionMetaKey(host));
+        if (requestRefresh)
+        {
+            // 保留一个短 TTL 的失效信号：扩展看到后不会把浏览器里尚未过期但已被
+            // Cloudflare 拒绝的旧 Cookie 原样传回，而会先让正常 Chrome 重新导航/刷新。
+            var value = $"{DateTimeOffset.UtcNow:O}|{reason ?? "challenge"}";
+            _db.StringSet(GetSessionInvalidatedKey(host), value, TimeSpan.FromHours(1));
+        }
+        else
+        {
+            _db.KeyDelete(GetSessionInvalidatedKey(host));
+        }
         _logger.LogInformation("Cleared cache from Redis for {Host}", host);
     }
 

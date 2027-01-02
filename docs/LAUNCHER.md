@@ -14,6 +14,7 @@
 | `GET /api/setup/status`、`POST /api/setup/restore` | 初始化向导状态查询与上传 zip 导入（后台 op，可轮询进度） |
 | 门户「配置中心」页（`/config`） | 按区域编辑服务端口/鉴权、驱动器与约定文件夹、抓取优先级与 FlareSolverr 组件、Bark、Jellyfin、搜索索引等（写入 `runtime-config.json`，多数热生效，端口需重启） |
 | `extensions/115-session-uploader/` + `/api/d115/extension/*` | Chrome MV3 扩展：读取 115 登录 Cookie 并定时 POST `/api/d115/session`；门户「115 下载」页提供下载 zip、准备本地文件夹、打开 `chrome://extensions/`、一键启动带调试端口+扩展的浏览器 |
+| `extensions/javlibrary-session-uploader/` + `/api/javlibrary/extension/*` + `/api/javlibrary/session` | Chrome MV3 扩展：同步正常 Chrome 的 JavLibrary `cf_clearance` + 实际 UA；配置中心 server 模式提供下载/解压。Redis 只存服务端会话与状态，后台刷新标签 `active:false` 不切焦点 |
 | `HomeAvDesktop/`（macOS WKWebView / Windows WebView2） | 桌面 WebView 壳：加载统一门户；托盘/菜单栏、关闭到托盘或彻底退出、启动最小化、自动拉起 `HomeAvServerLauncher` 并可优雅停止（stdin `quit`）、打开外部链接/下载文件/文件选择；client 模式经原生桥 `getLocalService` 向页面提供本机文件服务地址/令牌，文件类请求由前端路由到本机服务；配置中心「桌面应用」区经 `window.homeAvNative` 读写 `launcher.json`/`desktop.json`。详见 `HomeAvDesktop/README.md` |
 | 门户「备份恢复」页（`/backup`） | 查看数据库连接/影片数；选择备份 zip 导入；已有数据时需勾选「覆盖已有数据」；配置备份按当前端导出 server 或 client 范围的 JSON + launcher/desktop，恢复时校验范围并拒绝跨端 |
 

@@ -168,6 +168,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
   - 示例：JavLibrary `FlareSolverr → 失败 → 失败`；JavBus `直连 → FlareSolverr → 失败`。
 - **磁力站点**：当前固定为 `sukebei.nyaa.si`（只读展示）；磁力搜索并发与间隔可调。
 - **定时抓取**：启用/停用、北京时间抓取小时点（默认 6, 18）。
+- **JavLibrary 本地 Chrome 会话扩展（server）**：直接从配置中心下载扩展 zip 或解压到服务端数据目录；默认服务器地址按当前访问的 server origin 写入。扩展只读 `.javlibrary.com` Cookie 和真实 UA，Cookie 变化立即上传、每 5 分钟检查；`/api/javlibrary/session` 只显示是否同步/长度/到期时间，不返回 Cookie。没有有效 `cf_clearance` 时，扩展可在后台创建 `active:false` 标签让正常 Chrome 自行完成 Cloudflare，取得新 Cookie 后上传并关闭，不切换当前标签；Access denied 或人工验证会停止并提示。
 - 自建浏览器配置已从配置中心移除；爬虫失败时请结合任务日志排查。
 
 ### Bark 推送
@@ -263,6 +264,14 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - 扩展的服务器地址建议直接填写 `http://<局域网IP>:<端口>` 或 `http://<Tailscale IP>:<端口>`；若填写域名，OpenClash 的 fake-ip / DNS 劫持可能把域名解析成 `198.18.x.x` 导致无法连接（可在 OpenClash 的 fake-ip-filter / 直连规则中放行 `*.ts.net`、`*.115.com` 等，或给扩展填裸 IP 绕过 DNS）。
 
 ## 8. 抓取策略说明与常见问题
+
+### 8.0 JavLibrary 本地 Chrome 会话扩展
+
+- 配置中心「抓取与爬虫」只在 server 模式显示扩展区，可下载 `javlibrary-session-uploader.zip`，或点击「解压到服务端数据目录」。默认服务器地址随下载/解压时的 server 地址与端口写入；如启用访问令牌，在扩展选项填同一 `X-Auth-Token`。
+- 安装：打开 `chrome://extensions/` → 开发者模式 → 加载已解压的扩展程序 → 选择 `javlibrary-session-uploader`。
+- 扩展监听 `.javlibrary.com` 的 `cf_clearance` 变化并立即上传，另默认每 5 分钟同步；Chrome 关闭后服务端继续使用 Redis 中尚未过期的会话，过期后等 Chrome 再次运行并同步/刷新。
+- 失效刷新：扩展检测到当前 Chrome 无有效 Cookie 时，可手动或按设置后台创建 `active:false` 的 JavLibrary 标签；正常 Chrome 完成 Cloudflare 且页面不再是挑战页后才上传新会话，默认成功后关闭。不会切换当前标签或抢焦点。Cloudflare 返回 `Access denied` 或要求人工验证时停止并提示。
+- 服务端 JavLibrary 直连策略建议 `直连 → 失败 → 失败`；403/挑战时清 Redis，让扩展下一次检查重新上传。HomeAV 与 Chrome 必须使用相同出口（同一 OpenClash 节点）和扩展上传的实际 UA。
 
 ### 8.1 FlareSolverr 组件
 

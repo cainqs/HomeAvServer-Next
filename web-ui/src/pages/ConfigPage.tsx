@@ -88,6 +88,27 @@ interface LocalFilesConfig {
   scanFolders?: string[]
 }
 
+interface JavLibraryExtensionInfo {
+  available: boolean
+  extensionName: string
+  sessionEndpoint: string
+  serverUrl: string
+  steps: string[]
+}
+
+interface JavLibrarySessionInfo {
+  ok: boolean
+  hasCookie: boolean
+  hasUserAgent: boolean
+  cookieLength: number
+  userAgentLength: number
+  updatedAt: string
+  expiresAt: string
+  source: string
+  ttlSeconds?: number | null
+  needsRefresh: boolean
+}
+
 const FALLBACK_CONVENTIONAL_FOLDERS = [
   'Keep',
   'Fin',
@@ -211,6 +232,12 @@ export function ConfigPage() {
   const [localFilesSaving, setLocalFilesSaving] = useState(false)
   const [localFilesMsg, setLocalFilesMsg] = useState('')
   const [localFilesError, setLocalFilesError] = useState('')
+  // ── JavLibrary 本地 Chrome 会话同步（server 端）──
+  const [jvExtInfo, setJvExtInfo] = useState<JavLibraryExtensionInfo | null>(null)
+  const [jvSession, setJvSession] = useState<JavLibrarySessionInfo | null>(null)
+  const [jvExtBusy, setJvExtBusy] = useState('')
+  const [jvExtMsg, setJvExtMsg] = useState('')
+  const [jvExtError, setJvExtError] = useState('')
   // ── 桌面 WebView 壳（原生桥）──
   const [native] = useState<HomeAvNative | null>(() => getDesktopNative())
   const [desktopCfg, setDesktopCfg] = useState<DesktopConfig | null>(null)
@@ -292,6 +319,16 @@ export function ConfigPage() {
           setDesktopError((e as Error).message)
         }
       }
+      try {
+        const [extInfo, sessionInfo] = await Promise.all([
+          get<JavLibraryExtensionInfo>('/api/javlibrary/extension/info'),
+          get<JavLibrarySessionInfo>('/api/javlibrary/session'),
+        ])
+        setJvExtInfo(extInfo)
+        setJvSession(sessionInfo)
+      } catch {
+        // 扩展接口不可用不影响其他配置项
+      }
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -309,6 +346,33 @@ export function ConfigPage() {
 
   function patchCrawler(value: Partial<CrawlerConfig>) {
     setCfg((prev) => (prev ? { ...prev, crawler: { ...prev.crawler, ...value } } : prev))
+  }
+
+  async function refreshJavLibrarySession() {
+    setJvExtBusy('status')
+    setJvExtError('')
+    try {
+      setJvSession(await get<JavLibrarySessionInfo>('/api/javlibrary/session'))
+    } catch (e) {
+      setJvExtError((e as Error).message)
+    } finally {
+      setJvExtBusy('')
+    }
+  }
+
+  async function prepareJavLibraryExtension() {
+    setJvExtBusy('prepare')
+    setJvExtMsg('')
+    setJvExtError('')
+    try {
+      const res = await post<{ ok: boolean; path?: string; serverUrl?: string; error?: string }>('/api/javlibrary/extension/prepare')
+      if (res.ok) setJvExtMsg(`已解压到服务端数据目录：${res.path}`)
+      else setJvExtError(res.error || '准备扩展目录失败')
+    } catch (e) {
+      setJvExtError((e as Error).message)
+    } finally {
+      setJvExtBusy('')
+    }
   }
 
   async function addDrive() {
@@ -1241,6 +1305,51 @@ export function ConfigPage() {
             <Field label="抓取小时点（北京时间，逗号分隔）">
               <Input value={hoursText} placeholder="6,18" onChange={(e) => setHoursText(e.target.value)} />
             </Field>
+          </div>
+          <div className="space-y-3 rounded-lg border border-[var(--border)] p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium">JavLibrary 本地 Chrome 会话同步扩展</div>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  正常 Chrome 保持 JavLibrary 会话；扩展监听 cf_clearance 变化并同步到服务端。HomeAV 直连使用同一 Cookie 和实际 UA。
+                  失效时可在扩展弹窗里后台刷新，自动标签使用 active:false，不切换当前标签页。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a href="/api/javlibrary/extension/zip" download>
+                  <Button variant="outline" size="sm">下载扩展 ZIP</Button>
+                </a>
+                <Button variant="outline" size="sm" onClick={() => void prepareJavLibraryExtension()} disabled={!!jvExtBusy}>
+                  {jvExtBusy === 'prepare' ? '解压中…' : '解压到服务端数据目录'}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => void refreshJavLibrarySession()} disabled={!!jvExtBusy}>
+                  刷新服务端状态
+                </Button>
+              </div>
+            </div>
+            {jvExtInfo && (
+              <div className="rounded-md bg-[var(--bg-hover)] p-3 text-xs">
+                <div>
+                  扩展默认服务器地址：<code>{jvExtInfo.serverUrl}</code>
+                  <span className="ml-2 text-[var(--text-muted)]">（下载/解压时按当前服务端地址写入）</span>
+                </div>
+                <div className="mt-2">
+                  当前服务端会话：
+                  <b className={jvSession?.hasCookie && !jvSession?.needsRefresh ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
+                    {jvSession?.hasCookie && !jvSession?.needsRefresh ? '已同步' : '未同步或需要刷新'}
+                  </b>
+                  {jvSession?.updatedAt && <span className="ml-2">更新时间：{jvSession.updatedAt.replace('T', ' ').slice(0, 19)}</span>}
+                  {jvSession?.expiresAt && <span className="ml-2">Cookie 到期：{jvSession.expiresAt.replace('T', ' ').slice(0, 19)}</span>}
+                </div>
+              </div>
+            )}
+            {jvExtInfo?.steps && jvExtInfo.steps.length > 0 && (
+              <ol className="list-decimal space-y-1 pl-5 text-xs text-[var(--text-muted)]">
+                {jvExtInfo.steps.map((s, i) => <li key={i}>{s}</li>)}
+              </ol>
+            )}
+            {jvExtMsg && <p className="break-all text-xs text-[var(--success)]">{jvExtMsg}</p>}
+            {jvExtError && <p className="text-xs text-[var(--danger)]">{jvExtError}</p>}
           </div>
         </CardContent>
       </Card>

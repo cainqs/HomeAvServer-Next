@@ -126,31 +126,30 @@ public class JavLibraryService : ISourceFetcher
             _logger.LogInformation("Direct request status: {StatusCode}", response.StatusCode);
             var content = await response.Content.ReadAsStringAsync(ct);
 
-            if (content.Contains("IP is banned") || content.Contains("Access denied") || content.Contains("Cloudflare"))
+            if (content.Contains("IP is banned") || content.Contains("Access denied"))
             {
-                _logger.LogWarning("Direct request hit ban/challenge page, clearing cache");
-                _redisCache.ClearCache();
-                throw new InvalidOperationException("JavLibrary 直连命中封禁/Cloudflare 页面");
+                _logger.LogWarning("Direct request hit a ban/access-denied page, clearing cached JavLibrary session");
+                _redisCache.ClearCache("javlibrary", requestRefresh: true, reason: "access-denied");
+                throw new InvalidOperationException("JavLibrary 直连命中封禁/拒绝访问页面");
             }
             if (response.StatusCode == HttpStatusCode.Forbidden ||
                 response.StatusCode == HttpStatusCode.ServiceUnavailable ||
                 !response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Direct request blocked ({Status}), clearing cache", response.StatusCode);
-                _redisCache.ClearCache();
+                _logger.LogWarning("Direct request blocked ({Status}), clearing cached JavLibrary session", response.StatusCode);
+                _redisCache.ClearCache("javlibrary", requestRefresh: true, reason: $"http-{(int)response.StatusCode}");
                 throw new InvalidOperationException($"JavLibrary 直连被拦截（HTTP {(int)response.StatusCode}）");
             }
             if (BuiltinBrowserFetcher.IsLikelyChallenge(content) ||
                 content.Contains("Checking your browser") ||
-                content.Contains("ray ID") || string.IsNullOrWhiteSpace(content))
+                string.IsNullOrWhiteSpace(content))
             {
-                _logger.LogWarning("Cloudflare challenge detected on direct request, clearing cache");
-                _redisCache.ClearCache();
+                _logger.LogWarning("Cloudflare challenge detected on direct request, clearing cached JavLibrary session");
+                _redisCache.ClearCache("javlibrary", requestRefresh: true, reason: "cloudflare-challenge");
                 throw new InvalidOperationException("JavLibrary 直连返回 Cloudflare 挑战/空页面");
             }
 
             var ua = userAgent ?? cachedUserAgent;
-            SaveToCache(ua, cookies);
             return (content, cookies, ua);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
