@@ -39,6 +39,7 @@
   <label>后台检查间隔（分钟）
     <input id="intervalMinutes" type="number" min="1" value="5" />
   </label>
+  <p class="hint">常规 Cookie 同步按上面的间隔执行；服务端出现 403/Challenge 时，扩展另每 30 秒轻量检查一次刷新请求。</p>
 
   <label class="check"><input id="enabled" type="checkbox" /> 启用定时同步和 Cookie 变化监听</label>
   <label class="check"><input id="autoRefresh" type="checkbox" /> 没有有效 cf_clearance 时自动后台刷新 JavLibrary</label>
