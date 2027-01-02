@@ -20,6 +20,12 @@ const JAVLIB_COOKIE_URLS = [
   'https://www.javlibrary.com/',
   'https://javlibrary.com/',
 ];
+// Chrome 的新版 Cloudflare 站点可能把 cf_clearance 写成 CHIPS 分区 Cookie；
+// getAll 不带 partitionKey 时不会返回分区 Cookie，必须按 topLevelSite 再查一遍。
+const JAVLIB_PARTITION_KEYS = [
+  { topLevelSite: 'https://javlibrary.com' },
+  { topLevelSite: 'https://www.javlibrary.com' },
+];
 let refreshPromise = null;
 let cookieUploadTimer = null;
 
@@ -80,17 +86,23 @@ async function collectCookies() {
     }
   };
 
-  try {
-    add(await chrome.cookies.getAll({ domain: 'javlibrary.com' }));
-  } catch (_) {
-    // 某些 Chrome 版本对 domain 过滤行为不同，继续用 url 查询兜底
-  }
-  for (const url of JAVLIB_COOKIE_URLS) {
+  const query = async (details) => {
     try {
-      add(await chrome.cookies.getAll({ url }));
+      add(await chrome.cookies.getAll(details));
     } catch (_) {
-      // 忽略单个 URL 查询失败
+      // 某些 Chrome 版本不支持某个过滤条件，忽略后继续其它查询
     }
+  };
+
+  await query({ domain: 'javlibrary.com' });
+  for (const url of JAVLIB_COOKIE_URLS) {
+    await query({ url });
+    for (const partitionKey of JAVLIB_PARTITION_KEYS) {
+      await query({ url, partitionKey });
+    }
+  }
+  for (const partitionKey of JAVLIB_PARTITION_KEYS) {
+    await query({ domain: 'javlibrary.com', partitionKey });
   }
 
   const cookies = Array.from(byName.values());
