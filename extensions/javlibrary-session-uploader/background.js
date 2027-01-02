@@ -207,6 +207,34 @@ async function getManagedTab() {
   return null;
 }
 
+function cookieRemoveUrl(c) {
+  const domain = (c.domain || '').replace(/^\./, '')
+  const path = c.path || '/'
+  return `https://${domain}${path.startsWith('/') ? path : '/' + path}`
+}
+
+/**
+ * 服务端明确拒绝旧会话时，只删除 .javlibrary.com 的 cf_clearance。
+ * 不删除 over18/timezone 等站点 Cookie；下一次正常导航会由 Cloudflare 重新发新 clearance。
+ */
+async function removeRejectedCfClearance() {
+  const snapshot = await collectCookies()
+  let removed = 0
+  for (const c of snapshot.cookies) {
+    if (c.name !== 'cf_clearance') continue
+    try {
+      const details = { url: cookieRemoveUrl(c), name: c.name }
+      if (c.storeId) details.storeId = c.storeId
+      if (c.partitionKey) details.partitionKey = c.partitionKey
+      const result = await chrome.cookies.remove(details)
+      if (result) removed++
+    } catch (_) {
+      // 旧版 Chrome 或不支持 partitionKey 的 remove 失败时继续用 cache-bust 导航尝试
+    }
+  }
+  return removed
+}
+
 async function refreshBackground(reason) {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
@@ -218,11 +246,16 @@ async function refreshBackground(reason) {
     let tab = null;
     let created = false;
     try {
+      const removed = await removeRejectedCfClearance()
+      if (removed > 0) {
+        await chrome.storage.local.set({ lastRefreshRemovedCookies: removed })
+      }
       tab = await getManagedTab();
+      const freshUrl = `${JAVLIB_URL}?_jlv=${Date.now()}`
       if (tab) {
-        await chrome.tabs.reload(tab.id);
+        await chrome.tabs.update(tab.id, { url: freshUrl, active: false })
       } else {
-        tab = await chrome.tabs.create({ url: JAVLIB_URL, active: false });
+        tab = await chrome.tabs.create({ url: freshUrl, active: false });
         created = true;
         await chrome.storage.local.set({ managedTabId: tab.id });
       }
