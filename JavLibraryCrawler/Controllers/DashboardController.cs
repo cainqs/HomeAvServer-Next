@@ -64,6 +64,7 @@ public class DashboardController : ControllerBase
         await Task.WhenAll(redisTask, dbTask, barkTask, builtinTask, flareTask, everythingTask);
 
         var baseUrl = $"{Request.Scheme}://{Request.Host}";
+        var javLibrarySession = _redis.GetJavLibrarySessionInfo();
         var services = new[]
         {
             new { name = "Web 应用（门户 + 管理 API + /av）", url = baseUrl },
@@ -77,7 +78,11 @@ public class DashboardController : ControllerBase
         return Ok(new
         {
             timestamp = DateTime.UtcNow.ToString("o"),
-            javlibrary = new { steps = StepStrings(CrawlerSetting.JavLibrarySteps) },
+            javlibrary = new
+            {
+                steps = StepStrings(CrawlerSetting.JavLibrarySteps),
+                session = javLibrarySession
+            },
             javbus = new { steps = StepStrings(CrawlerSetting.JavBusSteps) },
             flareSolverrUrl = CrawlerSetting.FlareSolverrUrl ?? "",
             flareSolverr = await flareTask,
