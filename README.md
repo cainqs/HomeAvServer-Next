@@ -27,6 +27,7 @@ HomeAvServer 为「**NAS + 常开小主机**」的家庭组合而设计，让合
 - **管理后台**（3200）：仪表盘、驱动器配置、查重 / 全局查重、手动 / 规则重命名、删减文件夹、番号查询、最近播放
 - **爬虫后台任务**：JavLibrary / JavBus 元数据与磁力抓取；每个来源可配置 3 级抓取优先级（直连 / FlareSolverr 组件 / 失败），任务列表 / 详情（JavBus 封面 404 时自动回退同番号 DMM 封面）、磁力链接复制；点击任务只在顶部新增/激活详情标签并留在列表页，可连续打开多个任务，点击顶部标签再查看详情；详情页「去VR」「去115」为可同时勾选的独立筛选项，结果取交集
 - **从 URL 创建任务**：多行输入按回车分隔，只接受 JavLibrary / JavBus 链接并自动跳过其他行；详情页抓当前 AV，演员/系列/类型等列表页从当前页逐页跟随 next 直到末页，可填每个列表最高页数（留空=全部，1–2000）；每条 AV 取按大小排序前 5 条磁力，单行失败不中断任务
+- **JavLibrary 本地 Chrome 会话扩展**：配置中心「抓取与爬虫」（仅 server 模式）内置 `extensions/javlibrary-session-uploader` 下载/解压。扩展读取正常 Chrome 的 `.javlibrary.com` `cf_clearance` 与真实 UA，Cookie 变化立即上传并默认每 5 分钟同步；服务端 `/api/javlibrary/session` 只返回状态/长度，不泄露 Cookie。无有效会话时可创建 `active:false` 后台标签让正常 Chrome 自行通过 Cloudflare，上传后关闭，不切换当前标签；Access denied/人工验证会停止并提示。HomeAV 同出口直连复用会话，明确 403/Challenge 时清缓存等待扩展重传
 - **本地文件索引**：Everything HTTP / 内置文件系统扫描 G–P 指定目录，连同 115 网盘 `av` 目录与云下载任务列表写入 Redis（启动 + 每 2h，无 TTL）；启动扫描若因 SMB 尚未挂载等原因失败，会每 20 秒重试、最多 8 次（后台进行，不阻塞 115 扫描），挂载稍晚完成时会自动补扫；任一部分获取失败、115 分页总数不符或 Everything 结果截断都放弃该来源本次更新并保留旧数据；成功结果少于旧缓存总数时暂缓删除未命中旧项，用户确认删除后可用手动同步 `allowShrink=true` 或仪表盘索引卡片显式清理；卡片同时展示失败原因、暂缓删除数及无法读取大小的 SMB 路径样例；Windows 主机离线时快速跳过本地扫描并保留旧数据（`Power.autoWakeOnSync` 默认关闭）。本地与 115 索引均可在报表页导出当前全部明细 CSV（文件名、文件大小字节、番号、番号前缀、格式、来源、路径/目录）
 - **115 网盘（只读）**：门户「115 网盘」页（`/d115`，原「115下载」）包含：会话状态（实时可用置顶）、内置 Chrome 扩展（`extensions/115-session-uploader`）安装引导上传登录态、跨主机实时同步（SSE）的「共享输入框」（server 与 client 共用，用于复制磁力链接，支持一键复制；任务详情页「追加115」可把选中磁力追加进去，保留原内容空一行分隔）；页面最下方「云下载本地状态」列出 115 网盘「云下载」文件夹内展示的条目，比对各驱动器 `Download/115` 顶层文件/文件夹，标注每个条目是否已下载到本地，支持多选/全选本地已有并两次确认后删除本地文件或文件夹；Windows 主机离线时快速提示离线并提供唤醒入口，不等待 SMB 目录枚举；后端仍保留网盘浏览/搜索/离线任务/下载直链等只读 API
 - **远程电源与 Windows 主机在线状态（统一能力）**：`PowerControlService` 统一 TCP 在线探测（短 TTL 缓存 + 并发去重）、WOL 开机与 SSH 关机/重启；仪表盘展示在线/离线状态、唤醒入口与离线横幅，依赖 Windows 主机的功能（定时/手动 AV 索引同步、115 云下载本地状态、本地文件搜索、补封面）离线时快速跳过或给出清晰提示；配置在配置中心「远程电源（Windows 主机）」（`runtime-config.json` 的 `Power` 段，兼容读取旧 WOL 配置）；默认不自动唤醒，保留按需开机省电
@@ -138,6 +139,7 @@ dotnet run --project Playground/Playground.csproj
 - **macOS + NAS 挂载**：Headless 部署于本机，NAS 共享通过 `~/mnt/{盘符}` 固定挂载点接入，重挂载 / 重启路径永不漂移（LaunchAgent 掉线看门狗）。完整方案见 [`scripts/mount-smb-README.md`](scripts/mount-smb-README.md)，诊断脚本 `scripts/check-mounts.sh`
 - **一键启动**：`start-all.sh`（挂载视频盘 → 启动 Headless）；部署后重启统一用 `scripts/restart-headless.sh`
 - **115 扩展**：登录态上传扩展 `extensions/115-session-uploader` 已内置（门户 `/d115` 下载/解压/加载已解压的扩展程序）；当前 115 为只读浏览/搜索/下载直链，不提供添加离线任务
+- **JavLibrary 扩展**：本地 Chrome 会话同步扩展 `extensions/javlibrary-session-uploader` 已内置，在配置中心「抓取与爬虫」下载或解压到 server 数据目录；默认服务器地址跟随当前 server origin
 
 ## 项目结构
 
@@ -148,6 +150,7 @@ HomeAvServerLauncher/       单机启动器（server/client 模式、托管本�
 Managers/                   业务逻辑类库（设置 / 文件管理 / 驱动器 / Redis 缓存 / 报表）
 JavLibraryCrawler/          爬虫库（JavLibrary / JavBus + DB / Redis / Bark / Everything / 代理 / AV 索引 / DB 备份）
 Playground/                 手工验证用控制台
+extensions/                 Chrome MV3 扩展（115 登录态、JavLibrary 会话同步）
 web-ui/                     React 前端（Vite），build.sh 发布到 wwwroot/portal
 scripts/                    macOS NAS 挂载 / 诊断 / 重启 / 字幕 / Windows PotPlayer 启动器
 docs/                       USAGE.md（使用指南）、LAUNCHER.md（启动器）

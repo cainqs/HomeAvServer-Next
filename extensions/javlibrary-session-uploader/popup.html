@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JavLibrary 会话助手</title>
+  <style>
+    :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { width: 360px; margin: 0; padding: 14px; }
+    h1 { font-size: 16px; margin: 0 0 8px; }
+    .box { border: 1px solid #8886; border-radius: 8px; padding: 9px 10px; font-size: 12px; line-height: 1.5; }
+    .ok { color: #16a34a; font-weight: 600; }
+    .bad { color: #dc2626; font-weight: 600; }
+    .muted { opacity: .7; }
+    .row { display: flex; gap: 8px; margin-top: 10px; }
+    button { flex: 1; padding: 8px 6px; border-radius: 7px; border: 1px solid #888; background: ButtonFace; color: ButtonText; cursor: pointer; }
+    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+    button:disabled { opacity: .55; cursor: default; }
+    code { font-size: 11px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>JavLibrary 会话助手</h1>
+  <div id="server" class="box">正在读取服务端状态…</div>
+  <div id="local" class="box" style="margin-top:8px;">正在读取扩展状态…</div>
+  <div class="row">
+    <button id="upload">立即同步 Cookie</button>
+    <button id="refresh">后台刷新</button>
+  </div>
+  <div class="row">
+    <button id="options">打开设置</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

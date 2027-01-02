@@ -478,6 +478,75 @@ public class ManagementApi
         .WithSummary("手动保存 115 登录会话到 Redis（cookie+userAgent 均空 = 清空）")
         .WithDescription("可直接填写从 115 浏览器/Network 面板拿到的 Cookie 串与 UA 保存；两者均空则清空缓存。");
 
+        // ── JavLibrary 本地 Chrome 会话同步 ──────────────────────────────────────
+        // GET /api/javlibrary/session 只返回状态和长度，绝不返回 Cookie / UA 值。
+        app.MapGet("/api/javlibrary/session", (HttpContext context) =>
+        {
+            var redis = context.RequestServices.GetRequiredService<RedisCacheService>();
+            var s = redis.GetJavLibrarySessionInfo();
+            return Results.Json(new
+            {
+                ok = true,
+                hasCookie = s.HasCookie,
+                hasUserAgent = s.HasUserAgent,
+                cookieLength = s.CookieLength,
+                userAgentLength = s.UserAgentLength,
+                updatedAt = s.UpdatedAt,
+                expiresAt = s.ExpiresAt,
+                source = s.Source,
+                ttlSeconds = s.TtlSeconds,
+                needsRefresh = s.NeedsRefresh,
+                refreshRequested = s.RefreshRequested
+            });
+        })
+        .WithName("GetJavLibrarySession")
+        .WithSummary("读取 JavLibrary Chrome 会话同步状态（不返回 Cookie 值）");
+
+        // POST /api/javlibrary/session 由本地 Chrome 扩展上传 cf_clearance 与实际 User-Agent。
+        app.MapPost("/api/javlibrary/session", (HttpContext context, JavLibrarySessionSaveRequest req) =>
+        {
+            try
+            {
+                var cookie = req.Cookie ?? "";
+                var ua = req.UserAgent ?? "";
+                if (cookie.Length > 32768 || ua.Length > 2048)
+                    return Results.Json(new { ok = false, msg = "会话字段过长" }, statusCode: 400);
+                if (!cookie.Contains("cf_clearance=", StringComparison.Ordinal))
+                    return Results.Json(new { ok = false, msg = "Cookie 中没有 cf_clearance" }, statusCode: 400);
+                if (string.IsNullOrWhiteSpace(ua))
+                    return Results.Json(new { ok = false, msg = "User-Agent 不能为空" }, statusCode: 400);
+                if (req.ExpiresAt.HasValue && req.ExpiresAt.Value <= DateTimeOffset.UtcNow)
+                    return Results.Json(new { ok = false, msg = "cf_clearance 已过期，请先在 Chrome 中刷新 JavLibrary" }, statusCode: 400);
+
+                var redis = context.RequestServices.GetRequiredService<RedisCacheService>();
+                redis.SaveJavLibrarySession(cookie, ua, req.ExpiresAt, req.Source);
+                var s = redis.GetJavLibrarySessionInfo();
+                return Results.Json(new
+                {
+                    ok = true,
+                    hasCookie = s.HasCookie,
+                    expiresAt = s.ExpiresAt,
+                    ttlSeconds = s.TtlSeconds,
+                    message = "JavLibrary 会话已保存"
+                });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { ok = false, msg = ex.Message }, statusCode: 400);
+            }
+        })
+        .WithName("SaveJavLibrarySession")
+        .WithSummary("保存本地 Chrome 扩展上传的 JavLibrary cf_clearance + User-Agent");
+
+        app.MapDelete("/api/javlibrary/session", (HttpContext context) =>
+        {
+            var redis = context.RequestServices.GetRequiredService<RedisCacheService>();
+            redis.ClearCache("javlibrary");
+            return Results.Json(new { ok = true, message = "JavLibrary 会话已清空" });
+        })
+        .WithName("ClearJavLibrarySession")
+        .WithSummary("清空 JavLibrary Redis 会话");
+
         // ── 115 浏览器扩展：提供本地扩展包/安装引导（帮助用户在 Chrome 上加载，自动上传登录态）──
         app.MapGet("/api/d115/extension/info", (HttpContext context) =>
         {
@@ -573,6 +642,82 @@ public class ManagementApi
         })
         .WithName("OpenChromeExtensionsPage")
         .WithSummary("打开本机 Chrome 扩展程序页（chrome://extensions/）");
+
+        // ── JavLibrary 本地 Chrome 会话扩展：配置中心提供 zip 下载/准备本地目录 ──
+        app.MapGet("/api/javlibrary/extension/info", (HttpContext context) =>
+        {
+            var dir = FindJavLibraryExtensionDir();
+            var serverUrl = ResolvePublicPortalOrigin(context);
+            return Results.Json(new
+            {
+                available = dir != null,
+                extensionName = "javlibrary-session-uploader",
+                sessionEndpoint = "/api/javlibrary/session",
+                serverUrl,
+                steps = new[]
+                {
+                    "下载扩展 zip 并解压（或点击「准备本地文件夹」）",
+                    "打开 Chrome 扩展程序页，开启右上角「开发者模式」",
+                    "点击「加载已解压的扩展程序」，选择 javlibrary-session-uploader 文件夹",
+                    $"扩展默认服务器地址为 {serverUrl}；如启用了访问令牌请填同一 X-Auth-Token",
+                    "正常打开或使用 JavLibrary；扩展会监听 cf_clearance 变化并自动上传，也可在弹窗里立即同步或后台刷新"
+                }
+            });
+        })
+        .WithName("GetJavLibraryExtensionInfo")
+        .WithSummary("JavLibrary 本地 Chrome 会话同步扩展信息与安装步骤");
+
+        app.MapGet("/api/javlibrary/extension/zip", (HttpContext context) =>
+        {
+            var dir = FindJavLibraryExtensionDir();
+            if (dir == null)
+                return Results.Json(new { error = "未找到 JavLibrary 扩展目录（extensions/javlibrary-session-uploader）" }, statusCode: 404);
+            try
+            {
+                var serverUrl = ResolvePublicPortalOrigin(context);
+                using var ms = new MemoryStream();
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
+                {
+                    foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
+                        var entry = zip.CreateEntry("javlibrary-session-uploader/" + rel, CompressionLevel.Optimal);
+                        using var es = entry.Open();
+                        WritePersonalizedExtensionFile(file, es, serverUrl);
+                    }
+                }
+                return Results.File(ms.ToArray(), "application/zip", "javlibrary-session-uploader.zip");
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        })
+        .WithName("DownloadJavLibraryExtensionZip")
+        .WithSummary("下载 JavLibrary 本地 Chrome 会话同步扩展 zip");
+
+        app.MapPost("/api/javlibrary/extension/prepare", (HttpContext context) =>
+        {
+            var dir = FindJavLibraryExtensionDir();
+            if (dir == null)
+                return Results.Json(new { error = "未找到 JavLibrary 扩展目录（extensions/javlibrary-session-uploader）" }, statusCode: 404);
+            try
+            {
+                var serverUrl = ResolvePublicPortalOrigin(context);
+                var target = Path.Combine(GetDataDirOrDefault(), "javlibrary-extension", "javlibrary-session-uploader");
+                if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+                Directory.CreateDirectory(target);
+                foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    var rel = Path.GetRelativePath(dir, file);
+                    var dest = Path.Combine(target, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    using var fs = File.Create(dest);
+                    WritePersonalizedExtensionFile(file, fs, serverUrl);
+                }
+                return Results.Json(new { ok = true, path = target, serverUrl });
+            }
+            catch (Exception ex) { return ErrorResults.Internal(ex); }
+        })
+        .WithName("PrepareJavLibraryExtensionFolder")
+        .WithSummary("把 JavLibrary 扩展解压到服务端数据目录并返回文件夹路径");
 
         // GET /api/d115/status   实时探测当前能否取得 115 会话（本地 CDP 或共享 Redis）
         app.MapGet("/api/d115/status", async () =>
@@ -4299,12 +4444,18 @@ public class ManagementApi
     }
 
     private static string? FindD115ExtensionDir()
+        => FindExtensionDir("115-session-uploader");
+
+    private static string? FindJavLibraryExtensionDir()
+        => FindExtensionDir("javlibrary-session-uploader");
+
+    private static string? FindExtensionDir(string extensionFolderName)
     {
         var candidates = new List<string>();
         void Add(string? p)
         {
             if (string.IsNullOrWhiteSpace(p)) return;
-            candidates.Add(Path.Combine(p, "extensions", "115-session-uploader"));
+            candidates.Add(Path.Combine(p, "extensions", extensionFolderName));
         }
         Add(AppContext.BaseDirectory);
         Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")));
@@ -4650,6 +4801,14 @@ public class D115SessionSaveRequest
 {
     public string? Cookie { get; set; }
     public string? UserAgent { get; set; }
+}
+
+public class JavLibrarySessionSaveRequest
+{
+    public string? Cookie { get; set; }
+    public string? UserAgent { get; set; }
+    public DateTimeOffset? ExpiresAt { get; set; }
+    public string? Source { get; set; }
 }
 
 public class D115DownloadUrlRequest

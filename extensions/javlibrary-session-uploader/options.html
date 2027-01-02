@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HomeAvServer JavLibrary 会话助手设置</title>
+  <style>
+    :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 28px auto; padding: 0 18px; max-width: 680px; line-height: 1.55; }
+    h1 { font-size: 20px; margin-bottom: 6px; }
+    h2 { font-size: 15px; margin-top: 28px; }
+    label { display: block; margin-top: 16px; font-weight: 600; font-size: 13px; }
+    input[type=text], input[type=password], input[type=number] {
+      width: 100%; box-sizing: border-box; margin-top: 5px; padding: 9px 10px;
+      border: 1px solid #8a8a8a; border-radius: 7px; font-size: 14px;
+      background: Canvas; color: CanvasText;
+    }
+    .check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+    button { padding: 8px 14px; border-radius: 7px; border: 1px solid #888; background: ButtonFace; color: ButtonText; cursor: pointer; font-size: 14px; }
+    button.primary { background: #2563eb; border-color: #2563eb; color: white; }
+    .hint { opacity: .68; font-size: 12px; margin-top: 5px; }
+    .status { margin-top: 16px; padding: 11px 12px; border: 1px solid #8886; border-radius: 7px; font-size: 13px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>HomeAvServer · JavLibrary 会话助手</h1>
+  <p class="hint">扩展只读取 <code>.javlibrary.com</code> 的 Cookie 和当前 Chrome 的真实 User-Agent。服务器地址由配置中心下载时写入，也可以在下面修改。</p>
+
+  <label>HomeAvServer 地址
+    <input id="serverUrl" type="text" placeholder="http://127.0.0.1:3000" />
+  </label>
+  <p class="hint">使用服务端的实际地址，例如 http://192.168.50.194:4300；地址或端口变化后请在这里同步修改。</p>
+
+  <label>访问令牌（可选，X-Auth-Token）
+    <input id="token" type="password" autocomplete="off" placeholder="服务器未启用令牌时留空" />
+  </label>
+
+  <label>后台检查间隔（分钟）
+    <input id="intervalMinutes" type="number" min="1" value="5" />
+  </label>
+
+  <label class="check"><input id="enabled" type="checkbox" /> 启用定时同步和 Cookie 变化监听</label>
+  <label class="check"><input id="autoRefresh" type="checkbox" /> 没有有效 cf_clearance 时自动后台刷新 JavLibrary</label>
+  <label class="check"><input id="closeAfterRefresh" type="checkbox" /> 后台刷新成功后关闭自动创建的标签页</label>
+  <p class="hint">自动刷新创建的标签页使用 active:false，不会切换到它或抢走键盘焦点。Cloudflare 可能要求人工验证，此时扩展会停止并提示。</p>
+
+  <div class="row">
+    <button class="primary" id="save">保存设置</button>
+    <button id="upload">立即同步当前 Cookie</button>
+    <button id="refresh">后台刷新并同步</button>
+  </div>
+  <div id="status" class="status">加载中…</div>
+  <script src="options.js"></script>
+</body>
+</html>
