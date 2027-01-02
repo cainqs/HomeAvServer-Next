@@ -12,6 +12,7 @@ Chrome MV3 扩展。它只读取 `.javlibrary.com` 的 Cookie 和当前 Chrome �
 ## 工作方式
 
 - 扩展监听 `javlibrary.com` Cookie 变化，检测到 `cf_clearance` 后自动上传。
+- 同时兼容普通 Cookie 与 Chrome CHIPS 分区 Cookie（按 `https://javlibrary.com` / `https://www.javlibrary.com` 作为 `topLevelSite` 查询）。
 - 默认每 5 分钟检查并同步一次。
 - 当前 Chrome 没有有效 Cookie 时，可点击「后台刷新」。扩展会创建一个 `active:false` 的 JavLibrary 标签页，让正常 Chrome 自行处理 Cloudflare，取得新会话后上传并关闭该标签；不会切换当前标签页或抢占焦点。
 - 如果 Cloudflare 返回 `Access denied` 或要求人工验证，扩展会停止刷新并提示，不会循环轰炸站点。

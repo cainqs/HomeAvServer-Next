@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HomeAvServer JavLibrary 会话助手",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "把正常 Chrome 中的 JavLibrary cf_clearance 和实际 User-Agent 同步给 HomeAvServer；失效时可在后台刷新一次，不切换当前标签页。",
   "permissions": ["cookies", "alarms", "storage", "notifications", "tabs"],
   "host_permissions": [
