@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Bell, Clock, Cloud, Cpu, Database, HardDrive, MemoryStick, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
+import { Activity, Bell, Clock, Cloud, Cookie, Cpu, Database, HardDrive, MemoryStick, Power, PowerOff, RefreshCw, RotateCw, Save, Search, Send, Server, ShieldCheck, Users } from 'lucide-react'
 import { get, post } from '../api/client'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -49,12 +49,25 @@ interface ServiceItem {
   url: string
 }
 
+interface JavLibrarySessionStatus {
+  hasCookie: boolean
+  hasUserAgent: boolean
+  cookieLength: number
+  userAgentLength: number
+  updatedAt: string
+  expiresAt: string
+  source: string
+  ttlSeconds?: number | null
+  needsRefresh: boolean
+  refreshRequested: boolean
+}
+
 interface DashboardStatus {
   timestamp?: string
   redis: RedisHealth
   db: DbHealth
   bark: BarkHealth
-  javlibrary?: { steps?: string[] }
+  javlibrary?: { steps?: string[]; session?: JavLibrarySessionStatus }
   javbus?: { steps?: string[] }
   flareSolverrUrl?: string
   flareSolverr?: { configured?: boolean; reachable?: boolean; url?: string; status?: number; error?: string }
@@ -595,6 +608,54 @@ export function DashboardPage() {
               </CardContent>
             </Card>
           </div>
+
+          {/* JavLibrary Cookie：正常 Chrome 扩展同步到 Redis 的 cf_clearance + UA 状态 */}
+          <Card className="mt-4">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2">
+                <Cookie size={16} /> JavLibrary Cookie
+              </CardTitle>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[var(--text-muted)]">
+                  {(() => {
+                    const s = status.javlibrary?.session
+                    if (s?.hasCookie && !s.needsRefresh) return '可用'
+                    if (s?.refreshRequested) return '已失效，等待扩展刷新'
+                    if (s?.hasCookie) return '需要刷新'
+                    return '未同步'
+                  })()}
+                </span>
+                <StatusDot ok={!!status.javlibrary?.session?.hasCookie && !status.javlibrary?.session?.needsRefresh} />
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-1.5">
+              {(() => {
+                const s = status.javlibrary?.session
+                const ok = !!s?.hasCookie && !s?.needsRefresh
+                return (
+                  <>
+                    <Row label="状态" value={ok ? '可用（HomeAV 可直接复用）' : s?.refreshRequested ? '服务端已请求扩展刷新' : s?.hasCookie ? 'Cookie 已过期或缺少 User-Agent' : '未同步或已过期'} />
+                    <Row label="上次同步" value={s?.updatedAt ? new Date(s.updatedAt).toLocaleString() : undefined} />
+                    <Row label="Cookie 到期" value={s?.expiresAt ? new Date(s.expiresAt).toLocaleString() : undefined} />
+                    <Row label="来源" value={s?.source || undefined} />
+                    <Row label="会话内容" value={s?.hasCookie ? `Cookie ${s.cookieLength} 字符 · UA ${s.userAgentLength} 字符` : undefined} />
+                    {!ok && (
+                      <p className="pt-1 text-xs text-[var(--text-muted)]">
+                        {s?.refreshRequested
+                          ? 'JavLibrary 直连最近收到 403/挑战，已清除旧会话；本地 Chrome 扩展下次检查时会后台刷新，不会切换当前标签。'
+                          : '当前没有可用会话。请在配置中心「抓取与爬虫」下载并安装 JavLibrary 本地 Chrome 会话扩展。'}
+                      </p>
+                    )}
+                    {ok && (
+                      <p className="pt-1 text-xs text-[var(--text-muted)]">
+                        扩展只同步 Cookie 与真实 UA；请保持 Chrome 与 HomeAV 使用同一出口节点。
+                      </p>
+                    )}
+                  </>
+                )
+              })()}
+            </CardContent>
+          </Card>
 
           {/* 远程电源：Windows 主机在线状态 + WOL 开机 / SSH 关机（统一状态中心 PowerControlService） */}
           {power?.enabled && (

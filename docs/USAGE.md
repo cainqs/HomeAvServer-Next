@@ -217,7 +217,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 
 侧边栏顺序（清理文件夹、批量重命名、手动重命名、去重、选择保留仅在文件控制功能开启时显示）：
 
-1. **仪表盘**：顶部「当前应用占用」实时卡片每 3 秒轮询 `/api/dashboard/resources`，展示引擎进程 CPU 使用率（占本机所有核心合计）、内存工作集及占系统内存比例、托管堆、线程数、PID、运行时长，以及最近 60 次采样的 CPU / 内存趋势图；「AV 文件 Redis 索引」卡片展示本地/115 缓存数、最近成功与失败原因、缩量保护暂缓删除数、SMB 大小不可读数量及样例，并提供立即同步和确认后清理失效项；Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；远程电源卡片（Windows 主机在线/离线、最近检测时间、WOL 开机 / SSH 关机 / 重启 / 立即检测）；挂载状态卡片（逐个受管盘显示已挂载/未挂载，提供「重新检测」和「恢复挂载」按钮，恢复会重启挂载看门狗 `com.homeavserver.mount-smb` 重新挂载 `~/mnt/{盘符}`）；主机离线时顶部显示离线横幅与唤醒入口；连接数；115 会话；文件搜索（主机离线时禁用并提示）等。
+1. **仪表盘**：顶部「当前应用占用」实时卡片每 3 秒轮询 `/api/dashboard/resources`，展示引擎进程 CPU 使用率（占本机所有核心合计）、内存工作集及占系统内存比例、托管堆、线程数、PID、运行时长，以及最近 60 次采样的 CPU / 内存趋势图；「AV 文件 Redis 索引」卡片展示本地/115 缓存数、最近成功与失败原因、缩量保护暂缓删除数、SMB 大小不可读数量及样例，并提供立即同步和确认后清理失效项；Redis / PostgreSQL / Bark / 抓取方式（FlareSolverr 可达性）等健康状态；「JavLibrary Cookie」卡片显示本地 Chrome 扩展同步的会话是否可用、上次同步、Cookie 到期时间、来源、Cookie/UA 长度，以及是否已请求扩展刷新（不展示 Cookie 内容）；远程电源卡片（Windows 主机在线/离线、最近检测时间、WOL 开机 / SSH 关机 / 重启 / 立即检测）；挂载状态卡片（逐个受管盘显示已挂载/未挂载，提供「重新检测」和「恢复挂载」按钮，恢复会重启挂载看门狗 `com.homeavserver.mount-smb` 重新挂载 `~/mnt/{盘符}`）；主机离线时顶部显示离线横幅与唤醒入口；连接数；115 会话；文件搜索（主机离线时禁用并提示）等。
 2. **清理文件夹**：统计/移动 `RemoveFolder` 中的视频（≥ 阈值，默认 0.5GB）。
 3. **批量重命名**：按规则/数据库匹配批量重命名影片文件。
 4. **手动重命名**：按番号/标题搜索并手动确认重命名。
@@ -272,6 +272,7 @@ dotnet publish HomeAvServerLauncher/HomeAvServerLauncher.csproj -c Release -r os
 - 扩展监听 `.javlibrary.com` 的 `cf_clearance` 变化并立即上传，另默认每 5 分钟同步；Chrome 关闭后服务端继续使用 Redis 中尚未过期的会话，过期后等 Chrome 再次运行并同步/刷新。
 - 失效刷新：扩展检测到当前 Chrome 无有效 Cookie 时，可手动或按设置后台创建 `active:false` 的 JavLibrary 标签；正常 Chrome 完成 Cloudflare 且页面不再是挑战页后才上传新会话，默认成功后关闭。不会切换当前标签或抢焦点。Cloudflare 返回 `Access denied` 或要求人工验证时停止并提示。
 - 服务端 JavLibrary 直连策略建议 `直连 → 失败 → 失败`；403/挑战时清 Redis，让扩展下一次检查重新上传。HomeAV 与 Chrome 必须使用相同出口（同一 OpenClash 节点）和扩展上传的实际 UA。
+- 仪表盘「JavLibrary Cookie」卡片与 `/api/dashboard/status` 的 `javlibrary.session` 实时显示同一状态：可用时显示同步/到期/来源；403/挑战后会显示「已失效，等待扩展刷新」；无会话时提示去配置中心安装扩展。接口和卡片都不返回 Cookie/UA 明文。
 
 ### 8.1 FlareSolverr 组件
 
